@@ -1904,9 +1904,12 @@ app.get("/api/videos", async (req, res) => {
     const timeframe = req.query.timeframe || (sort === "weekly_best" || sort === "weekly" ? "weekly" : "all_time");
     
     const rawCategory = req.query.category ? String(req.query.category).toLowerCase().trim() : "";
-    const isWeeklyBest = sort === "weekly_best" || sort === "weekly" || sort === "trending" || (rawCategory === "trends" && timeframe === "weekly");
+    const isTrends = rawCategory === "trends";
+    const isTrending = sort === "weekly_best" || sort === "weekly" || sort === "trending" || sort === "views" || sort === "most_viewed" || isTrends;
     const isRecent = sort === "recent" || sort === "latest" || sort === "newest";
-    const category = rawCategory || (isRandom || isWeeklyBest || isRecent ? "all" : "hotties");
+
+    // 🟢 "trends" is a feed mode across all videos, NOT a physical database category
+    const category = (!isTrends && rawCategory) ? rawCategory : (isRandom || isTrending || isRecent ? "all" : "hotties");
     
     const isCommunity = req.query.community === "true" || category === "community";
     const communityCondition = isCommunity 
@@ -1921,7 +1924,7 @@ app.get("/api/videos", async (req, res) => {
     let queryValues;
     let timeFilter = `WHERE ${communityCondition}`;
 
-    const hasCategory = category && category !== "all" && category !== "community";
+    const hasCategory = category && category !== "all" && category !== "community" && category !== "trends";
     const catFilter = hasCategory 
       ? `WHERE (category = $1 OR ($1 = 'amateurs' AND category = 'amateur')) AND ${communityCondition}` 
       : `WHERE ${communityCondition}`;
@@ -1974,12 +1977,14 @@ app.get("/api/videos", async (req, res) => {
         LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
         ORDER BY p.rnd ASC
       `;
-    } else if (category === "trends" || isWeeklyBest) {
-      // 🟢 Set the time filter based on the requested timeframe (weekly = last 7 days)
-      let timeInterval = "7 days";
-      if (timeframe === "monthly") {
+    } else if (isTrending) {
+      // 🟢 Set the time filter based on the requested timeframe (weekly = 7 days, monthly = 30 days, all_time = no date filter)
+      let timeInterval = null;
+      if (timeframe === "weekly" || sort === "weekly_best" || sort === "weekly") {
+        timeInterval = "7 days";
+      } else if (timeframe === "monthly") {
         timeInterval = "30 days";
-      } else if (timeframe === "all_time" && !isWeeklyBest) {
+      } else if (timeframe === "all_time") {
         timeInterval = null;
       }
 
@@ -2059,11 +2064,11 @@ app.get("/api/videos", async (req, res) => {
       let countQuery;
       let countValues;
       let cacheKey;
-      if (category === "trends" || isWeeklyBest) {
+      if (isTrending) {
         countQuery = `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END) FROM videos v ${timeFilter}`;
         countValues = hasCategory ? [category] : [];
-        cacheKey = `count:trends:${category}:${timeframe}:${isCommunity}`;
-      } else if (category && category !== "all" && category !== "community") {
+        cacheKey = `count:trends:${hasCategory ? category : 'all'}:${timeframe}:${isCommunity}`;
+      } else if (hasCategory) {
         countQuery = `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END) FROM videos v WHERE (category = $1 OR ($1 = 'amateurs' AND category = 'amateur')) AND ${communityCondition}`;
         countValues = [category];
         cacheKey = `count:${category}:${isCommunity}`;

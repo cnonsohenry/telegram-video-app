@@ -413,7 +413,15 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
 
     if (activeCategoryRef.current === index && !fromHistory) {
       const clickedCat = APP_CONFIG.categories[index];
-      if (["knacks", "baddies", "hotties", "amateurs"].includes(clickedCat)) {
+      if (clickedCat === "trends") {
+        const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
+        setTrendsTimeframe(newTimeframe);
+        setVideoCache(prev => {
+          const newCache = { ...prev };
+          delete newCache["trends"];
+          return newCache;
+        });
+      } else if (["knacks", "baddies", "hotties", "amateurs"].includes(clickedCat)) {
         const newMode = CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
         setCategoryFeedModes(prev => ({ ...prev, [clickedCat]: newMode }));
         setVideoCache(prev => {
@@ -711,7 +719,7 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
         const cat = APP_CONFIG.categories[idx];
         if (!videoCache[cat]) {
           try {
-            const fetchCat = idx === 3 ? `${cat}&timeframe=${trendsTimeframe}` : cat;
+            const fetchCat = cat === "trends" ? `${cat}&timeframe=${trendsTimeframe}` : cat;
             let prefetchUrl = `${APP_CONFIG.apiUrl}/api/videos?category=${fetchCat}&limit=${fetchLimit}`;
             if (cat === "premium") {
               prefetchUrl += `&sort=random`;
