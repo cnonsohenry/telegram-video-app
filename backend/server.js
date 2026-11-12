@@ -25,6 +25,7 @@ import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
 import { generateDownloadUrl } from "./r2.js"; 
+import { getWatermarkedDownloadUrl } from "./watermark.js"; 
 import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
 import creatorRoutes from "./creator.js";
@@ -1375,7 +1376,21 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
 
     const safeFilename = `naijahomemade-${video.message_id || video.id}.mp4`;
 
-    // 5. Generate secure presigned download URL
+    // 5. Generate secure presigned download URL with dynamic watermark applied
+    try {
+      const watermarkedUrl = await getWatermarkedDownloadUrl(video, safeFilename, signWorkerUrl);
+      if (watermarkedUrl) {
+        return res.json({
+          success: true,
+          download_url: watermarkedUrl,
+          filename: safeFilename
+        });
+      }
+    } catch (wmErr) {
+      console.error("⚠️ Watermark on download failed, falling back to raw source:", wmErr.message);
+    }
+
+    // Fallback to raw source if watermarking was not possible
     if (video.cloudflare_id && video.cloudflare_id !== "none") {
       if (video.cloudflare_id.startsWith("r2:")) {
         const downloadUrl = await generateDownloadUrl(video.cloudflare_id, safeFilename);

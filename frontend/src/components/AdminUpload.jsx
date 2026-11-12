@@ -484,7 +484,7 @@ export default function AdminUpload({ onClose }) {
   
   // Storage Target & Watermark State
   const [uploadTarget, setUploadTarget] = useState("r2"); 
-  const [applyWatermark, setApplyWatermark] = useState(true); 
+  const [applyWatermark, setApplyWatermark] = useState(false); // 🟢 Default to false: keep posts clean & clear, watermark added on download 
 
   // 🟢 NEW: Video Trimming / Clipping State (Beginning, Center, Ending)
   const [trimMode, setTrimMode] = useState("full"); // "full", "beginning", "center", "ending"
@@ -1367,8 +1367,8 @@ export default function AdminUpload({ onClose }) {
           <div style={inputGroupStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <label style={labelStyle}>Brand Watermark</label>
-              <span style={{ fontSize: "11px", color: applyWatermark ? "var(--primary-color, #e11d48)" : "#888", fontWeight: "600" }}>
-                {applyWatermark ? "Watermarked" : "Raw Source"}
+              <span style={{ fontSize: "11px", color: applyWatermark ? "var(--primary-color, #e11d48)" : "#34d399", fontWeight: "600" }}>
+                {applyWatermark ? "Watermarked" : "Clean Post (Raw Source)"}
               </span>
             </div>
             <div style={{
@@ -1382,12 +1382,34 @@ export default function AdminUpload({ onClose }) {
             }}>
               <button
                 type="button"
+                onClick={() => setApplyWatermark(false)}
+                style={{
+                  padding: "9px 8px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: !applyWatermark ? "var(--primary-color, #e11d48)" : "transparent",
+                  color: !applyWatermark ? "#d4d4d8" : "#888",
+                  fontSize: "12px",
+                  fontWeight: "700",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "6px",
+                  transition: "all 0.15s ease"
+                }}
+              >
+                <Zap size={15} />
+                <span>Keep Raw (Clean Feed)</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setApplyWatermark(true)}
                 style={{
                   padding: "9px 8px",
                   borderRadius: "8px",
                   border: "none",
-                  background: applyWatermark ? "var(--primary-color, #e11d48)" : "transparent",
+                  background: applyWatermark ? "#333338" : "transparent",
                   color: applyWatermark ? "#d4d4d8" : "#888",
                   fontSize: "12px",
                   fontWeight: "700",
@@ -1401,28 +1423,6 @@ export default function AdminUpload({ onClose }) {
               >
                 <Droplets size={15} />
                 <span>Stamp Watermark</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setApplyWatermark(false)}
-                style={{
-                  padding: "9px 8px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: !applyWatermark ? "#333338" : "transparent",
-                  color: !applyWatermark ? "#d4d4d8" : "#888",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: "6px",
-                  transition: "all 0.15s ease"
-                }}
-              >
-                <Zap size={15} />
-                <span>Keep Raw</span>
               </button>
             </div>
           </div>
