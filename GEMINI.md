@@ -827,15 +827,62 @@ All tasks inherit from `BaseTask` and run concurrently in the asyncio loop in `/
   - Fully compatible with category filters (`category=knacks`, `category=baddies`, `category=hotties`, `category=amateurs`, and `category=all`).
   - Transparently handled by `useVideos.js` with session seed attachment for infinite scroll pagination.
 
+---
 
+## 41. Cross-Category Trends Feed Architecture (`category=trends` & Timeframe Query Resolution)
+- **Meta-Feed Mode vs. Physical Video Categories**:
+  - `trends` is a cross-catalog trending feed mode, **not** a physical video category in the database (`videos.category` stores `knacks`, `baddies`, `hotties`, `amateurs`, `premium`, `college`, `shots`).
+  - In `backend/server.js` (`GET /api/videos`):
+    - When `rawCategory === "trends"`, `hasCategory` evaluates to `false` and `category` normalizes to `"all"`, strictly preventing SQL clauses like `WHERE category = 'trends'`.
+    - Query routes to the high-view ordering pipeline (`ORDER BY v.views DESC`, grouped by `media_group_id`).
+- **Dynamic Timeframe Resolution**:
+  - Supports 3 distinct timeframe windows requested via `req.query.timeframe`:
+    1. **`weekly`**: Restricts to `v.created_at >= NOW() - INTERVAL '7 days'`.
+    2. **`monthly`**: Restricts to `v.created_at >= NOW() - INTERVAL '30 days'`.
+    3. **`all_time`**: No date interval constraint (`timeInterval = null`), ranking all-time top videos.
+  - Count queries (`countQuery` and in-memory `countCache`) match the exact timeframe and safety conditions without category filter mismatches.
+- **Frontend Randomization & Re-Selection (`Home.jsx`)**:
+  - On mount or when switching to the Trends tab, `trendsTimeframe` is randomly chosen from `["all_time", "monthly", "weekly"]`.
+  - Re-clicking the active Trends tab triggers `setTrendsTimeframe(newTimeframe)` and invalidates `videoCache["trends"]`, smoothly pulling fresh top content.
+  - Neighbor prefetching in `Home.jsx` correctly targets `cat === "trends"` for timeframe attachment.
 
+---
 
+## 42. Clean In-App Posts Policy & Dynamic Download Watermarking
+- **Zero Watermarks on App Posts**:
+  - Videos displayed in feeds, player views, and stories must remain 100% clean, clear, and raw.
+  - Video ingestion daemons and upload routes strictly enforce `use_watermark = False` and `apply_watermark = False`:
+    1. **Admin & Creator Uploads (`AdminUpload.jsx` & `server.js`)**: Default state is `applyWatermark = false` (Raw Source / Clean Feed).
+    2. **Telegram Forwarder Tasks (`tasks_config.py` & `forwarders.py`)**: All forwarding tasks run with `use_watermark = False`.
+    3. **Social Ingestion Engine (`twitter_engine/api.py`, `telegram_routes.py`, `tiktok.py`, `instagram.py`)**: Defaults to `apply_watermark = False`.
+- **Dynamic Watermarking on User Download (`backend/watermark.js` & `GET /api/videos/:identifier/download`)**:
+  - When an authenticated, email-verified user downloads a video:
+    1. Checks if a watermarked copy already exists in Cloudflare R2 at `watermarked/${cleanKey}` via `verifyR2ObjectExists`.
+    2. If found, returns an immediate presigned download URL with `Content-Disposition: attachment; filename="${safeFilename}"` in ~50ms.
+    3. If not yet cached, dynamically overlays the brand watermark (`naijahomemade.com` at bottom-left `x=10:y=h-th-10` with white text, font size 24, subtle dark background box) using native FFmpeg ultrafast x264 encoding.
+    4. Automatically uploads the watermarked MP4 to `watermarked/...` in Cloudflare R2 for permanent subsequent CDN cache hits.
+    5. Fallback protection: If FFmpeg or encoding fails, smoothly falls back to the raw source URL to ensure downloads never fail for users.
 
+---
 
-
-
-
-
-
-
-
+## 43. Clean Background Video Downloads & TikTok-Style Real-Time Progress Architecture
+- **Root Cause of Unwanted Popups & Cloudflare Storage Tabs**:
+  - **Cloudflare Website Popup**: Programmatic download anchors in `FullscreenPlayer.jsx` and `PostOptionsModal.jsx` had `link.target = "_blank"`. For responses with `Content-Disposition: attachment`, `target="_blank"` forces browsers (particularly iOS Safari and Chrome Mobile) to open a new browser tab navigating directly to `videos-bucket.38a837fbea8923df232800a696e9a247.r2.cloudflarestorage.com`, leaving a lingering tab displaying Cloudflare's storage URL or challenge screen.
+  - **Ad Popunder Interception**: ExoClick's `popMagic` in `index.html` was initialized with `trigger_method: 1` (attaching a bubbling click listener to `document`). User clicks on "Download video" bubbled up without suppression, prompting `popMagic` to fire `window.open` ad popunders.
+- **Airtight 3-Tier Download & Popunder Prevention (`frontend/src/utils/downloadHelper.js`)**:
+  1. **Zero Blank Tabs**: Completely removed `target = "_blank"`. Uses a hidden `<a>` element without `target="_blank"`, relying on R2's `response-content-disposition=attachment; filename="..."` to initiate background native browser downloads without tab disruption.
+  2. **Event Bubble Suppression**: Buttons and synthetic download anchors call `e.preventDefault()`, `e.stopPropagation()`, and `e.stopImmediatePropagation()`.
+  3. **Ad Script Exclusion**: Configured `popMagic` with `trigger_method: 4` and `trigger_class: "no-pop, no-ad"`, with guards in `isValidUserEvent` and `shouldShow` to strictly reject clicks on `button`, `a[download]`, `.no-pop`, and `[data-no-pop]`.
+- **TikTok-Style Download Progress Below Video Progress Bar**:
+  - Located directly in the area below the video progress bar in `FullscreenPlayer.jsx`.
+  - **Real-Time Streaming Byte Tracking (`downloadVideoWithProgress`)**:
+    - Streams MP4 chunks via `ReadableStream` reader, tracking exact loaded bytes vs. `Content-Length`.
+    - Updates percentage (`0% -> 100%`) and human-readable size (`6.4 MB / 14.6 MB`).
+    - Assembles chunks into an in-memory `Blob` and triggers immediate local disk save via `URL.createObjectURL(blob)`.
+    - Automatic fallback: If streaming or blob creation encounters memory or network limits, smoothly triggers direct native download so user downloads never fail.
+  - **4-Stage Visual Status Banner**:
+    1. **`preparing`**: Displays spinning blue loader with text `"Preparing video..."`.
+    2. **`downloading`**: Displays animated pulsing download icon, dynamic percentage badge (`XX%`), loaded size (`X.X MB / Y.Y MB`), and a smooth rose-crimson progress bar.
+    3. **`completed`**: Displays green checkmark with text `"Download complete! Saved to device"` and `"100%"` / `"Done"`, smoothly fading away after 3.5 seconds.
+    4. **`error`**: Displays error alert with direct download recovery.
+  - **Cross-Component Coordination**: Synchronized via global `videoDownloadProgress` custom events, allowing downloads initiated from `PostOptionsModal` to cleanly display real-time progress on active players.
