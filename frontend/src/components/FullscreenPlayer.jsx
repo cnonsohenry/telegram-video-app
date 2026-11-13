@@ -97,6 +97,11 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   const lastTapRef = useRef(0);
   const tapTimeoutRef = useRef(null);
   const [showHeartBurst, setShowHeartBurst] = useState(false);
+  const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
+
+  useEffect(() => {
+    setIsCaptionExpanded(false);
+  }, [video?.id, video?.message_id]);
 
   // Edit States
   const [isEditingMode, setIsEditingMode] = useState(false);
@@ -1495,8 +1500,26 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                       )}
                    </div>
 
-                   {/* Caption: Starts directly below the Avatar */}
-                   <div style={captionStyle}>
+                   {/* Caption: Starts directly below the Avatar, clamped to 2 lines with ellipsis, tap to expand */}
+                   <div 
+                     style={{
+                       ...captionStyle,
+                       display: isCaptionExpanded ? "block" : "-webkit-box",
+                       WebkitLineClamp: isCaptionExpanded ? "unset" : 2,
+                       WebkitBoxOrient: "vertical",
+                       overflow: isCaptionExpanded ? "auto" : "hidden",
+                       maxHeight: isCaptionExpanded ? "40vh" : "none",
+                       textOverflow: "ellipsis",
+                       whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
+                       wordBreak: "break-word",
+                       cursor: "pointer"
+                     }}
+                     onClick={(e) => {
+                       e.stopPropagation();
+                       setIsCaptionExpanded(prev => !prev);
+                     }}
+                     title={isCaptionExpanded ? "Tap to show less" : "Tap to show full caption"}
+                   >
                      {renderClickableCaption(video.caption || APP_CONFIG.defaultCaption, (handle) => handleCreatorClick(null, handle))}
                    </div>
                 </div>
@@ -1574,158 +1597,161 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                     style={{
                       ...scrubberThumbStyle,
                       left: `${progressPercent}%`,
-                      transform: `translate(-50%, -50%) scale(${isDragging ? 1.35 : 1})`
+                      transform: `translate(-50%, 50%) scale(${isDragging ? 1.35 : 1})`
                     }} 
                   />
                 </div>
 
-                {/* 🟢 TIKTOK-STYLE DOWNLOAD PROGRESS & DETAILS BANNER (Directly below progress bar) */}
-                {downloadState && downloadState.status !== "idle" && (
-                  <div 
-                    style={tiktokDownloadBannerStyle}
-                    onClick={(e) => e.stopPropagation()}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <div style={tiktokDownloadRowStyle}>
-                      <div style={tiktokDownloadLeftStyle}>
-                        {downloadState.status === "preparing" && (
-                          <Loader2 size={13} className="spin-animation" color="#38bdf8" />
-                        )}
-                        {downloadState.status === "downloading" && (
-                          <Download size={13} className="pulse-animation" color="#f43f5e" />
-                        )}
-                        {downloadState.status === "completed" && (
-                          <Check size={14} color="#34d399" />
-                        )}
-                        {downloadState.status === "error" && (
-                          <X size={13} color="#fb7185" />
-                        )}
-                        <span style={tiktokDownloadTitleStyle}>
-                          {downloadState.status === "preparing" && "Preparing video..."}
-                          {downloadState.status === "downloading" && "Downloading video..."}
-                          {downloadState.status === "completed" && "Download complete! Saved to device"}
-                          {downloadState.status === "error" && (downloadState.error || "Download failed")}
-                        </span>
+                {/* 4. 🟢 Area Below Progress Bar: Solid App Background (#09090b / Calm Black) like X/Twitter */}
+                <div style={bottomControlsAreaStyle}>
+                  {/* TIKTOK-STYLE DOWNLOAD PROGRESS & DETAILS BANNER (Directly below progress bar) */}
+                  {downloadState && downloadState.status !== "idle" && (
+                    <div 
+                      style={tiktokDownloadBannerStyle}
+                      onClick={(e) => e.stopPropagation()}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div style={tiktokDownloadRowStyle}>
+                        <div style={tiktokDownloadLeftStyle}>
+                          {downloadState.status === "preparing" && (
+                            <Loader2 size={13} className="spin-animation" color="#38bdf8" />
+                          )}
+                          {downloadState.status === "downloading" && (
+                            <Download size={13} className="pulse-animation" color="#f43f5e" />
+                          )}
+                          {downloadState.status === "completed" && (
+                            <Check size={14} color="#34d399" />
+                          )}
+                          {downloadState.status === "error" && (
+                            <X size={13} color="#fb7185" />
+                          )}
+                          <span style={tiktokDownloadTitleStyle}>
+                            {downloadState.status === "preparing" && "Preparing video..."}
+                            {downloadState.status === "downloading" && "Downloading video..."}
+                            {downloadState.status === "completed" && "Download complete! Saved to device"}
+                            {downloadState.status === "error" && (downloadState.error || "Download failed")}
+                          </span>
+                        </div>
+
+                        <div style={tiktokDownloadRightStyle}>
+                          {downloadState.status === "downloading" && downloadState.totalMB && (
+                            <span style={tiktokDownloadSizeStyle}>
+                              {downloadState.loadedMB} / {downloadState.totalMB}
+                            </span>
+                          )}
+                          {downloadState.status === "downloading" && (
+                            <span style={tiktokDownloadBadgeStyle}>
+                              {downloadState.percent}%
+                            </span>
+                          )}
+                          {downloadState.status === "completed" && (
+                            <span style={{ fontSize: "11px", fontWeight: 700, color: "#34d399" }}>
+                              100%
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      <div style={tiktokDownloadRightStyle}>
-                        {downloadState.status === "downloading" && downloadState.totalMB && (
-                          <span style={tiktokDownloadSizeStyle}>
-                            {downloadState.loadedMB} / {downloadState.totalMB}
-                          </span>
-                        )}
-                        {downloadState.status === "downloading" && (
-                          <span style={tiktokDownloadBadgeStyle}>
-                            {downloadState.percent}%
-                          </span>
-                        )}
-                        {downloadState.status === "completed" && (
-                          <span style={{ fontSize: "11px", fontWeight: 700, color: "#34d399" }}>
-                            100%
-                          </span>
-                        )}
+                      {/* Progress Track */}
+                      <div style={tiktokDownloadTrackStyle}>
+                        <div 
+                          style={{
+                            ...tiktokDownloadFillStyle,
+                            width: downloadState.status === "completed"
+                              ? "100%"
+                              : downloadState.status === "preparing"
+                                ? "15%"
+                                : `${downloadState.percent}%`,
+                            backgroundColor: downloadState.status === "completed" 
+                              ? "#10b981" 
+                              : downloadState.status === "error" 
+                                ? "#ef4444" 
+                                : "#f43f5e"
+                          }} 
+                        />
                       </div>
                     </div>
+                  )}
 
-                    {/* Progress Track */}
-                    <div style={tiktokDownloadTrackStyle}>
-                      <div 
-                        style={{
-                          ...tiktokDownloadFillStyle,
-                          width: downloadState.status === "completed"
-                            ? "100%"
-                            : downloadState.status === "preparing"
-                              ? "15%"
-                              : `${downloadState.percent}%`,
-                          backgroundColor: downloadState.status === "completed" 
-                            ? "#10b981" 
-                            : downloadState.status === "error" 
-                              ? "#ef4444" 
-                              : "#f43f5e"
-                        }} 
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* 4. 🟢 Controls Row (Below Progress Bar): Play/Pause & Duration at extreme left; Volume, Download, Rotate, Zoom at extreme right */}
-                <div style={playerControlsRowStyle}>
-                  {/* Extreme Left: Play/Pause and Time Count */}
-                  <div style={controlsLeftStyle}>
-                    <button 
-                      onClick={handleTogglePlay} 
-                      style={playPauseBtnStyle}
-                      aria-label={isPlaying ? "Pause video" : "Play video"}
-                      title={isPlaying ? "Pause" : "Play"}
-                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.12)"}
-                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                    >
-                      {isPlaying ? (
-                        <Pause size={22} fill="#f4f4f5" color="#f4f4f5" />
-                      ) : (
-                        <Play size={22} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "2px" }} />
-                      )}
-                    </button>
-
-                    <div style={timeDisplayStyle}>
-                      <span>{formatTime(currentTime)}</span>
-                      <span style={{ opacity: 0.5, margin: "0 3px" }}>/</span>
-                      <span>{formatTime(duration)}</span>
-                    </div>
-                  </div>
-
-                  {/* Extreme Right: Volume, Download, Rotate, Zoom */}
-                  <div style={controlsRightStyle}>
-                    {/* Volume Mute Toggle */}
-                    <button 
-                      onClick={(e) => { e.stopPropagation(); setIsMuted(!isMuted); }} 
-                      style={mediaControlBtnStyle} 
-                      title={isMuted ? "Unmute" : "Mute"}
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                    >
-                      {isMuted ? <VolumeX size={19} color="#f4f4f5" /> : <Volume2 size={19} color="#f4f4f5" />}
-                    </button>
-
-                    {/* Direct Download Button (Hidden for premium videos) */}
-                    {!isPremium && (
+                  {/* Controls Row (Below Progress Bar): Play/Pause & Duration at extreme left; Volume, Download, Rotate, Zoom at extreme right */}
+                  <div style={playerControlsRowStyle}>
+                    {/* Extreme Left: Play/Pause and Time Count */}
+                    <div style={controlsLeftStyle}>
                       <button 
-                        type="button"
-                        className="no-pop no-ad"
-                        data-no-pop="true"
-                        data-no-ad="true"
-                        onClick={(e) => handleDownload(e)} 
+                        onClick={handleTogglePlay} 
+                        style={playPauseBtnStyle}
+                        aria-label={isPlaying ? "Pause video" : "Play video"}
+                        title={isPlaying ? "Pause" : "Play"}
+                        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.12)"}
+                        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                      >
+                        {isPlaying ? (
+                          <Pause size={20} fill="#f4f4f5" color="#f4f4f5" />
+                        ) : (
+                          <Play size={20} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "2px" }} />
+                        )}
+                      </button>
+
+                      <div style={timeDisplayStyle}>
+                        <span>{formatTime(currentTime)}</span>
+                        <span style={{ opacity: 0.4, margin: "0 2.5px" }}>/</span>
+                        <span>{formatTime(duration)}</span>
+                      </div>
+                    </div>
+
+                    {/* Extreme Right: Volume, Download, Rotate, Zoom */}
+                    <div style={controlsRightStyle}>
+                      {/* Volume Mute Toggle */}
+                      <button 
+                        onClick={(e) => { e.stopPropagation(); setIsMuted(!isMuted); }} 
                         style={mediaControlBtnStyle} 
-                        title="Download video"
+                        title={isMuted ? "Unmute" : "Mute"}
                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
                         onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                       >
-                        {isDownloading ? <Loader2 size={19} className="spin-animation" color="#f4f4f5" /> : <Download size={19} color="#f4f4f5" />}
+                        {isMuted ? <VolumeX size={19} color="#f4f4f5" /> : <Volume2 size={19} color="#f4f4f5" />}
                       </button>
-                    )}
 
-                    {/* Rotate Button */}
-                    <button 
-                      onClick={(e) => { e.stopPropagation(); setIsRotated(!isRotated); }} 
-                      style={mediaControlBtnStyle} 
-                      title="Rotate video"
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                    >
-                      <RotateCw size={19} color="#f4f4f5" />
-                    </button>
+                      {/* Direct Download Button (Hidden for premium videos) */}
+                      {!isPremium && (
+                        <button 
+                          type="button"
+                          className="no-pop no-ad"
+                          data-no-pop="true"
+                          data-no-ad="true"
+                          onClick={(e) => handleDownload(e)} 
+                          style={mediaControlBtnStyle} 
+                          title="Download video"
+                          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
+                          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+                        >
+                          {isDownloading ? <Loader2 size={19} className="spin-animation" color="#f4f4f5" /> : <Download size={19} color="#f4f4f5" />}
+                        </button>
+                      )}
 
-                    {/* Zoom / Aspect Ratio Toggle */}
-                    <button 
-                      onClick={(e) => { e.stopPropagation(); setIsZoomed(!isZoomed); }} 
-                      style={mediaControlBtnStyle} 
-                      title={isZoomed ? "Fit to screen" : "Zoom to fill"}
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                    >
-                      {isZoomed ? <Minimize size={19} color="#f4f4f5" /> : <Maximize size={19} color="#f4f4f5" />}
-                    </button>
+                      {/* Rotate Button */}
+                      <button 
+                        onClick={(e) => { e.stopPropagation(); setIsRotated(!isRotated); }} 
+                        style={mediaControlBtnStyle} 
+                        title="Rotate video"
+                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
+                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+                      >
+                        <RotateCw size={19} color="#f4f4f5" />
+                      </button>
+
+                      {/* Zoom / Aspect Ratio Toggle */}
+                      <button 
+                        onClick={(e) => { e.stopPropagation(); setIsZoomed(!isZoomed); }} 
+                        style={mediaControlBtnStyle} 
+                        title={isZoomed ? "Fit to screen" : "Zoom to fill"}
+                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
+                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+                      >
+                        {isZoomed ? <Minimize size={19} color="#f4f4f5" /> : <Maximize size={19} color="#f4f4f5" />}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1846,7 +1872,7 @@ const centerHeartBurstStyle = {
 };
 
 const topGradientStyle = { position: "absolute", top: 0, left: 0, right: 0, height: "130px", background: "linear-gradient(to bottom, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0.25) 60%, rgba(0,0,0,0) 100%)", zIndex: 10005, transition: "opacity 0.3s ease" };
-const bottomGradientStyle = { position: "absolute", bottom: 0, left: 0, right: 0, height: "320px", background: "linear-gradient(to top, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 55%, rgba(0,0,0,0) 100%)", zIndex: 10001, transition: "opacity 0.3s ease", pointerEvents: "none" };
+const bottomGradientStyle = { position: "absolute", bottom: 0, left: 0, right: 0, height: "320px", background: "linear-gradient(to top, rgba(9,9,11,0.95) 0%, rgba(9,9,11,0.6) 55%, rgba(9,9,11,0) 100%)", zIndex: 10001, transition: "opacity 0.3s ease", pointerEvents: "none" };
 
 const mobileBackButtonStyle = { position: "absolute", top: "max(16px, env(safe-area-inset-top))", left: "14px", background: "transparent", color: "#f4f4f5", border: "none", borderRadius: "50%", minWidth: "48px", minHeight: "48px", width: "48px", height: "48px", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", cursor: "pointer", transition: "all 0.2s ease", outline: "none", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
 const desktopCloseButtonStyle = { position: "absolute", top: "30px", right: "30px", background: "transparent", color: "#d4d4d8", border: "none", borderRadius: "50%", width: "48px", height: "48px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", transition: "all 0.2s ease" };
@@ -1858,7 +1884,7 @@ const dropdownDividerStyle = { height: "1px", background: "rgba(255,255,255,0.08
 
 const bottomUIWrapper = { 
   position: "absolute", 
-  bottom: "max(10px, env(safe-area-inset-bottom))", 
+  bottom: 0, 
   left: 0, 
   right: 0, 
   padding: 0, 
@@ -1868,12 +1894,20 @@ const bottomUIWrapper = {
   transition: "opacity 0.2s ease" 
 };
 
+const bottomControlsAreaStyle = {
+  backgroundColor: "#09090b", // Exact App background (Zinc 950) like X/Twitter
+  width: "100%",
+  display: "flex",
+  flexDirection: "column",
+  paddingTop: "2px",
+  paddingBottom: "max(8px, env(safe-area-inset-bottom))",
+  boxSizing: "border-box"
+};
+
 const progressContainerStyle = {
   position: "relative",
-  display: "flex",
-  alignItems: "center",
   width: "100%",
-  height: "20px",
+  height: "16px",
   cursor: "pointer",
   touchAction: "none",
   userSelect: "none",
@@ -1886,7 +1920,8 @@ const visualTrackStyle = {
   position: "absolute",
   left: 0,
   right: 0,
-  height: "3.5px",
+  bottom: 0,
+  height: "3px",
   backgroundColor: "rgba(255, 255, 255, 0.28)",
   pointerEvents: "none",
   overflow: "hidden"
@@ -1900,9 +1935,9 @@ const progressFillStyle = {
 
 const scrubberThumbStyle = {
   position: "absolute",
-  top: "50%",
-  width: "13px",
-  height: "13px",
+  bottom: "1.5px",
+  width: "12px",
+  height: "12px",
   borderRadius: "50%",
   backgroundColor: "#ffffff",
   boxShadow: "0 1px 6px rgba(0, 0, 0, 0.9)",
@@ -1916,7 +1951,7 @@ const playerControlsRowStyle = {
   alignItems: "center", 
   justifyContent: "space-between", 
   width: "100%", 
-  padding: "2px 14px 6px 14px", 
+  padding: "3px 14px 4px 14px", 
   boxSizing: "border-box" 
 };
 
@@ -1937,15 +1972,14 @@ const playPauseBtnStyle = {
   border: "none", 
   cursor: "pointer", 
   padding: 0, 
-  minWidth: "36px", 
-  minHeight: "36px", 
-  width: "36px", 
-  height: "36px", 
+  minWidth: "34px", 
+  minHeight: "34px", 
+  width: "34px", 
+  height: "34px", 
   borderRadius: "50%", 
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center", 
-  filter: "drop-shadow(0 2px 6px rgba(0,0,0,0.8))", 
   transition: "transform 0.15s ease", 
   color: "#f4f4f5",
   WebkitTapHighlightColor: "transparent"
@@ -1963,7 +1997,6 @@ const mediaControlBtnStyle = {
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center", 
-  filter: "drop-shadow(0 2px 6px rgba(0,0,0,0.8))", 
   cursor: "pointer", 
   transition: "all 0.18s ease",
   padding: 0,
@@ -1973,12 +2006,12 @@ const mediaControlBtnStyle = {
 const timeDisplayStyle = { 
   display: "flex", 
   alignItems: "center", 
-  fontSize: "12.5px", 
-  fontWeight: "600", 
+  fontSize: "11px", 
+  fontWeight: "500", 
+  letterSpacing: "0.2px", 
   fontVariantNumeric: "tabular-nums", 
-  color: "#f4f4f5", 
+  color: "#a1a1aa", // Dimmer white (Zinc 400)
   whiteSpace: "nowrap", 
-  textShadow: "0px 1px 3px rgba(0,0,0,0.8)", 
   flexShrink: 0 
 };
 
@@ -2088,7 +2121,8 @@ const captionStyle = {
   color: "#e7e9ea", 
   lineHeight: "1.4", 
   wordWrap: "break-word", 
-  textShadow: "0px 1px 3px rgba(0,0,0,0.8)" 
+  textShadow: "0px 1px 3px rgba(0,0,0,0.8)",
+  transition: "max-height 0.2s ease"
 };
 
 const engagementBarStyle = { 
