@@ -4,11 +4,11 @@ import React from "react";
 import { APP_CONFIG } from "../../config";
 
 export default function Terms() {
-  const headerStyle = { color: "#d4d4d8", marginTop: "30px", marginBottom: "10px", fontSize: "20px" };
-  const subHeaderStyle = { color: "#d4d4d8", marginTop: "20px", marginBottom: "8px", fontSize: "17px" };
-  const textBlockStyle = { marginBottom: "15px" };
+  const headerStyle = { color: "#f4f4f5", marginTop: "32px", marginBottom: "12px", fontSize: "20px", fontWeight: "700" };
+  const subHeaderStyle = { color: "#f4f4f5", marginTop: "20px", marginBottom: "8px", fontSize: "16px", fontWeight: "600" };
+  const textBlockStyle = { marginBottom: "16px", lineHeight: "1.75", color: "#d4d4d8" };
 
-  // 🟢 THE FIX: Auto-format the brand name, domain, and DSA email
+  // 🟢 Auto-format the brand name, domain, and DSA email
   const brandName = APP_CONFIG.appNamePrefix.charAt(0).toUpperCase() + 
                     APP_CONFIG.appNamePrefix.slice(1).toLowerCase() + 
                     APP_CONFIG.appNameSuffix.toLowerCase();
@@ -17,18 +17,7 @@ export default function Terms() {
   const dsaEmail = `dsa@${cleanDomain}`;
 
   return (
-    <div style={{ 
-      lineHeight: "1.7", 
-      color: "#b3b3b3", 
-      fontSize: "15px", 
-      display: "flex", 
-      flexDirection: "column", 
-      padding: "20px",
-      maxWidth: "900px",
-      margin: "0 auto" 
-    }}>
-      <p><strong>Last Updated: February 2026</strong></p>
-
+    <div style={{ lineHeight: "1.75", color: "#d4d4d8", fontSize: "15px" }}>
       <section>
         <h2 style={headerStyle}>1. Acceptance of Terms</h2>
         <div style={textBlockStyle}>
@@ -46,8 +35,6 @@ export default function Terms() {
           We may amend these Terms from time to time. We will provide reasonable, advance notice via pop-up notifications or email. Continued use of the Website after changes come into effect constitutes agreement to the new terms.
         </p>
       </section>
-
-      <hr style={{ border: "0", borderTop: "1px solid #333", margin: "20px 0" }} />
 
       <section>
         <h2 style={headerStyle}>2. Content & Website Usage</h2>

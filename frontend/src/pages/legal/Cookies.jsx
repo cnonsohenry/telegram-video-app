@@ -3,15 +3,15 @@ import React from "react";
 import { APP_CONFIG } from "../../config";
 
 export default function Cookies() {
-  const headerStyle = { color: "#d4d4d8", marginTop: "40px", marginBottom: "15px", fontSize: "24px", borderBottom: "1px solid #333", paddingBottom: "10px" };
-  const subHeaderStyle = { color: "#d4d4d8", marginTop: "25px", marginBottom: "10px", fontSize: "18px", fontWeight: "600" };
-  const textBlockStyle = { marginBottom: "15px" };
-  const tableWrapperStyle = { overflowX: "auto", marginBottom: "30px", borderRadius: "8px", border: "1px solid #333" };
-  const tableStyle = { width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left" };
-  const thStyle = { background: "#1a1a1a", color: "#d4d4d8", padding: "12px", borderBottom: "1px solid #333" };
-  const tdStyle = { padding: "12px", borderBottom: "1px solid #222" };
+  const headerStyle = { color: "#f4f4f5", marginTop: "32px", marginBottom: "12px", fontSize: "20px", fontWeight: "700" };
+  const subHeaderStyle = { color: "#f4f4f5", marginTop: "20px", marginBottom: "8px", fontSize: "16px", fontWeight: "600" };
+  const textBlockStyle = { marginBottom: "16px", lineHeight: "1.75", color: "#d4d4d8" };
+  const tableWrapperStyle = { overflowX: "auto", marginBottom: "24px", WebkitOverflowScrolling: "touch" };
+  const tableStyle = { width: "100%", borderCollapse: "collapse", fontSize: "13.5px", textAlign: "left" };
+  const thStyle = { color: "#f4f4f5", padding: "10px 12px", borderBottom: "1px solid rgba(255, 255, 255, 0.12)", fontWeight: "600" };
+  const tdStyle = { padding: "10px 12px", borderBottom: "1px solid rgba(255, 255, 255, 0.05)", color: "#d4d4d8" };
 
-  // 🟢 THE FIX: Auto-format the brand name and domain
+  // 🟢 Auto-format the brand name and domain
   const brandName = APP_CONFIG.appNamePrefix.charAt(0).toUpperCase() + 
                     APP_CONFIG.appNamePrefix.slice(1).toLowerCase() + 
                     APP_CONFIG.appNameSuffix.toLowerCase();
@@ -19,18 +19,7 @@ export default function Cookies() {
   const domainName = `www.${APP_CONFIG.appNamePrefix.toLowerCase()}${APP_CONFIG.appNameSuffix.toLowerCase()}.com`;
 
   return (
-    <div style={{ 
-      lineHeight: "1.7", 
-      color: "#b3b3b3", 
-      fontSize: "15px", 
-      display: "flex", 
-      flexDirection: "column", 
-      maxWidth: "1000px",
-      margin: "0 auto",
-      padding: "40px 20px"
-    }}>
-      <p style={{ fontSize: "13px", opacity: 0.7 }}><strong>Last Updated: February 2026</strong></p>
-
+    <div style={{ lineHeight: "1.75", color: "#d4d4d8", fontSize: "15px" }}>
       <section>
         <p style={textBlockStyle}>
           This Cookie Notice applies to cookies and other similar technologies which may be placed when you visit different pages on <strong>{domainName}</strong> (the “Website”), which is operated by <strong>{brandName}</strong> (hereinafter “we” or “us”).
@@ -205,24 +194,17 @@ export default function Cookies() {
 
       <section>
         <h2 style={headerStyle}>How To Control and Delete Cookies</h2>
-        <div style={{ background: "#1a1a1a", padding: "20px", borderRadius: "8px", border: "1px solid #333" }}>
-          <h3 style={subHeaderStyle}>Cookie Banner</h3>
-          <p style={textBlockStyle}>
-            You can use our cookie banner to accept all cookies or choose only essential ones. For logged-in users, 
-            we refresh this consent once a year or upon major policy changes.
-          </p>
-          <h3 style={subHeaderStyle}>Browser Settings</h3>
-          <p style={{ margin: 0 }}>
-            You can set your browser to refuse all cookies or alert you when they are being sent. Consult your 
-            browser's "Help" or "Settings" menu (e.g., Chrome, Safari, Firefox) to manage these preferences.
-          </p>
-        </div>
+        <h3 style={subHeaderStyle}>Cookie Banner</h3>
+        <p style={textBlockStyle}>
+          You can use our cookie banner to accept all cookies or choose only essential ones. For logged-in users, 
+          we refresh this consent once a year or upon major policy changes.
+        </p>
+        <h3 style={subHeaderStyle}>Browser Settings</h3>
+        <p style={textBlockStyle}>
+          You can set your browser to refuse all cookies or alert you when they are being sent. Consult your 
+          browser's "Help" or "Settings" menu (e.g., Chrome, Safari, Firefox) to manage these preferences.
+        </p>
       </section>
-
-      <footer style={{ marginTop: "50px", padding: "20px 0", borderTop: "1px solid #333", textAlign: "center", fontSize: "13px" }}>
-        {/* 🟢 THE FIX: Dynamic Copyright Year and Brand Name */}
-        <p>© {new Date().getFullYear()} {brandName}. All rights reserved.</p>
-      </footer>
     </div>
   );
 }

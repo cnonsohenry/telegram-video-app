@@ -4,12 +4,12 @@ import React from "react";
 import { APP_CONFIG } from "../../config";
 
 export default function Privacy() {
-  const headerStyle = { color: "#d4d4d8", marginTop: "40px", marginBottom: "15px", fontSize: "24px", borderBottom: "1px solid #333", paddingBottom: "10px" };
-  const subHeaderStyle = { color: "#d4d4d8", marginTop: "25px", marginBottom: "10px", fontSize: "19px", fontWeight: "600" };
-  const textBlockStyle = { marginBottom: "15px" };
-  const highlightBox = { background: "#1a1a1a", padding: "20px", borderRadius: "8px", border: "1px solid #333", margin: "20px 0" };
+  const headerStyle = { color: "#f4f4f5", marginTop: "32px", marginBottom: "12px", fontSize: "20px", fontWeight: "700" };
+  const subHeaderStyle = { color: "#f4f4f5", marginTop: "20px", marginBottom: "8px", fontSize: "16px", fontWeight: "600" };
+  const textBlockStyle = { marginBottom: "16px", lineHeight: "1.75", color: "#d4d4d8" };
+  const noticeBoxStyle = { borderLeft: "2px solid rgba(255, 255, 255, 0.25)", paddingLeft: "16px", margin: "20px 0" };
 
-  // 🟢 THE FIX: Auto-format the brand name, domain, and DPO email
+  // 🟢 Auto-format the brand name, domain, and DPO email
   const brandName = APP_CONFIG.appNamePrefix.charAt(0).toUpperCase() + 
                     APP_CONFIG.appNamePrefix.slice(1).toLowerCase() + 
                     APP_CONFIG.appNameSuffix.toLowerCase();
@@ -19,28 +19,15 @@ export default function Privacy() {
   const dpoEmail = `dpo@${cleanDomain}`;
 
   return (
-    <div style={{ 
-      lineHeight: "1.8", 
-      color: "#b3b3b3", 
-      fontSize: "15px", 
-      display: "flex", 
-      flexDirection: "column", 
-      maxWidth: "950px",
-      margin: "0 auto",
-      padding: "40px 20px"
-    }}>
-      <p style={{ fontSize: "13px", opacity: 0.7 }}>Last Updated: February 2026</p>
-
-      <div style={highlightBox}>
-        <p style={{ margin: 0 }}>
+    <div style={{ lineHeight: "1.75", color: "#d4d4d8", fontSize: "15px" }}>
+      <div style={noticeBoxStyle}>
+        <p style={{ margin: 0, color: "#d4d4d8" }}>
           <strong>NOTE:</strong> This Privacy Notice is drafted in English. In the event of a conflict between the English version and any translation, the English version shall prevail.
         </p>
       </div>
 
       <section>
-        <h1 style={headerStyle}>Introduction</h1>
         <p style={textBlockStyle}>
-          {/* 🟢 THE FIX: Dynamic Company Name and Domain */}
           <strong>{APP_CONFIG.companyName}</strong> (hereinafter “we”, “us” or “our”) operates the website 
           <strong> {domainName}</strong> (hereinafter “{brandName}”) and is the controller of the information 
           collected or provided via the platform.
@@ -63,8 +50,8 @@ export default function Privacy() {
 
       <section>
         <h2 style={headerStyle}>2. Our Policy Towards Minors</h2>
-        <div style={{ ...highlightBox, borderColor: "#ff4d4d" }}>
-          <p style={{ margin: 0, color: "#d4d4d8" }}>
+        <div style={{ ...noticeBoxStyle, borderLeftColor: "#f43f5e" }}>
+          <p style={{ margin: 0, color: "#f4f4f5" }}>
             <strong>STRICT PROHIBITION:</strong> {brandName} prohibits minors from using the platform. Access is 
             forbidden for persons under the age of 18. If you believe a minor has provided us with personal 
             information, contact <strong>{APP_CONFIG.supportEmail}</strong> immediately for deletion.
@@ -73,70 +60,53 @@ export default function Privacy() {
       </section>
 
       <section>
-        <h2 style={headerStyle}>3. The Data We Process About You</h2>
-        
-        <h3 style={subHeaderStyle}>Unregistered Users</h3>
-        <ul style={{ paddingLeft: "20px" }}>
-          <li><strong>Activity Data:</strong> IP addresses, browser types, and search history.</li>
-          <li><strong>Identifiers:</strong> Age verification data processed by trusted third-party providers.</li>
-        </ul>
+        <h2 style={headerStyle}>3. Legal Grounds for Processing</h2>
+        <p style={textBlockStyle}>
+          We process personal data in accordance with applicable data protection laws. Our legal grounds include contract fulfillment, consent, and legitimate operational interests.
+        </p>
+      </section>
 
-        <h3 style={subHeaderStyle}>Registered Users</h3>
-        <ul style={{ paddingLeft: "20px" }}>
-          <li><strong>Contact Data:</strong> Usernames and email addresses.</li>
-          <li><strong>Sensitive Data:</strong> Information concerning sex life or sexual orientation provided via preferences or interactions.</li>
-          <li><strong>Biometric Information:</strong> Facial recognition data used solely for identity and age verification.</li>
+      <section>
+        <h2 style={headerStyle}>4. Information We Collect</h2>
+        <p style={textBlockStyle}>
+          We collect information directly from you, automatically when you navigate {brandName}, and from third parties:
+        </p>
+
+        <h3 style={subHeaderStyle}>Account & Community Information</h3>
+        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d4d4d8" }}>
+          <li><strong>Email Address:</strong> Used for account credentials, verification, and critical service notifications.</li>
+          <li><strong>Username & Display Name:</strong> Used to identify your public activity on the platform.</li>
+          <li><strong>Profile Picture URL:</strong> Used as your default profile avatar on the platform (which you can change anytime).</li>
         </ul>
 
         <h3 style={subHeaderStyle}>Google Sign-In & OAuth Users</h3>
         <p style={textBlockStyle}>
-          When you choose to register or log in using Google Sign-In (OAuth 2.0), we receive specific profile information 
-          from Google with your explicit permission:
+          When you register or log in using Google Sign-In (OAuth 2.0), we receive specific profile information from Google with your explicit permission:
         </p>
-        <ul style={{ paddingLeft: "20px" }}>
-          <li><strong>Google Account Identifier:</strong> A unique numeric Google ID (<code>sub</code>) to securely identify your account.</li>
-          <li><strong>Full Name:</strong> Used to set your public display name on {brandName}.</li>
-          <li><strong>Verified Email Address:</strong> Used to authenticate your account, send critical account security notices, and prevent fraud.</li>
-          <li><strong>Profile Picture URL:</strong> Used as your default profile avatar on the platform (which you can change anytime).</li>
-        </ul>
-
-        <h3 style={subHeaderStyle}>{brandName} Models</h3>
-        <ul style={{ paddingLeft: "20px" }}>
-          <li><strong>Application Data:</strong> Legal name, address, and phone number.</li>
-          <li><strong>Transaction Data:</strong> Tax Identification Numbers and payment details for revenue processing.</li>
-          <li><strong>Profile Data:</strong> Stage names, ethnicity, and physical measurements for profile completion.</li>
+        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d4d4d8" }}>
+          <li><strong>Google Account Identifier:</strong> Unique numeric Google ID (<code>sub</code>) to securely authenticate your account.</li>
+          <li><strong>Full Name:</strong> Used to set your initial display name on {brandName}.</li>
+          <li><strong>Verified Email Address:</strong> Used to authenticate your account and prevent fraud.</li>
+          <li><strong>Profile Picture URL:</strong> Used as your initial avatar.</li>
         </ul>
       </section>
 
-      <section>
-        <h2 style={headerStyle}>4. Purposes of Processing</h2>
-        <p style={textBlockStyle}>We process information to:</p>
-        <ul style={{ paddingLeft: "20px" }}>
-          <li>Provide and manage your user account, login sessions, and community interactions.</li>
-          <li>Verify age, consent, and identity to maintain strict platform safety and 18+ compliance.</li>
-          <li>Deliver purchased creator subscriptions and process creator revenue disbursements.</li>
-          <li>Analyze platform usage, server performance, and optimize technical stability.</li>
-          <li>Detect, prevent, and combat unlawful activities, fraud, unauthorized access, and non-consensual content.</li>
-        </ul>
-      </section>
-
-      {/* 🟢 CRITICAL: Dedicated Google API & OAuth 2.0 Policy Section */}
       <section>
         <h2 style={headerStyle}>5. Google API Services & OAuth 2.0 User Data Policy</h2>
-        <div style={{ ...highlightBox, borderColor: "rgba(225, 29, 72, 0.3)" }}>
-          <p style={{ margin: "0 0 12px 0", color: "#d4d4d8", fontWeight: "700", fontSize: "16px" }}>
+        <div style={{ ...noticeBoxStyle, borderLeftColor: "#f43f5e" }}>
+          <p style={{ margin: "0 0 10px 0", color: "#f4f4f5", fontWeight: "700", fontSize: "16px" }}>
             Google User Data Protection & Limited Use Disclosure
           </p>
           <p style={{ margin: "0 0 10px 0", lineHeight: "1.7" }}>
             {brandName} complies strictly with Google's API Services User Data Policy regarding data accessed through Google OAuth:
           </p>
-          <ul style={{ paddingLeft: "20px", margin: "0 0 14px 0", lineHeight: "1.7" }}>
+          <ul style={{ paddingLeft: "20px", margin: "0 0 12px 0", lineHeight: "1.7", display: "flex", flexDirection: "column", gap: "8px" }}>
             <li><strong>Limited Access:</strong> We only request basic Google identity scopes (<code>profile</code>, <code>email</code>, <code>openid</code>) necessary to create and authenticate your account. We never request access to your Google Drive, Gmail messages, Contacts, or Calendar.</li>
             <li><strong>No Selling of Google Data:</strong> We <strong>never sell, lease, rent, or trade</strong> your Google user data to any third-party advertisers, data brokers, or commercial marketing entities.</li>
             <li><strong>No Third-Party AI Training:</strong> Your Google user data is never used or transferred to develop, train, or improve any generalized Artificial Intelligence (AI) or Machine Learning (ML) models.</li>
-            <li><strong>Data Sharing Restrictions:</strong> Google user data is only shared with trusted cloud infrastructure providers (e.g., our secure database hosting) strictly as required to provide you with the {brandName} service, and never for secondary purposes.</li>
+            <li><strong>Data Sharing Restrictions:</strong> Google user data is only shared with trusted cloud infrastructure providers strictly as required to provide you with the {brandName} service, and never for secondary purposes.</li>
           </ul>
-          <p style={{ margin: "0", color: "#e7e9ea", fontStyle: "italic", borderTop: "1px solid #333", paddingTop: "10px" }}>
+          <p style={{ margin: "0", color: "#d4d4d8", fontStyle: "italic" }}>
             <strong>Mandatory Google Limited Use Compliance:</strong> {brandName}’s use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer" style={{ color: "#f43f5e", textDecoration: "underline" }}>Google API Services User Data Policy</a>, including the Limited Use requirements.
           </p>
         </div>
@@ -145,7 +115,7 @@ export default function Privacy() {
       <section>
         <h2 style={headerStyle}>6. Disclosure of Information</h2>
         <p style={textBlockStyle}>We may disclose your personal information only in the following limited circumstances:</p>
-        <ul style={{ paddingLeft: "20px" }}>
+        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px" }}>
           <li><strong>Public Community Information:</strong> Your username, public display name, and avatar are visible when you post comments, like videos, or share creator content.</li>
           <li><strong>Essential Service Providers:</strong> Trusted third parties who assist in operating the website, including secure database providers, Cloudflare CDN, and payment gateways. All service providers are contractually bound to confidentiality and data protection.</li>
           <li><strong>Legal Authorities:</strong> When required by lawful court order, subpoena, or to protect the vital interests, safety, and legal rights of our users and the public.</li>
@@ -166,17 +136,17 @@ export default function Privacy() {
         <p style={textBlockStyle}>
           We retain your personal data and Google OAuth information only for as long as your account remains active or as necessary to provide you with services.
         </p>
-        <div style={highlightBox}>
-          <p style={{ margin: "0 0 10px 0", color: "#d4d4d8", fontWeight: "700" }}>How to Request Immediate Data Deletion:</p>
+        <div style={noticeBoxStyle}>
+          <p style={{ margin: "0 0 10px 0", color: "#f4f4f5", fontWeight: "700" }}>How to Request Immediate Data Deletion:</p>
           <p style={{ margin: "0 0 8px 0" }}>
             You have the absolute right to delete your account, personal data, and revoke Google authentication credentials at any time:
           </p>
-          <ul style={{ paddingLeft: "20px", margin: "0 0 10px 0" }}>
+          <ul style={{ paddingLeft: "20px", margin: "0 0 10px 0", display: "flex", flexDirection: "column", gap: "6px" }}>
             <li><strong>In-App Deletion:</strong> Navigate to <strong>Settings</strong> ➡️ <strong>Account</strong> ➡️ <strong>Delete Account</strong>.</li>
             <li><strong>Email Request:</strong> Send an email with the subject "Data Deletion Request" from your registered email address to <strong>{APP_CONFIG.supportEmail}</strong> or <strong>{dpoEmail}</strong>.</li>
             <li><strong>Google Account Permissions:</strong> You can also instantly revoke {brandName}'s access directly via your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer" style={{ color: "#f43f5e", textDecoration: "underline" }}>Google Account Security Permissions</a>.</li>
           </ul>
-          <p style={{ margin: "0", fontSize: "13px", color: "#aaa" }}>
+          <p style={{ margin: "0", fontSize: "13px", color: "#a1a1aa" }}>
             Upon receiving an account deletion request, your profile, authentication tokens, uploaded media, and activity logs are permanently expunged from our live databases within <strong>30 days</strong>.
           </p>
         </div>
@@ -185,26 +155,25 @@ export default function Privacy() {
       <section>
         <h2 style={headerStyle}>9. Your Rights</h2>
         <p style={textBlockStyle}>
-          Depending on your jurisdiction (including GDPR in Europe, UK Data Protection Act, and CCPA/CPRA in California), you possess the following statutory rights regarding your personal data:
+          Depending on your jurisdiction (including GDPR in Europe, UK Data Protection Act, and CCPA/CPRA in California), you possess statutory rights regarding your personal data:
         </p>
         
-        <ul style={{ paddingLeft: "20px", marginTop: "15px" }}>
-          <li><strong>Right of Access:</strong> Request a comprehensive copy of all personal and authentication data we hold about you.</li>
+        <ul style={{ paddingLeft: "20px", marginTop: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          <li><strong>Right of Access:</strong> Request a copy of all personal and authentication data we hold about you.</li>
           <li><strong>Right to Rectification:</strong> Request correction of inaccurate, outdated, or incomplete data.</li>
           <li><strong>Right to Erasure:</strong> Request permanent deletion of your data and revocation of authentication credentials.</li>
           <li><strong>Right to Restrict or Object:</strong> Restrict processing or object to data processing based on legitimate interests.</li>
-          <li><strong>Right to Data Portability:</strong> Receive your personal data in a structured, commonly used, machine-readable format.</li>
+          <li><strong>Right to Data Portability:</strong> Receive your personal data in a structured, machine-readable format.</li>
         </ul>
       </section>
 
       <section>
         <h2 style={headerStyle}>10. Contact Information</h2>
-        <div style={highlightBox}>
-          {/* 🟢 THE FIX: Dynamic Emails and Legal Address */}
-          <p style={{ margin: "0 0 10px 0", color: "#d4d4d8" }}><strong>General Support:</strong> {APP_CONFIG.supportEmail}</p>
-          <p style={{ margin: "0 0 10px 0", color: "#d4d4d8" }}><strong>Data Protection Officer:</strong> {dpoEmail}</p>
-          <p style={{ margin: 0 }}>
-            <strong>Address:</strong><br/>
+        <div style={noticeBoxStyle}>
+          <p style={{ margin: "0 0 8px 0", color: "#d4d4d8" }}><strong style={{ color: "#f4f4f5" }}>General Support:</strong> {APP_CONFIG.supportEmail}</p>
+          <p style={{ margin: "0 0 8px 0", color: "#d4d4d8" }}><strong style={{ color: "#f4f4f5" }}>Data Protection Officer:</strong> {dpoEmail}</p>
+          <p style={{ margin: 0, color: "#d4d4d8" }}>
+            <strong style={{ color: "#f4f4f5" }}>Address:</strong><br/>
             {APP_CONFIG.companyName}<br/>
             {APP_CONFIG.legalAddress.map((line, index) => (
               <React.Fragment key={index}>
@@ -214,11 +183,6 @@ export default function Privacy() {
           </p>
         </div>
       </section>
-
-      <footer style={{ marginTop: "50px", padding: "20px 0", borderTop: "1px solid #333", textAlign: "center", fontSize: "13px" }}>
-        {/* 🟢 THE FIX: Dynamic Copyright */}
-        <p>© {new Date().getFullYear()} {brandName}. All rights reserved.</p>
-      </footer>
     </div>
   );
 }
