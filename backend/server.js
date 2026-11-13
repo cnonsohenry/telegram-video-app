@@ -26,6 +26,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from 
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
 import { generateDownloadUrl } from "./r2.js"; 
 import { getWatermarkedDownloadUrl } from "./watermark.js"; 
+import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
 import creatorRoutes from "./creator.js";
@@ -1374,12 +1375,21 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
       }
     }
 
+    const clientInfo = extractClientInfo(req);
     const safeFilename = `naijahomemade-${video.message_id || video.id}.mp4`;
 
     // 5. Generate secure presigned download URL with dynamic watermark applied
     try {
       const watermarkedUrl = await getWatermarkedDownloadUrl(video, safeFilename, signWorkerUrl);
       if (watermarkedUrl) {
+        // Asynchronously log audit download record & increment counter
+        recordVideoDownload({
+          video,
+          currentUser,
+          clientInfo,
+          isWatermarked: true
+        });
+
         return res.json({
           success: true,
           download_url: watermarkedUrl,
@@ -1394,6 +1404,12 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
     if (video.cloudflare_id && video.cloudflare_id !== "none") {
       if (video.cloudflare_id.startsWith("r2:")) {
         const downloadUrl = await generateDownloadUrl(video.cloudflare_id, safeFilename);
+        recordVideoDownload({
+          video,
+          currentUser,
+          clientInfo,
+          isWatermarked: false
+        });
         return res.json({ 
           success: true, 
           download_url: downloadUrl,
@@ -1402,6 +1418,12 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
       } else {
         const cleanId = video.cloudflare_id.split('?')[0];
         const downloadUrl = `https://videodelivery.net/${cleanId}/downloads/default.mp4`;
+        recordVideoDownload({
+          video,
+          currentUser,
+          clientInfo,
+          isWatermarked: false
+        });
         return res.json({ 
           success: true, 
           download_url: downloadUrl,
@@ -1419,6 +1441,12 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
         const filePath = tgRes.data.result.file_path;
         const { exp, sig } = signWorkerUrl(filePath);
         const workerUrl = `${process.env.WORKER_BASE_URL}/?file_path=${encodeURIComponent(filePath)}&exp=${exp}&sig=${sig}&download=1`;
+        recordVideoDownload({
+          video,
+          currentUser,
+          clientInfo,
+          isWatermarked: false
+        });
         return res.json({ 
           success: true, 
           download_url: workerUrl,

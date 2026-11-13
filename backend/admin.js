@@ -7,6 +7,7 @@ import { authenticateToken } from "./auth.js";
 import pool from "./db.js";
 import { deleteMediaFromR2 } from "./r2.js";
 import { syncTelegramCreatorProfile } from "./telegramCreatorSync.js";
+import { getAdminDownloadsData } from "./downloadTracker.js";
 
 const router = express.Router();
 
@@ -62,7 +63,9 @@ router.get("/stats", authenticateToken, isAdmin, async (req, res) => {
           (SELECT COUNT(*) FROM likes) as likes,
           (SELECT COUNT(*) FROM comments) as comments,
           (SELECT COUNT(*) FROM saves) as saves,
-          (SELECT COUNT(*) FROM creator_follows) as follows
+          (SELECT COUNT(*) FROM creator_follows) as follows,
+          (SELECT COUNT(*) FROM video_downloads) as downloads,
+          (SELECT COUNT(*) FROM video_downloads WHERE downloaded_at >= NOW() - INTERVAL '24 hours') as today_downloads
       `),
       // 4. 24h Stories
       pool.query(`
@@ -213,6 +216,8 @@ router.get("/stats", authenticateToken, isAdmin, async (req, res) => {
         web_creators: parseInt(creatorsInfo.web_creators || 0),
         total_videos: parseInt(videosInfo.total_videos || 0),
         total_views: parseInt(videosInfo.total_views || 0),
+        total_downloads: parseInt(engagementInfo.downloads || 0),
+        today_downloads: parseInt(engagementInfo.today_downloads || 0),
         total_likes: parseInt(engagementInfo.likes || 0),
         total_comments: parseInt(engagementInfo.comments || 0),
         total_saves: parseInt(engagementInfo.saves || 0),
@@ -1804,6 +1809,25 @@ router.get("/creators/:username/story-viewers", authenticateToken, isAdmin, asyn
   } catch (err) {
     console.error("[ADMIN CREATOR STORY VIEWERS ERROR]", err);
     res.status(500).json({ error: "Failed to fetch creator story viewers" });
+  }
+});
+
+// 🟢 VIDEO DOWNLOAD INTELLIGENCE & AUDIT LOGS
+router.get("/downloads", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { page, limit, search, category, timeframe, device } = req.query;
+    const data = await getAdminDownloadsData({
+      page: page || 1,
+      limit: limit || 25,
+      search: search || "",
+      category: category || "all",
+      timeframe: timeframe || "all",
+      device: device || "all"
+    });
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error("❌ Admin downloads API error:", err.message);
+    res.status(500).json({ error: "Failed to fetch download logs", detail: err.message });
   }
 });
 

@@ -5,9 +5,10 @@ import {
   PlayCircle, Eye, PieChart, Activity, Star, Percent, Sparkles, CheckCircle, Heart, ExternalLink, DollarSign,
   Flag, ShieldAlert, BarChart3, Database, Layers, ArrowUpRight, Check,
   Radio, Music, Calendar, Play, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRightLeft,
-  FileText, MessageSquare, Send, Zap, Tag, Loader2
+  FileText, MessageSquare, Send, Zap, Tag, Loader2, Download
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
+import AdminDownloadsTab from "./AdminDownloadsTab"; 
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
@@ -1204,6 +1205,14 @@ export default function AdminDashboard({ user, onLogout }) {
               label="Moderation Queue" 
               badge={overview.pending_reports > 0 ? overview.pending_reports : null} 
             />
+            <SidebarBtn 
+              active={activeTab === "downloads" && !searchQuery} 
+              onClick={() => handleTabSwitch("downloads")} 
+              icon={<Download size={18} />} 
+              label="Video Downloads" 
+              badge={overview.today_downloads > 0 ? `${overview.today_downloads} Today` : null}
+              count={overview.total_downloads} 
+            />
           </div>
         </div>
 
@@ -1233,7 +1242,7 @@ export default function AdminDashboard({ user, onLogout }) {
             </button>
             <div>
               <h1 style={{ margin: 0, fontSize: "20px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.5px", textTransform: "capitalize" }}>
-                {searchQuery ? "Global Database Search" : activeTab === "overview" ? "Executive Dashboard" : activeTab === "stories" ? "Story Views & Status Intelligence" : activeTab}
+                {searchQuery ? "Global Database Search" : activeTab === "overview" ? "Executive Dashboard" : activeTab === "stories" ? "Story Views & Status Intelligence" : activeTab === "downloads" ? "Video Download Intelligence & Audit" : activeTab}
               </h1>
             </div>
             
@@ -1439,6 +1448,13 @@ export default function AdminDashboard({ user, onLogout }) {
                       subtitle={`${financials.approved_ngn_count || 0} transfers • ₦${(financials.pending_bank_ngn || 0).toLocaleString()} pending`}
                       icon={<CreditCard size={20} color="#fbbf24" />} 
                       bg="rgba(251, 191, 36, 0.12)" 
+                    />
+                    <StatCard 
+                      title="Video Downloads" 
+                      value={(overview.total_downloads || 0).toLocaleString()} 
+                      subtitle={`${overview.today_downloads || 0} saved offline today`} 
+                      icon={<Download size={20} color="#a855f7" />} 
+                      bg="rgba(168, 85, 247, 0.12)" 
                     />
                   </div>
 
@@ -2525,6 +2541,11 @@ export default function AdminDashboard({ user, onLogout }) {
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* 🟢 DOWNLOAD INTELLIGENCE & AUDIT TAB */}
+              {activeTab === "downloads" && (
+                <AdminDownloadsTab overviewStats={overview} />
               )}
 
               {/* 🟢 CREATORS TAB */}
