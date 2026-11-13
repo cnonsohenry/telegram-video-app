@@ -5,6 +5,7 @@ import {
 import { showToast, copyToClipboard, promptLogin, promptEmailVerification } from "../utils/toast";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
+import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
 
 export default function PostOptionsModal({
   isOpen,
@@ -94,7 +95,14 @@ export default function PostOptionsModal({
     handleSafeClose();
   };
 
-  const handleDownloadClick = async () => {
+  const handleDownloadClick = async (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") {
+        e.stopImmediatePropagation();
+      }
+    }
     if (onDownload) {
       onDownload(video);
       handleSafeClose();
@@ -113,7 +121,7 @@ export default function PostOptionsModal({
       promptEmailVerification({
         reason: "download",
         email: currentUser.email,
-        onVerified: () => handleDownloadClick()
+        onVerified: () => handleDownloadClick(e)
       });
       return;
     }
@@ -136,22 +144,18 @@ export default function PostOptionsModal({
         promptEmailVerification({
           reason: "download",
           email: data.email || currentUser?.email,
-          onVerified: () => handleDownloadClick()
+          onVerified: () => handleDownloadClick(e)
         });
         return;
       }
       if (!res.ok) throw new Error(data.error || "Failed to download video");
 
-      const link = document.createElement("a");
-      link.href = data.download_url;
-      link.setAttribute("download", data.filename || `naijahomemade-${video.message_id || video.id}.mp4`);
-      link.target = "_blank";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
+      // 🛡️ Stream video with real-time TikTok-style progress tracking
+      const downloadFilename = data.filename || `naijahomemade-${video.message_id || video.id}.mp4`;
       showToast("Download started", "success");
       handleSafeClose();
+
+      await downloadVideoWithProgress(data.download_url, downloadFilename, null, identifier);
     } catch (err) {
       showToast(err.message || "Download failed. Please try again.", "error");
     } finally {
@@ -261,8 +265,11 @@ export default function PostOptionsModal({
           {(!video.category || video.category !== "premium" || isOwner) && (
             <button 
               type="button" 
+              className="no-pop no-ad"
+              data-no-pop="true"
+              data-no-ad="true"
               style={optionItemStyle} 
-              onClick={handleDownloadClick}
+              onClick={(e) => handleDownloadClick(e)}
               disabled={isDownloading}
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}

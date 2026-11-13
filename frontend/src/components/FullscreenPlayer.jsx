@@ -18,6 +18,7 @@ import ReportModal from "./ReportModal";
 import useModalHistory from "../hooks/useModalHistory";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
 
 export default function FullscreenPlayer({ video, currentUser, onClose, isDesktop, onCommentClick, onCreatorClick }) {
   const videoRef = useRef(null);
@@ -57,6 +58,39 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   // Action States
   const [copied, setCopied] = useState(false); 
   const [isDownloading, setIsDownloading] = useState(false); 
+  const [downloadState, setDownloadState] = useState({
+    status: "idle", // 'idle' | 'preparing' | 'downloading' | 'completed' | 'error'
+    percent: 0,
+    loadedMB: "",
+    totalMB: "",
+    error: null
+  });
+
+  // Listen to global download progress events so downloads triggered from menus or modals update this player
+  useEffect(() => {
+    let timer = null;
+    const handleProgress = (e) => {
+      const detail = e.detail;
+      if (!detail) return;
+      const currentId = String(video?.id || video?.message_id || "");
+      const incomingId = String(detail.identifier || "");
+      if (!incomingId || incomingId === currentId || incomingId.includes(currentId)) {
+        setDownloadState(detail);
+        if (detail.status === "completed" || detail.status === "error") {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            setDownloadState({ status: "idle", percent: 0, loadedMB: "", totalMB: "", error: null });
+          }, 3500);
+        }
+      }
+    };
+
+    window.addEventListener("videoDownloadProgress", handleProgress);
+    return () => {
+      window.removeEventListener("videoDownloadProgress", handleProgress);
+      clearTimeout(timer);
+    };
+  }, [video?.id, video?.message_id]); 
   const [showMenu, setShowMenu] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const [canModify, setCanModify] = useState(false); 
@@ -762,7 +796,13 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   };
 
   const handleDownload = async (e) => {
-    if (e) e.stopPropagation();
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") {
+        e.stopImmediatePropagation();
+      }
+    }
     setShowMenu(false);
     if (isPremium || isDownloading) return;
 
@@ -816,17 +856,15 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
 
       const filename = data.filename || `${APP_CONFIG.appNamePrefix.toLowerCase()}-${video.message_id || video.id}.mp4`;
 
-      const link = document.createElement("a");
-      link.href = data.download_url;
-      link.setAttribute("download", filename);
-      link.target = "_blank";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      // 🛡️ Stream video with real-time TikTok-style progress tracking
+      await downloadVideoWithProgress(data.download_url, filename, (progress) => {
+        setDownloadState(progress);
+      }, identifier);
 
       showToast("Download started", "success");
     } catch (err) {
       console.error("Download error:", err);
+      setDownloadState({ status: "error", error: err.message, percent: 0 });
       showToast(err.message || "Download failed. Please try again.", "error");
     } finally {
       setIsDownloading(false);
@@ -1054,8 +1092,12 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                     <span>{copied ? "Copied Link!" : "Share / Copy Link"}</span>
                   </button>
                   <button 
+                    type="button"
+                    className="no-pop no-ad"
+                    data-no-pop="true"
+                    data-no-ad="true"
                     style={playerMenuItem} 
-                    onClick={handleDownload}
+                    onClick={(e) => handleDownload(e)}
                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
                     onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                   >
@@ -1537,6 +1579,76 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                   />
                 </div>
 
+                {/* 🟢 TIKTOK-STYLE DOWNLOAD PROGRESS & DETAILS BANNER (Directly below progress bar) */}
+                {downloadState && downloadState.status !== "idle" && (
+                  <div 
+                    style={tiktokDownloadBannerStyle}
+                    onClick={(e) => e.stopPropagation()}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div style={tiktokDownloadRowStyle}>
+                      <div style={tiktokDownloadLeftStyle}>
+                        {downloadState.status === "preparing" && (
+                          <Loader2 size={13} className="spin-animation" color="#38bdf8" />
+                        )}
+                        {downloadState.status === "downloading" && (
+                          <Download size={13} className="pulse-animation" color="#f43f5e" />
+                        )}
+                        {downloadState.status === "completed" && (
+                          <Check size={14} color="#34d399" />
+                        )}
+                        {downloadState.status === "error" && (
+                          <X size={13} color="#fb7185" />
+                        )}
+                        <span style={tiktokDownloadTitleStyle}>
+                          {downloadState.status === "preparing" && "Preparing video..."}
+                          {downloadState.status === "downloading" && "Downloading video..."}
+                          {downloadState.status === "completed" && "Download complete! Saved to device"}
+                          {downloadState.status === "error" && (downloadState.error || "Download failed")}
+                        </span>
+                      </div>
+
+                      <div style={tiktokDownloadRightStyle}>
+                        {downloadState.status === "downloading" && downloadState.totalMB && (
+                          <span style={tiktokDownloadSizeStyle}>
+                            {downloadState.loadedMB} / {downloadState.totalMB}
+                          </span>
+                        )}
+                        {downloadState.status === "downloading" && (
+                          <span style={tiktokDownloadBadgeStyle}>
+                            {downloadState.percent}%
+                          </span>
+                        )}
+                        {downloadState.status === "completed" && (
+                          <span style={{ fontSize: "11px", fontWeight: 700, color: "#34d399" }}>
+                            100%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Progress Track */}
+                    <div style={tiktokDownloadTrackStyle}>
+                      <div 
+                        style={{
+                          ...tiktokDownloadFillStyle,
+                          width: downloadState.status === "completed"
+                            ? "100%"
+                            : downloadState.status === "preparing"
+                              ? "15%"
+                              : `${downloadState.percent}%`,
+                          backgroundColor: downloadState.status === "completed" 
+                            ? "#10b981" 
+                            : downloadState.status === "error" 
+                              ? "#ef4444" 
+                              : "#f43f5e"
+                        }} 
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* 4. 🟢 Controls Row (Below Progress Bar): Play/Pause & Duration at extreme left; Volume, Download, Rotate, Zoom at extreme right */}
                 <div style={playerControlsRowStyle}>
                   {/* Extreme Left: Play/Pause and Time Count */}
@@ -1579,7 +1691,11 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                     {/* Direct Download Button (Hidden for premium videos) */}
                     {!isPremium && (
                       <button 
-                        onClick={handleDownload} 
+                        type="button"
+                        className="no-pop no-ad"
+                        data-no-pop="true"
+                        data-no-ad="true"
+                        onClick={(e) => handleDownload(e)} 
                         style={mediaControlBtnStyle} 
                         title="Download video"
                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
@@ -1674,6 +1790,8 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
       <style>{`
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         .spin-animation { animation: spin 1s linear infinite; }
+        @keyframes pulseAnim { 0%, 100% { transform: translateY(0); opacity: 1; } 50% { transform: translateY(2px); opacity: 0.65; } }
+        .pulse-animation { animation: pulseAnim 0.8s ease-in-out infinite; }
 
 
         /* Heart burst animation for double-tap */
@@ -2151,4 +2269,75 @@ const playerCancelBtn = {
   fontWeight: "600",
   cursor: "pointer",
   transition: "all 0.15s ease"
+};
+
+const tiktokDownloadBannerStyle = {
+  display: "flex",
+  flexDirection: "column",
+  backgroundColor: "rgba(24, 24, 27, 0.94)",
+  backdropFilter: "blur(12px)",
+  WebkitBackdropFilter: "blur(12px)",
+  borderRadius: "8px",
+  padding: "6px 12px 7px 12px",
+  margin: "4px 12px 6px 12px",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.6)",
+  zIndex: 10004,
+  pointerEvents: "auto"
+};
+
+const tiktokDownloadRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  marginBottom: "5px"
+};
+
+const tiktokDownloadLeftStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "6px"
+};
+
+const tiktokDownloadTitleStyle = {
+  fontSize: "12px",
+  fontWeight: 600,
+  color: "#f4f4f5",
+  letterSpacing: "-0.01em"
+};
+
+const tiktokDownloadRightStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "6px"
+};
+
+const tiktokDownloadSizeStyle = {
+  fontSize: "11px",
+  color: "#a1a1aa",
+  fontVariantNumeric: "tabular-nums"
+};
+
+const tiktokDownloadBadgeStyle = {
+  fontSize: "11px",
+  fontWeight: 700,
+  color: "#f43f5e",
+  backgroundColor: "rgba(244, 63, 94, 0.18)",
+  padding: "1px 6px",
+  borderRadius: "4px",
+  fontVariantNumeric: "tabular-nums"
+};
+
+const tiktokDownloadTrackStyle = {
+  height: "3px",
+  width: "100%",
+  backgroundColor: "rgba(255, 255, 255, 0.12)",
+  borderRadius: "2px",
+  overflow: "hidden"
+};
+
+const tiktokDownloadFillStyle = {
+  height: "100%",
+  borderRadius: "2px",
+  transition: "width 0.15s ease-out"
 };
