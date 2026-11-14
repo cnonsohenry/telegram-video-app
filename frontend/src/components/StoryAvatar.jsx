@@ -10,6 +10,7 @@ export default function StoryAvatar({
   size = 40,
   borderWidth = 2.5,
   onClick,
+  preferCustomClick = false,
   showVerifiedBadge = false,
   badgeSize = 14,
   style = {},
@@ -40,13 +41,18 @@ export default function StoryAvatar({
   }, [avatarUrl, displayName, cleanUsername]);
 
   const handleClick = (e) => {
-    if (active) {
+    const triggerStory = () => openStory(cleanUsername, {
+      username: cleanUsername,
+      display_name: displayName || cleanUsername,
+      avatar_url: safeAvatarUrl
+    });
+
+    if (preferCustomClick && onClick) {
       e.stopPropagation();
-      openStory(cleanUsername, {
-        username: cleanUsername,
-        display_name: displayName || cleanUsername,
-        avatar_url: safeAvatarUrl
-      });
+      onClick(e, { active, viewed, safeAvatarUrl, openStory: triggerStory });
+    } else if (active) {
+      e.stopPropagation();
+      triggerStory();
     } else if (onClick) {
       e.stopPropagation();
       onClick(e);
