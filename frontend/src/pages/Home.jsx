@@ -806,8 +806,43 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
       );
     };
 
+    const handleVideoUpdated = (e) => {
+      const { id, message_id, caption, category } = e.detail || {};
+      const targetId = String(id || message_id);
+      if (!targetId) return;
+
+      const updateList = (list) => (list || []).map(v => {
+        if (String(v.id) === targetId || String(v.message_id) === targetId) {
+          return { ...v, caption: caption ?? v.caption, category: category ?? v.category };
+        }
+        return v;
+      });
+
+      setVideoCache(prevCache => {
+        const newCache = { ...prevCache };
+        Object.keys(newCache).forEach(cat => {
+          newCache[cat] = updateList(newCache[cat]);
+        });
+        return newCache;
+      });
+
+      setActiveGroup(prevGroup => {
+        if (!prevGroup) return null;
+        return {
+          ...prevGroup,
+          videos: updateList(prevGroup.videos)
+        };
+      });
+
+      setPremiumPool(prevPool => updateList(prevPool));
+    };
+
     window.addEventListener('videoDeleted', handleVideoDeleted);
-    return () => window.removeEventListener('videoDeleted', handleVideoDeleted);
+    window.addEventListener('videoUpdated', handleVideoUpdated);
+    return () => {
+      window.removeEventListener('videoDeleted', handleVideoDeleted);
+      window.removeEventListener('videoUpdated', handleVideoUpdated);
+    };
   }, []);
   
   const handleRefresh = async () => {

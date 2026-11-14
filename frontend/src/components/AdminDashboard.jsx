@@ -869,6 +869,14 @@ export default function AdminDashboard({ user, onLogout }) {
             ...prev,
             videos: prev.videos.map(v => v.id === editingItem.data.id ? { ...v, ...editingItem.data } : v)
           }));
+          window.dispatchEvent(new CustomEvent('videoUpdated', {
+            detail: {
+              id: editingItem.data.id,
+              message_id: editingItem.data.message_id,
+              caption: editingItem.data.caption,
+              category: editingItem.data.category
+            }
+          }));
         } else {
           setUsersData(prev => ({
             ...prev,
@@ -3403,7 +3411,13 @@ export default function AdminDashboard({ user, onLogout }) {
               <>
                 <div style={inputGroupStyle}>
                   <label style={labelStyle}>Caption</label>
-                  <input type="text" value={editingItem.data.caption || ""} onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, caption: e.target.value}})} style={formInputStyle} />
+                  <textarea 
+                    rows={4} 
+                    value={editingItem.data.caption || ""} 
+                    onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, caption: e.target.value}})} 
+                    style={{ ...formInputStyle, minHeight: "90px", resize: "vertical", fontFamily: "inherit", lineHeight: "1.5" }} 
+                    placeholder="Enter video caption, hashtags, and mentions..."
+                  />
                 </div>
                 <div style={inputGroupStyle}>
                   <label style={labelStyle}>Category</label>

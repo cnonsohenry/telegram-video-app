@@ -503,8 +503,32 @@ export default function CreatorProfileModal({
       }));
     };
 
+    const handleVideoUpdated = (event) => {
+      const { id, message_id, caption, category } = event.detail || {};
+      const targetId = String(id || message_id);
+      if (!targetId) return;
+
+      const updateList = (list) => (list || []).map(v => {
+        if (String(v.id) === targetId || String(v.message_id) === targetId) {
+          return { ...v, caption: caption ?? v.caption, category: category ?? v.category };
+        }
+        return v;
+      });
+
+      setCatalog(prev => ({
+        ...prev,
+        posts: updateList(prev.posts),
+        reels: updateList(prev.reels),
+        premium: updateList(prev.premium),
+      }));
+    };
+
     window.addEventListener("videoDeleted", handleVideoDeleted);
-    return () => window.removeEventListener("videoDeleted", handleVideoDeleted);
+    window.addEventListener("videoUpdated", handleVideoUpdated);
+    return () => {
+      window.removeEventListener("videoDeleted", handleVideoDeleted);
+      window.removeEventListener("videoUpdated", handleVideoUpdated);
+    };
   }, []);
 
   const handleDeletePost = useCallback(async (targetVideo) => {

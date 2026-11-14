@@ -98,16 +98,22 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   const tapTimeoutRef = useRef(null);
   const [showHeartBurst, setShowHeartBurst] = useState(false);
   const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
+  const [activeCaption, setActiveCaption] = useState(video?.caption || "");
 
   useEffect(() => {
     setIsCaptionExpanded(false);
-  }, [video?.id, video?.message_id]);
+    setActiveCaption(video?.caption || "");
+    setEditForm({ 
+      caption: video?.caption || "", 
+      category: video?.category || "hotties" 
+    });
+  }, [video?.id, video?.message_id, video?.caption, video?.category]);
 
   // Edit States
   const [isEditingMode, setIsEditingMode] = useState(false);
   const [editForm, setEditForm] = useState({ 
-    caption: video.caption || "", 
-    category: video.category || "hotties" 
+    caption: video?.caption || "", 
+    category: video?.category || "hotties" 
   });
 
   // 🟢 Back Button integration for overlays
@@ -258,12 +264,24 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     })
     .catch(err => console.error("Failed to fetch interaction state", err));
 
-    if (currentUser?.role === 'admin' || String(currentUser?.id) === String(video.uploader_id)) {
+    const isAdminUser = Boolean(
+      currentUser?.role === 'admin' ||
+      (() => {
+        try {
+          const t = localStorage.getItem("token");
+          if (!t) return false;
+          const payload = JSON.parse(atob(t.split('.')[1]));
+          return payload?.role === 'admin';
+        } catch (_) { return false; }
+      })()
+    );
+
+    if (isAdminUser || isOwner || (video?.uploader_id && String(currentUser?.id) === String(video.uploader_id))) {
       setCanModify(true);
     } else {
       setCanModify(false);
     }
-  }, [video.message_id, video.uploader_id, currentUser]);
+  }, [video.message_id, video.uploader_id, currentUser, isOwner]);
 
   const handleFollowClick = async (e) => {
     e?.stopPropagation?.();
@@ -880,28 +898,48 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   const handleEditCaption = (e) => {
     e?.stopPropagation();
     handleCloseMenu();
+    setEditForm({
+      caption: activeCaption || video.caption || "",
+      category: video.category || "hotties"
+    });
     setIsEditingMode(true);
   };
 
   const handleSaveEdit = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     try {
       const token = localStorage.getItem("token");
       const identifier = video.id || video.message_id; 
       
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/video/${identifier}`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/video/${encodeURIComponent(identifier)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm)
+        body: JSON.stringify({
+          caption: editForm.caption,
+          category: editForm.category
+        })
       });
 
       if (res.ok) {
-        video.caption = editForm.caption;
-        video.category = editForm.category;
+        const newCaption = editForm.caption ? editForm.caption.trim() : "";
+        setActiveCaption(newCaption);
+        video.caption = newCaption;
+        if (editForm.category) video.category = editForm.category;
         handleCloseEditMode();
-        showToast("Video details updated!", "success");
+        showToast("Caption updated successfully!", "success");
+
+        // Dispatch global event for live update across all tabs and feeds
+        window.dispatchEvent(new CustomEvent('videoUpdated', {
+          detail: {
+            id: video.id,
+            message_id: video.message_id,
+            caption: newCaption,
+            category: editForm.category
+          }
+        }));
       } else {
-        showToast("Failed to save changes. Make sure you have the right permissions.", "error");
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error || "Failed to save changes. Make sure you have the right permissions.", "error");
       }
     } catch (err) {
       console.error(err);
@@ -1501,26 +1539,69 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                    </div>
 
                    {/* Caption: Starts directly below the Avatar, clamped to 2 lines with ellipsis, tap to expand */}
-                   <div 
-                     style={{
-                       ...captionStyle,
-                       display: isCaptionExpanded ? "block" : "-webkit-box",
-                       WebkitLineClamp: isCaptionExpanded ? "unset" : 2,
-                       WebkitBoxOrient: "vertical",
-                       overflow: isCaptionExpanded ? "auto" : "hidden",
-                       maxHeight: isCaptionExpanded ? "40vh" : "none",
-                       textOverflow: "ellipsis",
-                       whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
-                       wordBreak: "break-word",
-                       cursor: "pointer"
-                     }}
-                     onClick={(e) => {
-                       e.stopPropagation();
-                       setIsCaptionExpanded(prev => !prev);
-                     }}
-                     title={isCaptionExpanded ? "Tap to show less" : "Tap to show full caption"}
-                   >
-                     {renderClickableCaption(video.caption || APP_CONFIG.defaultCaption, (handle) => handleCreatorClick(null, handle))}
+                   <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", position: "relative" }}>
+                     <div 
+                       style={{
+                         ...captionStyle,
+                         flex: 1,
+                         display: isCaptionExpanded ? "block" : "-webkit-box",
+                         WebkitLineClamp: isCaptionExpanded ? "unset" : 2,
+                         WebkitBoxOrient: "vertical",
+                         overflow: isCaptionExpanded ? "auto" : "hidden",
+                         maxHeight: isCaptionExpanded ? "40vh" : "none",
+                         textOverflow: "ellipsis",
+                         whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
+                         wordBreak: "break-word",
+                         cursor: "pointer"
+                       }}
+                       onClick={(e) => {
+                         e.stopPropagation();
+                         setIsCaptionExpanded(prev => !prev);
+                       }}
+                       title={isCaptionExpanded ? "Tap to show less" : "Tap to show full caption"}
+                     >
+                       {renderClickableCaption(activeCaption || APP_CONFIG.defaultCaption, (handle) => handleCreatorClick(null, handle))}
+                     </div>
+
+                     {canModify && (
+                       <button
+                         type="button"
+                         onClick={(e) => {
+                           e.stopPropagation();
+                           handleEditCaption(e);
+                         }}
+                         style={{
+                           background: "rgba(255, 255, 255, 0.08)",
+                           border: "none",
+                           borderRadius: "6px",
+                           padding: "4px 8px",
+                           display: "inline-flex",
+                           alignItems: "center",
+                           gap: "4px",
+                           cursor: "pointer",
+                           color: "#a1a1aa",
+                           fontSize: "11px",
+                           fontWeight: "600",
+                           flexShrink: 0,
+                           marginTop: "2px",
+                           transition: "background 0.15s ease, color 0.15s ease",
+                           WebkitTapHighlightColor: "transparent"
+                         }}
+                         onMouseEnter={(e) => {
+                           e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.18)";
+                           e.currentTarget.style.color = "#f4f4f5";
+                         }}
+                         onMouseLeave={(e) => {
+                           e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.08)";
+                           e.currentTarget.style.color = "#a1a1aa";
+                         }}
+                         title="Edit Caption"
+                         aria-label="Edit Caption"
+                       >
+                         <Edit2 size={12} />
+                         <span>Edit</span>
+                       </button>
+                     )}
                    </div>
                 </div>
 
@@ -1774,11 +1855,11 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
             >
               <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
             </button>
-            <span style={editTopNavTitleStyle}>Edit Info</span>
+            <span style={editTopNavTitleStyle}>Edit Post Caption</span>
             <button 
               type="button" 
               onClick={handleSaveEdit}
-              style={editTopNavDoneBtnStyle}
+              style={{ ...editTopNavDoneBtnStyle, color: "var(--primary-color, #e11d48)" }}
             >
               Done
             </button>
@@ -1788,11 +1869,18 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
             <form onSubmit={handleSaveEdit} style={editFormInnerStyle}>
               <div style={inputGroupStyle}>
                 <label style={formLabelStyle}>Caption</label>
-                <input 
-                  type="text" 
+                <textarea 
+                  rows={5}
                   value={editForm.caption} 
                   onChange={e => setEditForm({...editForm, caption: e.target.value})} 
-                  style={formInputStyle} 
+                  style={{
+                    ...formInputStyle,
+                    minHeight: "120px",
+                    resize: "vertical",
+                    lineHeight: "1.5",
+                    fontFamily: "inherit"
+                  }}
+                  placeholder="Enter video caption, hashtags, and mentions..." 
                 />
               </div>
               <div style={inputGroupStyle}>
@@ -1805,6 +1893,7 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                   {(APP_CONFIG.categories || fallbackCategories).map((cat) => (
                     <option key={cat} value={cat}>{cat.charAt(0).toUpperCase() + cat.slice(1)}</option>
                   ))}
+                  <option value="premium">Premium</option>
                 </select>
               </div>
               <button type="submit" style={saveBtnStyle}>Save Changes</button>

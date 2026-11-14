@@ -437,7 +437,7 @@ export default function Explore({
     };
   }, [setHideFooter]);
 
-  // 🟢 Soft Delete Event Listener across all feeds
+  // 🟢 Soft Delete & Real-Time Video Update Event Listeners across all feeds
   useEffect(() => {
     const handleVideoDeleted = (event) => {
       const deletedId = String(event.detail);
@@ -446,8 +446,29 @@ export default function Explore({
       setSearchFeed(prev => prev.filter(v => String(v.id) !== deletedId && String(v.message_id) !== deletedId));
     };
 
+    const handleVideoUpdated = (event) => {
+      const { id, message_id, caption, category } = event.detail || {};
+      const targetId = String(id || message_id);
+      if (!targetId) return;
+
+      const updateList = (list) => (list || []).map(v => {
+        if (String(v.id) === targetId || String(v.message_id) === targetId) {
+          return { ...v, caption: caption ?? v.caption, category: category ?? v.category };
+        }
+        return v;
+      });
+
+      setForYouFeed(prev => updateList(prev));
+      setCommunityFeed(prev => updateList(prev));
+      setSearchFeed(prev => updateList(prev));
+    };
+
     window.addEventListener('videoDeleted', handleVideoDeleted);
-    return () => window.removeEventListener('videoDeleted', handleVideoDeleted);
+    window.addEventListener('videoUpdated', handleVideoUpdated);
+    return () => {
+      window.removeEventListener('videoDeleted', handleVideoDeleted);
+      window.removeEventListener('videoUpdated', handleVideoUpdated);
+    };
   }, []);
 
   // 🟢 Scroll Listener with Persistent Position Tracking

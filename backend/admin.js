@@ -443,18 +443,42 @@ router.get("/all-videos", authenticateToken, isAdmin, async (req, res) => {
 });
 
 // 🟢 6. UPDATE VIDEO (Edit Caption/Category)
-router.put("/video/:identifier", authenticateToken, isAdmin, async (req, res) => {
+router.put(["/video/:identifier", "/videos/:identifier"], authenticateToken, isAdmin, async (req, res) => {
   try {
     const { identifier } = req.params;
     const { caption, category } = req.body;
 
-    const result = await pool.query(
-      `UPDATE videos 
-       SET caption = $1, category = $2 
-       WHERE message_id = $3 OR id::text = $3 
-       RETURNING *`,
-      [caption, category, identifier]
-    );
+    const cleanCaption = typeof caption === "string" ? caption.trim() : null;
+    const cleanCategory = typeof category === "string" && category.trim() ? category.trim().toLowerCase() : null;
+
+    let result;
+    if (caption !== undefined && category !== undefined) {
+      result = await pool.query(
+        `UPDATE videos 
+         SET caption = $1, category = $2 
+         WHERE message_id = $3 OR id::text = $3 
+         RETURNING *`,
+        [cleanCaption, cleanCategory, String(identifier)]
+      );
+    } else if (caption !== undefined) {
+      result = await pool.query(
+        `UPDATE videos 
+         SET caption = $1 
+         WHERE message_id = $2 OR id::text = $2 
+         RETURNING *`,
+        [cleanCaption, String(identifier)]
+      );
+    } else if (category !== undefined) {
+      result = await pool.query(
+        `UPDATE videos 
+         SET category = $1 
+         WHERE message_id = $2 OR id::text = $2 
+         RETURNING *`,
+        [cleanCategory, String(identifier)]
+      );
+    } else {
+      return res.status(400).json({ error: "No fields provided to update." });
+    }
 
     if (result.rowCount === 0) {
       return res.status(404).json({ error: "Video not found" });

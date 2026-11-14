@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { 
-  Flag, Frown, UserPlus, UserMinus, Link2, Share2, Trash2, X, Download, Loader2 
+  Flag, Frown, UserPlus, UserMinus, Link2, Share2, Trash2, X, Download, Loader2, Edit2, ArrowLeft 
 } from "lucide-react";
 import { showToast, copyToClipboard, promptLogin, promptEmailVerification } from "../utils/toast";
 import { APP_CONFIG } from "../config";
@@ -32,11 +32,69 @@ export default function PostOptionsModal({
   if (!isOpen || !video) return null;
 
   const creatorHandle = video.creator_username || video.creator?.username || video.uploader_name || "creator";
-  const isOwner = currentUser && (
-    (video.user_id && String(currentUser.id) === String(video.user_id)) ||
-    (video.uploader_name && currentUser.username === video.uploader_name) ||
-    currentUser.role === "admin"
+  const isAdmin = Boolean(
+    currentUser?.role === 'admin' ||
+    (() => {
+      try {
+        const t = localStorage.getItem("token");
+        if (!t) return false;
+        const payload = JSON.parse(atob(t.split('.')[1]));
+        return payload?.role === 'admin';
+      } catch (_) { return false; }
+    })()
   );
+
+  const isOwner = Boolean(
+    isAdmin ||
+    (currentUser && (
+      (video.user_id && String(currentUser.id) === String(video.user_id)) ||
+      (video.uploader_id && String(currentUser.id) === String(video.uploader_id)) ||
+      (video.uploader_name && currentUser.username === video.uploader_name)
+    ))
+  );
+
+  const [isEditingCaption, setIsEditingCaption] = useState(false);
+  const [editCaptionText, setEditCaptionText] = useState(video.caption || "");
+  const [isSavingCaption, setIsSavingCaption] = useState(false);
+
+  const handleSaveCaption = async () => {
+    setIsSavingCaption(true);
+    try {
+      const token = localStorage.getItem("token");
+      const identifier = video.id || video.message_id;
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/video/${encodeURIComponent(identifier)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ caption: editCaptionText })
+      });
+
+      if (res.ok) {
+        const trimmed = editCaptionText.trim();
+        video.caption = trimmed;
+        window.dispatchEvent(new CustomEvent("videoUpdated", {
+          detail: {
+            id: video.id,
+            message_id: video.message_id,
+            caption: trimmed,
+            category: video.category
+          }
+        }));
+        showToast("Caption updated successfully!", "success");
+        handleSafeClose();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error || "Failed to update caption", "error");
+      }
+    } catch (err) {
+      console.error("Save caption error", err);
+      showToast("Error updating caption", "error");
+    } finally {
+      setIsSavingCaption(false);
+    }
+  };
 
   const handleCopyLink = async () => {
     const videoId = video.message_id || video.id;
@@ -187,8 +245,76 @@ export default function PostOptionsModal({
           </div>
         )}
 
-        {/* Options List */}
-        <div style={optionsListStyle}>
+        {/* Options List / Inline Edit Caption */}
+        {isEditingCaption ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "6px 0 10px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingCaption(false)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#a1a1aa",
+                    cursor: "pointer",
+                    padding: "4px",
+                    display: "flex",
+                    alignItems: "center"
+                  }}
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                  Edit Post Caption
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveCaption}
+                disabled={isSavingCaption}
+                style={{
+                  background: "var(--primary-color, #e11d48)",
+                  border: "none",
+                  borderRadius: "8px",
+                  color: "#fff",
+                  fontSize: "13px",
+                  fontWeight: "700",
+                  padding: "6px 14px",
+                  cursor: isSavingCaption ? "not-allowed" : "pointer",
+                  opacity: isSavingCaption ? 0.6 : 1,
+                  transition: "opacity 0.15s ease"
+                }}
+              >
+                {isSavingCaption ? "Saving..." : "Save"}
+              </button>
+            </div>
+
+            <textarea
+              rows={4}
+              value={editCaptionText}
+              onChange={(e) => setEditCaptionText(e.target.value)}
+              placeholder="Enter post caption, hashtags, and mentions..."
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                background: "#27272a",
+                border: "1px solid rgba(255, 255, 255, 0.12)",
+                borderRadius: "10px",
+                color: "#f4f4f5",
+                fontSize: "14px",
+                padding: "10px 12px",
+                lineHeight: "1.5",
+                outline: "none",
+                fontFamily: "inherit",
+                resize: "vertical",
+                minHeight: "95px"
+              }}
+            />
+          </div>
+        ) : (
+          <div style={optionsListStyle}>
           {/* Not Interested */}
           <button 
             type="button" 
@@ -283,6 +409,27 @@ export default function PostOptionsModal({
             </button>
           )}
 
+          {/* Edit Caption (for owner or admin) */}
+          {isOwner && (
+            <button 
+              type="button" 
+              style={optionItemStyle} 
+              onClick={() => {
+                setEditCaptionText(video.caption || "");
+                setIsEditingCaption(true);
+              }}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+            >
+              <div style={iconBoxStyle}>
+                <Edit2 size={18} color="#a1a1aa" />
+              </div>
+              <div style={textWrapperStyle}>
+                <span style={itemTitleStyle}>Edit caption</span>
+              </div>
+            </button>
+          )}
+
           {/* Delete Option (for owner or admin) */}
           {isOwner && (
             <button 
@@ -317,8 +464,10 @@ export default function PostOptionsModal({
             </div>
           </button>
         </div>
+        )}
 
         {/* Cancel Button */}
+        {!isEditingCaption && (
         <div style={cancelWrapperStyle}>
           <button 
             type="button" 
@@ -336,6 +485,7 @@ export default function PostOptionsModal({
             Cancel
           </button>
         </div>
+        )}
       </div>
 
       <style>{`
