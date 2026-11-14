@@ -10,7 +10,6 @@ export default function StoryAvatar({
   size = 40,
   borderWidth = 2.5,
   onClick,
-  preferCustomClick = false,
   showVerifiedBadge = false,
   badgeSize = 14,
   style = {},
@@ -41,18 +40,13 @@ export default function StoryAvatar({
   }, [avatarUrl, displayName, cleanUsername]);
 
   const handleClick = (e) => {
-    const triggerStory = () => openStory(cleanUsername, {
-      username: cleanUsername,
-      display_name: displayName || cleanUsername,
-      avatar_url: safeAvatarUrl
-    });
-
-    if (preferCustomClick && onClick) {
+    if (active) {
       e.stopPropagation();
-      onClick(e, { active, viewed, safeAvatarUrl, openStory: triggerStory });
-    } else if (active) {
-      e.stopPropagation();
-      triggerStory();
+      openStory(cleanUsername, {
+        username: cleanUsername,
+        display_name: displayName || cleanUsername,
+        avatar_url: safeAvatarUrl
+      });
     } else if (onClick) {
       e.stopPropagation();
       onClick(e);
@@ -77,6 +71,9 @@ export default function StoryAvatar({
     cursor: active || onClick ? "pointer" : "default",
     flexShrink: 0,
     transition: "background 0.2s ease",
+    userSelect: "none",
+    WebkitUserSelect: "none",
+    WebkitTouchCallout: "none",
     ...style
   };
 
@@ -89,6 +86,11 @@ export default function StoryAvatar({
     border: active ? "2px solid #000" : "1.5px solid rgba(255, 255, 255, 0.12)",
     display: "block",
     boxSizing: "border-box",
+    pointerEvents: "none",
+    userSelect: "none",
+    WebkitUserSelect: "none",
+    WebkitTouchCallout: "none",
+    WebkitUserDrag: "none",
     ...imgStyle
   };
 
@@ -96,13 +98,24 @@ export default function StoryAvatar({
     <div 
       className={className}
       style={ringStyle} 
-      onClick={handleClick} 
+      onClick={handleClick}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        return false;
+      }}
+      onDragStart={(e) => e.preventDefault()}
       title={active ? (viewed ? `Viewed Story by @${cleanUsername}` : `New Story by @${cleanUsername}`) : displayName || cleanUsername}
     >
       <img
         key={safeAvatarUrl}
         src={safeAvatarUrl}
         alt={displayName || cleanUsername}
+        draggable={false}
+        onDragStart={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          return false;
+        }}
         loading="lazy"
         decoding="async"
         crossOrigin="anonymous"

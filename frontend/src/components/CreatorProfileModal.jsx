@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { 
   ArrowLeft, Share2, Heart, Lock, Grid3X3, 
   MapPin, Globe, Sparkles, Send, Play, Loader2, MessageCircle,
-  Film, Link2, ChevronDown, Plus, UserPlus, X, Image as ImageIcon
+  Film, Link2, ChevronDown, Plus, UserPlus, X
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import VideoCard from "./VideoCard";
@@ -81,16 +81,13 @@ export default function CreatorProfileModal({
   const [optionsVideo, setOptionsVideo] = useState(null);
   const [reportedVideo, setReportedVideo] = useState(null);
   const [showAvatarPreview, setShowAvatarPreview] = useState(false);
-  const [showAvatarOptions, setShowAvatarOptions] = useState(false);
-  const [avatarTapData, setAvatarTapData] = useState(null);
   const [previewImgMeta, setPreviewImgMeta] = useState({ width: 0, height: 0, isSvg: false });
   const handleCloseAvatarPreview = useModalHistory(showAvatarPreview, () => setShowAvatarPreview(false), "avatarPreview");
-  const handleCloseAvatarOptions = useModalHistory(showAvatarOptions, () => setShowAvatarOptions(false), "avatarOptions");
   const mobileScrollRef = useRef(null);
   const desktopScrollRef = useRef(null);
   const loaderSentinelRef = useRef(null);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
-  const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview || showAvatarOptions);
+  const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview);
   const [tabVideos, setTabVideos] = useState(() => initialCache?.tabVideos || {
     posts: initialCache?.videos || [],
     reels: [],
@@ -130,8 +127,6 @@ export default function CreatorProfileModal({
       if (e.key === "Escape") {
         if (showAvatarPreview) {
           handleCloseAvatarPreview();
-        } else if (showAvatarOptions) {
-          handleCloseAvatarOptions();
         } else if (!isAnyModalOpen) {
           onClose();
         }
@@ -139,16 +134,11 @@ export default function CreatorProfileModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAnyModalOpen, onClose, showAvatarPreview, showAvatarOptions, handleCloseAvatarPreview, handleCloseAvatarOptions]);
+  }, [isAnyModalOpen, onClose, showAvatarPreview, handleCloseAvatarPreview]);
 
-  const handleAvatarTap = useCallback((e, info) => {
-    setAvatarTapData(info || null);
+  const handleAvatarTap = useCallback(() => {
     setPreviewImgMeta({ width: 0, height: 0, isSvg: false });
-    if (info?.active) {
-      setShowAvatarOptions(true);
-    } else {
-      setShowAvatarPreview(true);
-    }
+    setShowAvatarPreview(true);
   }, []);
 
   const handleOpenFollowList = useCallback((tab) => {
@@ -971,7 +961,6 @@ export default function CreatorProfileModal({
                       displayName={creatorData?.display_name || creatorUsername}
                       size={98}
                       borderWidth={3}
-                      preferCustomClick={true}
                       onClick={handleAvatarTap}
                     />
                   </div>
@@ -1250,7 +1239,6 @@ export default function CreatorProfileModal({
                     displayName={creatorData?.display_name || creatorUsername}
                     size={150}
                     borderWidth={4}
-                    preferCustomClick={true}
                     onClick={handleAvatarTap}
                   />
                 </div>
@@ -1736,124 +1724,16 @@ export default function CreatorProfileModal({
         />
       )}
 
-      {/* 🌟 AVATAR OPTIONS SHEET (When creator has an active 24h story) */}
-      {showAvatarOptions && (
-        <div
-          onClick={handleCloseAvatarOptions}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1000255,
-            backgroundColor: "rgba(0, 0, 0, 0.65)",
-            backdropFilter: "blur(12px)",
-            WebkitBackdropFilter: "blur(12px)",
-            display: "flex",
-            alignItems: isDesktop ? "center" : "flex-end",
-            justifyContent: "center"
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: "100%",
-              maxWidth: "400px",
-              backgroundColor: "#18181b",
-              borderRadius: isDesktop ? "20px" : "22px 22px 0 0",
-              padding: "14px 16px max(20px, env(safe-area-inset-bottom, 20px))",
-              boxSizing: "border-box",
-              boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)",
-              display: "flex",
-              flexDirection: "column",
-              gap: "4px"
-            }}
-          >
-            {!isDesktop && (
-              <div style={{ width: "100%", display: "flex", justifyContent: "center", paddingBottom: "10px" }}>
-                <div style={{ width: "36px", height: "4px", borderRadius: "2px", backgroundColor: "rgba(255, 255, 255, 0.16)" }} />
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                handleCloseAvatarOptions();
-                if (avatarTapData?.openStory) {
-                  avatarTapData.openStory();
-                }
-              }}
-              style={{
-                width: "100%",
-                padding: "13px 12px",
-                background: "transparent",
-                border: "none",
-                borderRadius: "12px",
-                display: "flex",
-                alignItems: "center",
-                gap: "12px",
-                color: "#f4f4f5",
-                fontSize: "15px",
-                fontWeight: "600",
-                cursor: "pointer",
-                textAlign: "left"
-              }}
-            >
-              <Play size={18} color="#f43f5e" />
-              <span>View story</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                handleCloseAvatarOptions.transition("avatarPreview");
-                setShowAvatarOptions(false);
-                setShowAvatarPreview(true);
-              }}
-              style={{
-                width: "100%",
-                padding: "13px 12px",
-                background: "transparent",
-                border: "none",
-                borderRadius: "12px",
-                display: "flex",
-                alignItems: "center",
-                gap: "12px",
-                color: "#f4f4f5",
-                fontSize: "15px",
-                fontWeight: "600",
-                cursor: "pointer",
-                textAlign: "left"
-              }}
-            >
-              <ImageIcon size={18} color="#a1a1aa" />
-              <span>View profile picture</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCloseAvatarOptions}
-              style={{
-                marginTop: "6px",
-                width: "100%",
-                padding: "12px",
-                backgroundColor: "#27272a",
-                border: "none",
-                borderRadius: "12px",
-                color: "#a1a1aa",
-                fontSize: "14px",
-                fontWeight: "600",
-                cursor: "pointer"
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 🖼️ FULL PROFILE PICTURE PREVIEW LIGHTBOX */}
       {showAvatarPreview && (
         <div
           onClick={handleCloseAvatarPreview}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            return false;
+          }}
+          onDragStart={(e) => e.preventDefault()}
           style={{
             position: "fixed",
             inset: 0,
@@ -1866,7 +1746,11 @@ export default function CreatorProfileModal({
             justifyContent: "center",
             padding: isDesktop ? "56px" : "44px 36px",
             boxSizing: "border-box",
-            animation: "avatarLightboxFadeIn 0.22s ease-out forwards"
+            animation: "avatarLightboxFadeIn 0.22s ease-out forwards",
+            userSelect: "none",
+            WebkitUserSelect: "none",
+            WebkitTouchCallout: "none",
+            touchAction: "manipulation"
           }}
         >
           <button
@@ -1900,7 +1784,7 @@ export default function CreatorProfileModal({
           </button>
 
           {(() => {
-            const previewSrc = avatarTapData?.safeAvatarUrl || avatar;
+            const previewSrc = avatar;
             const isSvgSrc = previewImgMeta.isSvg || String(previewSrc || "").startsWith("data:image/svg+xml");
             const isSmallSquare =
               previewImgMeta.width > 0 &&
@@ -1908,40 +1792,85 @@ export default function CreatorProfileModal({
               previewImgMeta.height < 260;
 
             return (
-              <img
-                src={previewSrc}
-                alt={creatorData?.display_name || creatorUsername}
+              <div
                 onClick={(e) => e.stopPropagation()}
-                onLoad={(e) => {
-                  const nw = e.currentTarget.naturalWidth || 0;
-                  const nh = e.currentTarget.naturalHeight || 0;
-                  const currentSrc = e.currentTarget.currentSrc || e.currentTarget.src || "";
-                  setPreviewImgMeta({
-                    width: nw,
-                    height: nh,
-                    isSvg: currentSrc.startsWith("data:image/svg+xml") || nw === 0
-                  });
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  return false;
                 }}
-                onError={(e) => handleAvatarError(e, creatorData?.display_name || cleanUname, cleanUname)}
+                onDragStart={(e) => e.preventDefault()}
                 style={{
-                  display: "block",
-                  width: isSvgSrc
-                    ? (isDesktop ? "320px" : "min(70vw, 280px)")
-                    : (isSmallSquare ? (isDesktop ? "300px" : "min(68vw, 260px)") : "auto"),
-                  height: isSvgSrc
-                    ? (isDesktop ? "320px" : "min(70vw, 280px)")
-                    : "auto",
-                  maxWidth: isDesktop ? "min(66vw, 440px)" : "min(76vw, 330px)",
-                  maxHeight: isDesktop ? "66vh" : "60vh",
-                  objectFit: "contain",
+                  position: "relative",
+                  display: "inline-flex",
                   borderRadius: "18px",
+                  overflow: "hidden",
                   boxShadow: "0 28px 70px rgba(0, 0, 0, 0.85), 0 12px 30px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08)",
                   backgroundColor: isSvgSrc ? "#18181b" : "transparent",
                   animation: "avatarLightboxPopIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards",
                   userSelect: "none",
-                  WebkitUserSelect: "none"
+                  WebkitUserSelect: "none",
+                  WebkitTouchCallout: "none"
                 }}
-              />
+              >
+                <img
+                  src={previewSrc}
+                  alt={creatorData?.display_name || creatorUsername}
+                  draggable={false}
+                  onDragStart={(e) => e.preventDefault()}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return false;
+                  }}
+                  onLoad={(e) => {
+                    const nw = e.currentTarget.naturalWidth || 0;
+                    const nh = e.currentTarget.naturalHeight || 0;
+                    const currentSrc = e.currentTarget.currentSrc || e.currentTarget.src || "";
+                    setPreviewImgMeta({
+                      width: nw,
+                      height: nh,
+                      isSvg: currentSrc.startsWith("data:image/svg+xml") || nw === 0
+                    });
+                  }}
+                  onError={(e) => handleAvatarError(e, creatorData?.display_name || cleanUname, cleanUname)}
+                  style={{
+                    display: "block",
+                    width: isSvgSrc
+                      ? (isDesktop ? "320px" : "min(70vw, 280px)")
+                      : (isSmallSquare ? (isDesktop ? "300px" : "min(68vw, 260px)") : "auto"),
+                    height: isSvgSrc
+                      ? (isDesktop ? "320px" : "min(70vw, 280px)")
+                      : "auto",
+                    maxWidth: isDesktop ? "min(66vw, 440px)" : "min(76vw, 330px)",
+                    maxHeight: isDesktop ? "66vh" : "60vh",
+                    objectFit: "contain",
+                    pointerEvents: "none",
+                    userSelect: "none",
+                    WebkitUserSelect: "none",
+                    WebkitTouchCallout: "none",
+                    WebkitUserDrag: "none"
+                  }}
+                />
+                {/* Transparent shield blocks direct touch/context-menu save prompts on the image */}
+                <div
+                  aria-hidden="true"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return false;
+                  }}
+                  onDragStart={(e) => e.preventDefault()}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    zIndex: 1,
+                    userSelect: "none",
+                    WebkitUserSelect: "none",
+                    WebkitTouchCallout: "none"
+                  }}
+                />
+              </div>
             );
           })()}
         </div>
