@@ -476,6 +476,18 @@ export default function Profile({
     }
   }, [user?.username, user?.is_creator, activeTab, fetchCreatorPosts, fetchCreatorPremiumPosts, refreshLiked, refreshSaved, onUpdateUser]);
 
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(() =>
+    typeof window !== "undefined" ? Number(window.__unreadMessagesCount || 0) : 0
+  );
+
+  useEffect(() => {
+    const onUnreadChanged = (e) => {
+      setUnreadMessagesCount(Number(e?.detail?.unreadCount ?? window.__unreadMessagesCount ?? 0));
+    };
+    window.addEventListener("unreadMessagesChanged", onUnreadChanged);
+    return () => window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+  }, []);
+
   useEffect(() => {
     const handleVideoDeleted = (event) => {
       const deletedId = String(event.detail); 
@@ -1611,13 +1623,44 @@ export default function Profile({
                     <TwitterVerifiedBadge size={16} />
                   )}
                 </div>
-                <button 
-                  onClick={handleOpenSettings} 
-                  style={desktopHeaderIconBtnStyle} 
-                  title="Settings"
-                >
-                  <Settings size={18} color="#d4d4d8" />
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <button
+                    onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
+                    style={{ ...desktopHeaderIconBtnStyle, position: "relative" }}
+                    title="Messages"
+                  >
+                    <MessageCircle size={18} color="#d4d4d8" />
+                    {unreadMessagesCount > 0 && (
+                      <span style={{
+                        position: "absolute",
+                        top: "-3px",
+                        right: "-3px",
+                        minWidth: "16px",
+                        height: "16px",
+                        padding: "0 4px",
+                        borderRadius: "999px",
+                        backgroundColor: "#e11d48",
+                        color: "#ffffff",
+                        fontSize: "10px",
+                        fontWeight: "800",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        border: "1.5px solid #09090b",
+                        lineHeight: 1
+                      }}>
+                        {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+                      </span>
+                    )}
+                  </button>
+                  <button 
+                    onClick={handleOpenSettings} 
+                    style={desktopHeaderIconBtnStyle} 
+                    title="Settings"
+                  >
+                    <Settings size={18} color="#d4d4d8" />
+                  </button>
+                </div>
               </div>
 
               {/* Profile Body with Pull to Refresh */}
@@ -1668,6 +1711,35 @@ export default function Profile({
             </div>
             <div style={{ minHeight: "24px" }} />
             <div style={{ display: "flex", gap: "14px", justifyContent: "flex-end", flex: 1, alignItems: "center" }}>
+              <button
+                onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
+                style={{ ...headerIconButton, position: "relative" }}
+                title="Messages"
+              >
+                <MessageCircle size={21} color="#d4d4d8" />
+                {unreadMessagesCount > 0 && (
+                  <span style={{
+                    position: "absolute",
+                    top: "-4px",
+                    right: "-6px",
+                    minWidth: "16px",
+                    height: "16px",
+                    padding: "0 4px",
+                    borderRadius: "999px",
+                    backgroundColor: "#e11d48",
+                    color: "#ffffff",
+                    fontSize: "10px",
+                    fontWeight: "800",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    border: "1.5px solid #09090b",
+                    lineHeight: 1
+                  }}>
+                    {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+                  </span>
+                )}
+              </button>
               <button onClick={handleOpenSettings} style={headerIconButton} title="Settings">
                 <Settings size={21} color="#d4d4d8" />
               </button>

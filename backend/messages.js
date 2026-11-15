@@ -1,0 +1,431 @@
+/* =======================================================
+   Backend: Direct Messaging Routes
+   File: backend/messages.js
+======================================================= */
+import express from "express";
+import pool from "./db.js";
+import { authenticateToken } from "./auth.js";
+
+const router = express.Router();
+
+const OFFICIAL_HANDLES = new Set(["naijaxxx", "naijahomemade"]);
+
+async function resolveTargetUser(identifier) {
+  const clean = String(identifier || "").replace(/^@/, "").trim();
+  if (!clean) return null;
+
+  const isNumericId = /^\d+$/.test(clean);
+  const res = await pool.query(
+    `SELECT id, username, display_name, avatar_url, role, is_verified,
+            is_creator, is_managed, subscription_price, telegram_user_id, settings
+     FROM app_users
+     WHERE LOWER(username) = LOWER($1)
+        OR ($2::BOOLEAN AND id = $3::BIGINT)
+     LIMIT 1`,
+    [clean, isNumericId, isNumericId ? clean : 0]
+  );
+
+  if (res.rows.length === 0) return null;
+  const target = { ...res.rows[0] };
+  if (String(target.id) === "458" || String(target.username || "").toLowerCase() === "naijaxxx") {
+    target.avatar_url = "/api/avatar?user_id=-1004344719694&v=canonical_v1";
+  }
+  if (!target.display_name) target.display_name = target.username;
+  return target;
+}
+
+async function evaluateMessagingPermission(senderUserId, targetUser) {
+  if (!targetUser) {
+    return { canMessage: false, reason: "User not found", statusCode: 404, isSubscribed: false };
+  }
+  if (Number(senderUserId) === Number(targetUser.id)) {
+    return { canMessage: false, reason: "Cannot message yourself", statusCode: 400, isSubscribed: false };
+  }
+
+  const senderRes = await pool.query(
+    "SELECT id, role, is_premium FROM app_users WHERE id = $1 LIMIT 1",
+    [senderUserId]
+  );
+  if (senderRes.rows.length === 0) {
+    return { canMessage: false, reason: "Sender account not found", statusCode: 401, isSubscribed: false };
+  }
+  const sender = senderRes.rows[0];
+
+  const subPrice = Number(targetUser.subscription_price || 0);
+  const isTargetCreator = Boolean(targetUser.is_creator || subPrice > 0);
+
+  // Non-creator users can be contacted by any authenticated user
+  if (!isTargetCreator) {
+    return {
+      canMessage: true,
+      requiresSubscription: false,
+      isSubscribed: false,
+      reason: "open_user_dm"
+    };
+  }
+
+  // Check active creator subscription (mirrors GET /api/creator/:username)
+  let isSubscribed = false;
+  const targetUnameLower = String(targetUser.username || "").toLowerCase();
+  const isOfficial = String(targetUser.id) === "458" || OFFICIAL_HANDLES.has(targetUnameLower);
+
+  if (sender.role === "admin" || (sender.is_premium && isOfficial)) {
+    isSubscribed = true;
+  } else {
+    const subCheck = await pool.query(
+      `SELECT id FROM creator_subscriptions
+       WHERE subscriber_id = $1
+         AND (creator_id = $2 OR ($3::BIGINT IS NOT NULL AND creator_id = $3::BIGINT))
+         AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > NOW())
+       LIMIT 1`,
+      [senderUserId, targetUser.id, targetUser.telegram_user_id || null]
+    );
+    isSubscribed = subCheck.rows.length > 0;
+  }
+
+  if (isSubscribed) {
+    return {
+      canMessage: true,
+      requiresSubscription: false,
+      isSubscribed: true,
+      reason: "subscribed"
+    };
+  }
+
+  // Allow replying if the creator initiated the conversation first
+  const outreachCheck = await pool.query(
+    `SELECT id FROM direct_messages WHERE sender_id = $1 AND recipient_id = $2 LIMIT 1`,
+    [targetUser.id, senderUserId]
+  );
+  if (outreachCheck.rows.length > 0) {
+    return {
+      canMessage: true,
+      requiresSubscription: false,
+      isSubscribed: false,
+      reason: "creator_initiated"
+    };
+  }
+
+  return {
+    canMessage: false,
+    requiresSubscription: true,
+    isSubscribed: false,
+    statusCode: 403,
+    reason: `Subscribe to ${targetUser.display_name || `@${targetUser.username}`} to send direct messages`
+  };
+}
+
+function formatPartnerPayload(row) {
+  if (!row) return null;
+  const unameLower = String(row.username || "").toLowerCase();
+  const avatarUrl =
+    String(row.id) === "458" || unameLower === "naijaxxx"
+      ? "/api/avatar?user_id=-1004344719694&v=canonical_v1"
+      : row.avatar_url || null;
+  return {
+    id: Number(row.id),
+    username: row.username,
+    display_name: row.display_name || row.username,
+    avatar_url: avatarUrl,
+    is_verified: Boolean(row.is_verified),
+    is_creator: Boolean(row.is_creator || Number(row.subscription_price || 0) > 0),
+    subscription_price: Number(row.subscription_price || 0)
+  };
+}
+
+/* =======================================================
+   1. UNREAD MESSAGE COUNT
+   GET /api/messages/unread-count
+======================================================= */
+router.get("/unread-count", authenticateToken, async (req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT COUNT(*)::int AS unread_count
+       FROM direct_messages
+       WHERE recipient_id = $1 AND is_read = FALSE`,
+      [req.user.id]
+    );
+    return res.json({ unread_count: Number(r.rows[0]?.unread_count || 0) });
+  } catch (err) {
+    console.error("[DM UNREAD COUNT ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to fetch unread count" });
+  }
+});
+
+/* =======================================================
+   1B. SEARCH MESSAGEABLE USERS / CREATORS
+   GET /api/messages/search?q=...
+======================================================= */
+router.get("/search", authenticateToken, async (req, res) => {
+  const userId = Number(req.user.id);
+  const cleanQ = String(req.query.q || "").replace(/^@/, "").trim();
+  if (!cleanQ) return res.json({ users: [] });
+
+  try {
+    const likeQ = `%${cleanQ}%`;
+    const r = await pool.query(
+      `SELECT u.id, u.username, u.display_name, u.avatar_url, u.is_verified,
+              u.is_creator, u.subscription_price,
+              EXISTS (
+                SELECT 1 FROM creator_subscriptions cs
+                WHERE cs.subscriber_id = $1
+                  AND (cs.creator_id = u.id OR (u.telegram_user_id IS NOT NULL AND cs.creator_id = u.telegram_user_id))
+                  AND cs.status = 'active'
+                  AND (cs.expires_at IS NULL OR cs.expires_at > NOW())
+              ) AS is_subscribed
+       FROM app_users u
+       WHERE u.id != $1
+         AND (u.username ILIKE $2 OR COALESCE(u.display_name, '') ILIKE $2)
+         AND (
+           (COALESCE(u.is_creator, FALSE) = FALSE AND COALESCE(u.subscription_price, 0) <= 0)
+           OR EXISTS (
+             SELECT 1 FROM creator_subscriptions cs
+             WHERE cs.subscriber_id = $1
+               AND (cs.creator_id = u.id OR (u.telegram_user_id IS NOT NULL AND cs.creator_id = u.telegram_user_id))
+               AND cs.status = 'active'
+               AND (cs.expires_at IS NULL OR cs.expires_at > NOW())
+           )
+           OR $3 = 'admin'
+         )
+       ORDER BY (LOWER(u.username) = LOWER($4)) DESC, u.is_verified DESC, u.username ASC
+       LIMIT 20`,
+      [userId, likeQ, req.user.role || "user", cleanQ]
+    );
+    return res.json({
+      users: r.rows.map((row) => ({
+        ...formatPartnerPayload(row),
+        is_subscribed: Boolean(row.is_subscribed)
+      }))
+    });
+  } catch (err) {
+    console.error("[DM SEARCH ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to search users" });
+  }
+});
+
+/* =======================================================
+   2. CONVERSATIONS INBOX LIST
+   GET /api/messages/conversations
+======================================================= */
+router.get("/conversations", authenticateToken, async (req, res) => {
+  const userId = Number(req.user.id);
+  try {
+    const convRes = await pool.query(
+      `WITH ranked AS (
+         SELECT DISTINCT ON (LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id))
+           id,
+           sender_id,
+           recipient_id,
+           body,
+           is_read,
+           created_at,
+           CASE WHEN sender_id = $1 THEN recipient_id ELSE sender_id END AS partner_id
+         FROM direct_messages
+         WHERE sender_id = $1 OR recipient_id = $1
+         ORDER BY LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id), id DESC
+       ),
+       unread_counts AS (
+         SELECT sender_id AS partner_id, COUNT(*)::int AS unread_count
+         FROM direct_messages
+         WHERE recipient_id = $1 AND is_read = FALSE
+         GROUP BY sender_id
+       )
+       SELECT
+         r.id AS last_message_id,
+         r.sender_id AS last_sender_id,
+         r.body AS last_message,
+         r.is_read AS last_message_read,
+         r.created_at AS last_message_at,
+         COALESCE(uc.unread_count, 0) AS unread_count,
+         u.id AS partner_user_id,
+         u.username,
+         u.display_name,
+         u.avatar_url,
+         u.is_verified,
+         u.is_creator,
+         u.subscription_price
+       FROM ranked r
+       JOIN app_users u ON u.id = r.partner_id
+       LEFT JOIN unread_counts uc ON uc.partner_id = r.partner_id
+       ORDER BY r.created_at DESC, r.id DESC
+       LIMIT 100`,
+      [userId]
+    );
+
+    const conversations = convRes.rows.map((row) => ({
+      partner: formatPartnerPayload({
+        id: row.partner_user_id,
+        username: row.username,
+        display_name: row.display_name,
+        avatar_url: row.avatar_url,
+        is_verified: row.is_verified,
+        is_creator: row.is_creator,
+        subscription_price: row.subscription_price
+      }),
+      last_message_id: row.last_message_id,
+      last_message: row.last_message,
+      last_sender_id: Number(row.last_sender_id),
+      is_from_me: Number(row.last_sender_id) === userId,
+      last_message_at: row.last_message_at,
+      unread_count: Number(row.unread_count || 0)
+    }));
+
+    return res.json({ conversations });
+  } catch (err) {
+    console.error("[DM CONVERSATIONS ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to load conversations" });
+  }
+});
+
+/* =======================================================
+   3. GET 1-ON-1 MESSAGE THREAD
+   GET /api/messages/thread/:username
+======================================================= */
+router.get("/thread/:username", authenticateToken, async (req, res) => {
+  const userId = Number(req.user.id);
+  const afterId = Number(req.query.after_id || 0);
+  const shouldMarkRead = req.query.mark_read !== "0";
+
+  try {
+    const target = await resolveTargetUser(req.params.username);
+    if (!target) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    if (Number(target.id) === userId) {
+      return res.status(400).json({ error: "Cannot open message thread with yourself" });
+    }
+
+    const perm = await evaluateMessagingPermission(userId, target);
+
+    if (shouldMarkRead) {
+      await pool.query(
+        `UPDATE direct_messages
+         SET is_read = TRUE, read_at = NOW()
+         WHERE sender_id = $1 AND recipient_id = $2 AND is_read = FALSE`,
+        [target.id, userId]
+      );
+    }
+
+    let messagesRes;
+    if (afterId > 0) {
+      messagesRes = await pool.query(
+        `SELECT id, sender_id, recipient_id, body, is_read, created_at
+         FROM direct_messages
+         WHERE ((sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1))
+           AND id > $3
+         ORDER BY id ASC
+         LIMIT 100`,
+        [userId, target.id, afterId]
+      );
+    } else {
+      messagesRes = await pool.query(
+        `SELECT * FROM (
+           SELECT id, sender_id, recipient_id, body, is_read, created_at
+           FROM direct_messages
+           WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
+           ORDER BY id DESC
+           LIMIT 100
+         ) sub ORDER BY id ASC`,
+        [userId, target.id]
+      );
+    }
+
+    return res.json({
+      partner: formatPartnerPayload(target),
+      can_message: perm.canMessage,
+      requires_subscription: Boolean(perm.requiresSubscription),
+      is_subscribed: Boolean(perm.isSubscribed),
+      reason: perm.reason,
+      messages: messagesRes.rows.map((m) => ({
+        id: Number(m.id),
+        sender_id: Number(m.sender_id),
+        recipient_id: Number(m.recipient_id),
+        is_from_me: Number(m.sender_id) === userId,
+        body: m.body,
+        is_read: Boolean(m.is_read),
+        created_at: m.created_at
+      }))
+    });
+  } catch (err) {
+    console.error("[DM THREAD ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to load conversation" });
+  }
+});
+
+/* =======================================================
+   4. SEND DIRECT MESSAGE
+   POST /api/messages/thread/:username
+======================================================= */
+router.post("/thread/:username", authenticateToken, async (req, res) => {
+  const userId = Number(req.user.id);
+  const rawBody = typeof req.body?.body === "string" ? req.body.body : "";
+  const body = rawBody.replace(/\r\n/g, "\n").trim();
+
+  if (!body) {
+    return res.status(400).json({ error: "Message text cannot be empty" });
+  }
+  if (body.length > 2000) {
+    return res.status(400).json({ error: "Message is too long (max 2000 characters)" });
+  }
+
+  try {
+    const target = await resolveTargetUser(req.params.username);
+    const perm = await evaluateMessagingPermission(userId, target);
+    if (!perm.canMessage) {
+      return res.status(perm.statusCode || 403).json({
+        error: perm.reason || "You cannot message this creator",
+        requires_subscription: Boolean(perm.requiresSubscription)
+      });
+    }
+
+    const insertRes = await pool.query(
+      `INSERT INTO direct_messages (sender_id, recipient_id, body, is_read)
+       VALUES ($1, $2, $3, FALSE)
+       RETURNING id, sender_id, recipient_id, body, is_read, created_at`,
+      [userId, target.id, body]
+    );
+
+    const m = insertRes.rows[0];
+    return res.status(201).json({
+      success: true,
+      message: {
+        id: Number(m.id),
+        sender_id: Number(m.sender_id),
+        recipient_id: Number(m.recipient_id),
+        is_from_me: true,
+        body: m.body,
+        is_read: Boolean(m.is_read),
+        created_at: m.created_at
+      }
+    });
+  } catch (err) {
+    console.error("[DM SEND ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to send message" });
+  }
+});
+
+/* =======================================================
+   5. DELETE OWN SENT MESSAGE
+   DELETE /api/messages/:id
+======================================================= */
+router.delete("/:id", authenticateToken, async (req, res) => {
+  const msgId = Number(req.params.id);
+  if (!msgId) return res.status(400).json({ error: "Invalid message id" });
+
+  try {
+    const delRes = await pool.query(
+      `DELETE FROM direct_messages WHERE id = $1 AND sender_id = $2 RETURNING id`,
+      [msgId, req.user.id]
+    );
+    if (delRes.rowCount === 0) {
+      return res.status(404).json({ error: "Message not found or not owned by you" });
+    }
+    return res.json({ success: true, id: msgId });
+  } catch (err) {
+    console.error("[DM DELETE ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to delete message" });
+  }
+});
+
+export default router;

@@ -37,6 +37,15 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           iconBg: "rgba(56, 189, 248, 0.08)",
           iconBorder: "rgba(56, 189, 248, 0.18)"
         };
+      case "message":
+        return {
+          title: "Sign in to Send Messages",
+          subtitle: "Sign in to message creators you're subscribed to and connect directly with community members.",
+          icon: MessageCircle,
+          iconColor: "#38bdf8",
+          iconBg: "rgba(56, 189, 248, 0.08)",
+          iconBorder: "rgba(56, 189, 248, 0.18)"
+        };
       case "save":
         return {
           title: "Save to Your Profile",

@@ -860,6 +860,26 @@ export default function CreatorProfileModal({
   const isMonetizedCreator = Boolean(creatorData?.is_creator) || price > 0;
   const hasUniversalAccess = currentUser?.role === "admin" || (currentUser?.is_premium && cleanUname === "naijahomemade");
   const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
+  const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || !isMonetizedCreator));
+
+  const handleOpenMessage = () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      promptLogin("message");
+      return;
+    }
+    window.dispatchEvent(new CustomEvent("openMessages", {
+      detail: {
+        username: creatorData?.username || cleanUname,
+        display_name: creatorData?.display_name || creatorUsername,
+        avatar_url: avatar,
+        is_verified: Boolean(creatorData?.is_verified),
+        is_creator: isMonetizedCreator,
+        subscription_price: price,
+        is_subscribed: isSubscribed
+      }
+    }));
+  };
 
   const postsCount = creatorData?.stats?.posts || (tabVideos.posts.length > 0 ? tabVideos.posts.length : videos.length) || 0;
   const likesCount = creatorData?.stats?.likes || 0;
@@ -1010,20 +1030,35 @@ export default function CreatorProfileModal({
                     </button>
                   )}
 
-                  {!creatorData?.is_owner && (price > 0 || isSubscribed) && (
+                  {!isOwner && (canContactUser ? (
+                    <button
+                      type="button"
+                      onClick={handleOpenMessage}
+                      style={{
+                        ...mobileSubscribeBtn,
+                        gap: "6px",
+                        backgroundColor: "#27272a",
+                        color: "#d4d4d8",
+                        border: "1px solid rgba(255, 255, 255, 0.08)"
+                      }}
+                    >
+                      <MessageCircle size={17} color="#d4d4d8" />
+                      <span>Message</span>
+                    </button>
+                  ) : price > 0 ? (
                     <button
                       onClick={handleSubscribeToggle}
                       disabled={isSubscribing}
                       style={{
                         ...mobileSubscribeBtn,
-                        backgroundColor: isSubscribed ? "rgba(225, 29, 72, 0.14)" : "#e11d48",
-                        color: isSubscribed ? "#f43f5e" : "#f4f4f5",
-                        border: isSubscribed ? "1px solid rgba(225, 29, 72, 0.28)" : "none"
+                        backgroundColor: "#e11d48",
+                        color: "#f4f4f5",
+                        border: "none"
                       }}
                     >
-                      {isSubscribed ? "Subscribed" : "Subscribe"}
+                      Subscribe
                     </button>
-                  )}
+                  ) : null)}
 
                   {/* User icon passport with plus sign positioned besides Subscribe button */}
                   <button
@@ -1180,20 +1215,35 @@ export default function CreatorProfileModal({
                       </button>
                     )}
 
-                    {!creatorData?.is_owner && (price > 0 || isSubscribed) && (
+                    {!isOwner && (canContactUser ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenMessage}
+                        style={{
+                          ...desktopSubscribeBtn,
+                          gap: "7px",
+                          backgroundColor: "#27272a",
+                          color: "#d4d4d8",
+                          border: "1px solid rgba(255, 255, 255, 0.08)"
+                        }}
+                      >
+                        <MessageCircle size={17} color="#d4d4d8" />
+                        <span>Message</span>
+                      </button>
+                    ) : price > 0 ? (
                       <button
                         onClick={handleSubscribeToggle}
                         disabled={isSubscribing}
                         style={{
                           ...desktopSubscribeBtn,
-                          backgroundColor: isSubscribed ? "rgba(225, 29, 72, 0.14)" : "#e11d48",
-                          color: isSubscribed ? "#f43f5e" : "#f4f4f5",
-                          border: isSubscribed ? "1px solid rgba(225, 29, 72, 0.28)" : "none"
+                          backgroundColor: "#e11d48",
+                          color: "#f4f4f5",
+                          border: "none"
                         }}
                       >
-                        {isSubscribed ? "Subscribed" : "Subscribe"}
+                        Subscribe
                       </button>
-                    )}
+                    ) : null)}
 
                     {/* User icon passport with plus sign positioned besides Subscribe button */}
                     <button

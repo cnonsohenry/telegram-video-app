@@ -14,8 +14,9 @@ import AppToast from "./components/AppToast";
 import LoginPromptModal from "./components/LoginPromptModal";
 import EmailVerificationModal from "./components/EmailVerificationModal";
 import DiscoverCreatorsModal from "./components/DiscoverCreatorsModal";
+import MessagesModal from "./components/MessagesModal";
 import { useAdZapper } from "./hooks/useAdZapper";
-import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
+import { Home as HomeIcon, Compass, User, ShieldCheck, MessageCircle } from "lucide-react";
 
 import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "./utils/subscription";
@@ -95,6 +96,9 @@ export default function App() {
   const [commentZIndex, setCommentZIndex] = useState(1000050);
   const [discoverZIndex, setDiscoverZIndex] = useState(1000060);
   const [paywallZIndex, setPaywallZIndex] = useState(1000070);
+  const [messagesZIndex, setMessagesZIndex] = useState(1000080);
+  const [messagesModalState, setMessagesModalState] = useState({ isOpen: false, partner: null });
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -657,6 +661,17 @@ export default function App() {
     const handleOpenAuthModal = () => {
       setShowAuthModal(true);
     };
+    const handleOpenMessagesEvent = (e) => {
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        promptLogin("message");
+        return;
+      }
+      setMessagesZIndex(getNextZIndex());
+      const detail = e?.detail;
+      const partner = detail && typeof detail === "object" && detail.username ? detail : null;
+      setMessagesModalState({ isOpen: true, partner });
+    };
 
     window.addEventListener("openCreatorProfile", handleOpenCreatorEvent);
     window.addEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
@@ -666,6 +681,7 @@ export default function App() {
     window.addEventListener("promptLogin", handleOpenLoginPrompt);
     window.addEventListener("openEmailVerification", handleOpenEmailVerification);
     window.addEventListener("openAuthModal", handleOpenAuthModal);
+    window.addEventListener("openMessages", handleOpenMessagesEvent);
     return () => {
       window.removeEventListener("openCreatorProfile", handleOpenCreatorEvent);
       window.removeEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
@@ -675,8 +691,56 @@ export default function App() {
       window.removeEventListener("promptLogin", handleOpenLoginPrompt);
       window.removeEventListener("openEmailVerification", handleOpenEmailVerification);
       window.removeEventListener("openAuthModal", handleOpenAuthModal);
+      window.removeEventListener("openMessages", handleOpenMessagesEvent);
     };
-  }, [handleOpenCreator, handleOpenDiscoverCreators, refreshUser]);
+  }, [handleOpenCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
+
+  // 🟢 Sync unread direct message count globally across nav & headers
+  useEffect(() => {
+    let active = true;
+    const syncUnread = async () => {
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        if (active) {
+          setUnreadMessagesCount(0);
+          window.__unreadMessagesCount = 0;
+          window.dispatchEvent(new CustomEvent("unreadMessagesChanged", { detail: { unreadCount: 0 } }));
+        }
+        return;
+      }
+      try {
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/messages/unread-count`, {
+          headers: { Authorization: `Bearer ${currentToken}` }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const count = Number(data?.unread_count || 0);
+        if (active) {
+          setUnreadMessagesCount(count);
+          window.__unreadMessagesCount = count;
+          window.dispatchEvent(new CustomEvent("unreadMessagesChanged", { detail: { unreadCount: count } }));
+        }
+      } catch (e) {}
+    };
+
+    syncUnread();
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") syncUnread();
+    }, 30000);
+    window.addEventListener("messagesUnreadUpdated", syncUnread);
+    window.addEventListener("focus", syncUnread);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("messagesUnreadUpdated", syncUnread);
+      window.removeEventListener("focus", syncUnread);
+    };
+  }, [token, user?.id]);
+
+  const handleCloseMessages = useCallback(() => {
+    setMessagesModalState({ isOpen: false, partner: null });
+    window.dispatchEvent(new CustomEvent("messagesUnreadUpdated"));
+  }, []);
 
   const handleCloseVideo = useCallback(() => {
     activeVideoRef.current = null;
@@ -1251,6 +1315,44 @@ export default function App() {
           </button>
 
           <button 
+            onClick={() => {
+              if (!isLoggedIn) {
+                promptLogin("message");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
+            }} 
+            style={{...btnStyle, position: 'relative', color: messagesModalState.isOpen ? '#d4d4d8' : '#71717a'}}
+          >
+            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+              <MessageCircle size={24} strokeWidth={messagesModalState.isOpen ? 2.5 : 2} fill={messagesModalState.isOpen ? 'currentColor' : 'none'} />
+              {unreadMessagesCount > 0 && (
+                <span style={{
+                  position: 'absolute',
+                  top: '-4px',
+                  right: '-8px',
+                  minWidth: '16px',
+                  height: '16px',
+                  padding: '0 4px',
+                  borderRadius: '999px',
+                  backgroundColor: '#e11d48',
+                  color: '#ffffff',
+                  fontSize: '10px',
+                  fontWeight: '800',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: '1.5px solid #09090b',
+                  lineHeight: 1
+                }}>
+                  {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                </span>
+              )}
+            </div>
+            <span style={labelStyle}>Inbox</span>
+          </button>
+
+          <button 
             onClick={() => handleTabSwitch("profile")} 
             style={{...btnStyle, color: activeTab === 'profile' ? '#d4d4d8' : '#71717a'}}
           >
@@ -1331,6 +1433,16 @@ export default function App() {
           zIndex={creatorZIndex}
         />
       )}
+
+      {/* 🟢 DIRECT MESSAGES MODAL */}
+      <MessagesModal
+        isOpen={messagesModalState.isOpen && Boolean(isLoggedIn)}
+        initialPartner={messagesModalState.partner}
+        currentUser={user}
+        onClose={handleCloseMessages}
+        onOpenCreator={(uname) => handleOpenCreator(uname)}
+        zIndex={messagesZIndex}
+      />
 
       {/* 🟢 GLOBAL TOAST NOTIFICATIONS */}
       <AppToast />

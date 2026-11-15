@@ -30,6 +30,7 @@ import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
 import creatorRoutes from "./creator.js";
+import messageRoutes from "./messages.js";
 import { avatarUrlCache, avatarBufferCache, purgeAvatarCache } from "./avatarCache.js";
 import pool from "./db.js";
 import { fetchTelegramChat } from "./telegramCreatorSync.js";
@@ -515,6 +516,22 @@ async function initDatabase() {
         )
       `);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_admin_notes_creator ON admin_creator_notes(creator_id)`);
+
+      // 🟢 Direct Messaging: User-to-User & Subscriber-to-Creator DMs
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS direct_messages (
+          id SERIAL PRIMARY KEY,
+          sender_id BIGINT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+          recipient_id BIGINT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+          body TEXT NOT NULL,
+          is_read BOOLEAN DEFAULT FALSE,
+          read_at TIMESTAMP NULL,
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_sender_recipient ON direct_messages(sender_id, recipient_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_recipient_unread ON direct_messages(recipient_id, is_read, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id), id DESC)`);
       
       console.log("✅ Database initialized (Admins, App_Users, Videos, Transactions, Stories & Interactions)");
 
@@ -546,6 +563,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/creator", creatorRoutes);
 app.use("/api/creators", creatorRoutes);
+app.use("/api/messages", messageRoutes);
 
 app.post("/api/verify-payment", authenticateToken, requireEmailVerified, (req, res) => verifyPayment(req, res, pool));
 app.post("/api/crypto/create", authenticateToken, requireEmailVerified, (req, res) => createCryptoPayment(req, res, pool));

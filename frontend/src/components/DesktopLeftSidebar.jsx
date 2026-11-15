@@ -1,15 +1,17 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { 
   Home, 
   Compass, 
   Users, 
   Sparkles, 
   User, 
-  MoreHorizontal 
+  MoreHorizontal,
+  MessageCircle
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { promptLogin } from "../utils/toast";
 
 /**
  * Reusable Desktop Left Sidebar (Twitter/X style navigation rail)
@@ -40,6 +42,17 @@ export default function DesktopLeftSidebar({
   ];
 
   const isLoggedIn = Boolean(user && (user.id || user.email));
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(() =>
+    typeof window !== "undefined" ? Number(window.__unreadMessagesCount || 0) : 0
+  );
+
+  useEffect(() => {
+    const onUnreadChanged = (e) => {
+      setUnreadMessagesCount(Number(e?.detail?.unreadCount ?? window.__unreadMessagesCount ?? 0));
+    };
+    window.addEventListener("unreadMessagesChanged", onUnreadChanged);
+    return () => window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+  }, []);
 
   const handleHome = () => {
     if (onNavigateHome) {
@@ -207,6 +220,54 @@ export default function DesktopLeftSidebar({
             }}>
               Creators
             </span>
+          </button>
+
+          {/* Messages */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isLoggedIn) {
+                promptLogin("message");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
+            }}
+            style={{
+              ...desktopNavBtnStyle,
+              background: "transparent"
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+            }}
+          >
+            <div style={desktopNavIconBox}>
+              <MessageCircle size={20} color="#a1a1aa" strokeWidth={1.8} />
+            </div>
+            <span style={{
+              ...desktopNavLabelStyle,
+              fontWeight: "600",
+              color: "#d4d4d8"
+            }}>
+              Messages
+            </span>
+            {unreadMessagesCount > 0 && (
+              <span style={{
+                marginLeft: "auto",
+                background: "#e11d48",
+                color: "#ffffff",
+                fontSize: "10px",
+                fontWeight: "800",
+                padding: "2px 6px",
+                borderRadius: "10px",
+                minWidth: "18px",
+                textAlign: "center"
+              }}>
+                {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+              </span>
+            )}
           </button>
 
           {/* Profile / Studio */}
