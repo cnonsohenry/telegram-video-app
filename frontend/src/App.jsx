@@ -208,6 +208,9 @@ export default function App() {
       delete stateData.discoverCreators;
       delete stateData.authModal;
       delete stateData.loginPrompt;
+      delete stateData.settingsOpen;
+      delete stateData.settingsModal;
+      delete stateData.logoutConfirm;
 
       if (tabName === "home") {
         const cat = stateData.cat || new URLSearchParams(window.location.search).get("cat");
@@ -1282,6 +1285,7 @@ export default function App() {
           {isLoggedIn ? (
             <Profile 
               user={user} 
+              isActive={activeTab === "profile"}
               onLogout={onLogout} 
               setActiveVideo={handleSetActiveVideo} 
               setHideFooter={handleProfileHideFooter} 

@@ -34,6 +34,7 @@ import { handleAvatarError } from "../utils/avatar";
 
 export default function Profile({ 
   user, 
+  isActive = true,
   onLogout, 
   setHideFooter, 
   setActiveVideo, 
@@ -251,8 +252,15 @@ export default function Profile({
         if (!state.creatorProfile) return;
       }
 
-      // Restore or close SettingsView based on history state
-      if (state.settingsOpen && !state.creatorProfile && !state.videoPlayer && currentViewRef.current !== "settings") {
+      // Restore or close SettingsView based on history state (only when Profile tab is active)
+      if (
+        state.settingsOpen &&
+        window.__activeTab === "profile" &&
+        !state.creatorProfile &&
+        !state.videoPlayer &&
+        !state.messagesModal &&
+        currentViewRef.current !== "settings"
+      ) {
         currentViewRef.current = "settings";
         setCurrentView("settings");
         return;
@@ -271,6 +279,43 @@ export default function Profile({
     };
     window.addEventListener("popstate", handleProfilePopState);
     return () => window.removeEventListener("popstate", handleProfilePopState);
+  }, []);
+
+  // Always land on Profile main view when leaving/returning to the Profile tab or tapping Profile again
+  useEffect(() => {
+    if (!isActive && currentViewRef.current !== "profile") {
+      currentViewRef.current = "profile";
+      setCurrentView("profile");
+      if (window.history.state?.settingsOpen) {
+        const clean = { ...(window.history.state || {}) };
+        delete clean.settingsOpen;
+        delete clean.settingsModal;
+        delete clean.logoutConfirm;
+        window.history.replaceState(clean, document.title, window.location.href);
+      }
+    } else if (isActive && !window.history.state?.settingsOpen && currentViewRef.current !== "profile") {
+      currentViewRef.current = "profile";
+      setCurrentView("profile");
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    const handleTabReselected = (e) => {
+      if (e?.detail === "profile") {
+        if (currentViewRef.current === "settings") {
+          currentViewRef.current = "profile";
+          setCurrentView("profile");
+          if (window.history.state?.settingsOpen) {
+            window.history.back();
+          }
+        }
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      }
+    };
+    window.addEventListener("tabReselected", handleTabReselected);
+    return () => window.removeEventListener("tabReselected", handleTabReselected);
   }, []);
 
   // 🟢 Footer broadcast logic
