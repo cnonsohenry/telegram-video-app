@@ -232,15 +232,28 @@ export async function syncTelegramCreatorProfile(creator, poolInstance, options 
   let paramIdx = 1;
 
   // 1. Bio / Description
+  // Preserve already-customized TikTok-style bios unless empty, AI refusal, placeholder, or link-only
+  const currentBio = String(creator.creator_bio || "").trim();
+  const isCurrentBioCustom =
+    currentBio &&
+    !isAiRefusal(currentBio) &&
+    !/^(?:Official (?:creator |Telegram |private )?channel|Welcome to my official creator hub)/i.test(currentBio) &&
+    !/^https?:\/\/\S+$/i.test(currentBio);
+
   const rawBio = chatData?.description || chatData?.bio;
-  if (rawBio && rawBio.trim() && !isAiRefusal(rawBio)) {
+  if (!isCurrentBioCustom && rawBio && rawBio.trim() && !isAiRefusal(rawBio)) {
     const cleanBio = rawBio.trim().slice(0, 500);
     updates.push(`creator_bio = $${paramIdx++}`);
     values.push(cleanBio);
     creator.creator_bio = cleanBio;
-  } else if (!creator.creator_bio || isAiRefusal(creator.creator_bio) || creator.creator_bio.startsWith("Official creator channel") || creator.creator_bio.startsWith("Official Telegram channel")) {
-    const channelName = chatData?.title || chatData?.first_name || creator.display_name || creator.username;
-    const fallbackBio = `Official channel of ${channelName}. Catch all exclusive drops and daily previews here.`;
+  } else if (!isCurrentBioCustom) {
+    const bioFallbacks = [
+      `just vibing & oversharing 🙈\nnew clips below 👇`,
+      `18+ only | no linkups 🚫\njust here to tease 👀🔥`,
+      `my favorite drafts live here ✨\ncome hang out 🤍`,
+      `real & unfiltered 😈\ntap in for the good stuff 🎬`
+    ];
+    const fallbackBio = bioFallbacks[(creatorId || 0) % bioFallbacks.length];
     updates.push(`creator_bio = $${paramIdx++}`);
     values.push(fallbackBio);
     creator.creator_bio = fallbackBio;

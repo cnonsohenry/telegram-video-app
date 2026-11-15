@@ -5,6 +5,7 @@ import { APP_CONFIG } from "../config";
 import { showToast, promptLogin } from "../utils/toast";
 import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow, saveSuggestedScroll, getSuggestedScroll } from "../utils/creatorProfileCache";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 
 // 🌟 IN-MEMORY & LOCAL STORAGE CACHE (INSTANT 0MS APPEARANCE)
 let memoryFeaturedCreators = null;
@@ -369,7 +370,7 @@ export default function DiscoverCreatorsSection({
 
               {/* Display Name + Twitter Verified Badge */}
               <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "2px", width: "100%", minWidth: 0, marginTop: "2px" }}>
-                <span style={igDisplayName} title={creator.display_name || uname}>
+                <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, igDisplayName)} title={creator.display_name || uname}>
                   {creator.display_name || uname}
                 </span>
                 {creator.is_verified && (

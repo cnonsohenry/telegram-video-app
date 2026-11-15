@@ -8,6 +8,7 @@ import { APP_CONFIG } from "../config";
 import { showToast, promptLogin } from "../utils/toast";
 import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 
 // 🟢 Fast in-memory cache for instant Discover modal display
 let memoryCachedCreators = null;
@@ -416,7 +417,7 @@ export default function DiscoverCreatorsModal({
                         <div style={creatorInfoStyle}>
                           {/* Line 1: Display Name */}
                           <div style={nameRowStyle}>
-                            <span style={displayNameStyle}>
+                            <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, displayNameStyle)}>
                               {creator.display_name || uname}
                             </span>
                             {creator.is_verified && (

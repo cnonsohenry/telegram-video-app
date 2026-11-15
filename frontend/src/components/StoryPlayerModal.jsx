@@ -4,6 +4,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import { APP_CONFIG } from "../config";
 import { promptLogin, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { isUserAdExempt } from "../utils/subscription";
 
 function formatStoryTimeAgo(story) {
@@ -1042,7 +1043,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
                 {/* Creator Display Name & Checkmark */}
                 <div style={{ display: "flex", alignItems: "center", gap: "4px", minWidth: 0 }}>
                   <span
-                    style={{
+                    style={getCreatorDisplayNameStyle(creator?.username || currentStory.username, displayName, {
                       color: "#d4d4d8",
                       fontSize: "14px",
                       fontWeight: "700",
@@ -1050,7 +1051,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       textShadow: "0 1px 3px rgba(0, 0, 0, 0.8)"
-                    }}
+                    })}
                   >
                     {displayName}
                   </span>

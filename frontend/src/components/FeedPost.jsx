@@ -8,6 +8,7 @@ import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subsc
 import { renderClickableCaption } from "./ClickableCaption";
 import { promptLogin, showToast } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import { loadedThumbnailsCache } from "./VideoCard";
@@ -690,7 +691,7 @@ function FeedPost({
           <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flex: 1, overflow: "hidden", marginRight: "6px" }}>
             {/* Display Name */}
             <span 
-              style={{ 
+              style={getCreatorDisplayNameStyle(creatorHandle, displayName, { 
                 ...usernameStyle, 
                 whiteSpace: "nowrap", 
                 overflow: "hidden", 
@@ -698,7 +699,7 @@ function FeedPost({
                 flexShrink: 0,
                 maxWidth: "160px",
                 cursor: onCreatorClick ? "pointer" : "default" 
-              }}
+              })}
               onClick={(e) => {
                 if (onCreatorClick) {
                   e.stopPropagation();

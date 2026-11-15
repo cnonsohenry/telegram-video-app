@@ -16,6 +16,7 @@ import { renderClickableCaption } from "../components/ClickableCaption";
 import { promptLogin, showToast } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 
 import FeedPost from "../components/FeedPost";
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
@@ -62,7 +63,7 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
         <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column" }}>
           {/* Line 1: Name, Verified Badge, Category */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}>
-            <span style={{ 
+            <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, { 
               fontWeight: "700", 
               fontSize: "14.5px", 
               color: "var(--text-primary, #ffffff)", 
@@ -71,7 +72,7 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
               textOverflow: "ellipsis",
               minWidth: 0,
               display: "inline-block"
-            }}>
+            })}>
               {creator.display_name || uname}
             </span>
             {creator.is_verified && (

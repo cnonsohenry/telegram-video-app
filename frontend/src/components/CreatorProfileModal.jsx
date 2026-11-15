@@ -21,6 +21,7 @@ import DesktopRightSidebar from "./DesktopRightSidebar";
 import PullToRefresh from "./PullToRefresh";
 import { promptLogin, showToast, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import useModalHistory from "../hooks/useModalHistory";
 import { 
   getCachedCreator, 
@@ -883,15 +884,14 @@ export default function CreatorProfileModal({
                   <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
                     {/* Line 1: Display Name */}
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
-                      <h1 style={{
+                      <h1 style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
                         margin: 0,
-                        fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', 'Proxima Nova', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
                         fontSize: "22px",
                         fontWeight: "800",
                         letterSpacing: "-0.4px",
                         color: "#f4f4f5",
                         lineHeight: "1.2"
-                      }}>
+                      })}>
                         {creatorData?.display_name || creatorUsername}
                       </h1>
                       {creatorData?.is_verified && <TwitterVerifiedBadge size={16} style={{ flexShrink: 0 }} />}
@@ -1027,9 +1027,10 @@ export default function CreatorProfileModal({
                 {creatorData?.creator_bio && (
                   <p style={{
                     fontSize: "13.5px",
-                    color: "#d4d4d8",
-                    lineHeight: "1.4",
-                    margin: "6px 0 6px 0",
+                    color: "#e4e4e7",
+                    lineHeight: "1.45",
+                    margin: "8px 0 6px 0",
+                    whiteSpace: "pre-line",
                     wordBreak: "break-word"
                   }}>
                     {creatorData.creator_bio}
@@ -1067,15 +1068,14 @@ export default function CreatorProfileModal({
                 <div style={{ flex: 1, minWidth: 0 }}>
                   {/* Line 1: Display Name */}
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
-                    <h1 style={{
-                      fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', 'Proxima Nova', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                    <h1 style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
                       fontSize: "34px",
                       fontWeight: "800",
                       letterSpacing: "-0.6px",
                       color: "#f4f4f5",
                       margin: 0,
                       lineHeight: "1.15"
-                    }}>
+                    })}>
                       {creatorData?.display_name || creatorUsername}
                     </h1>
                     {creatorData?.is_verified && <TwitterVerifiedBadge size={18} style={{ flexShrink: 0 }} />}
@@ -1197,10 +1197,11 @@ export default function CreatorProfileModal({
                   {creatorData?.creator_bio && (
                     <p style={{
                       fontSize: "14.5px",
-                      color: "#c8c8c8",
-                      lineHeight: "1.45",
+                      color: "#d4d4d8",
+                      lineHeight: "1.48",
                       margin: "0 0 14px 0",
                       maxWidth: "600px",
+                      whiteSpace: "pre-line",
                       wordBreak: "break-word"
                     }}>
                       {creatorData.creator_bio}

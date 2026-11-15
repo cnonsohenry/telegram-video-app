@@ -12,6 +12,7 @@ import { APP_CONFIG } from "../config";
 import { promptLogin, showToast } from "../utils/toast";
 import { isUserSubscribedToCreator } from "../utils/subscription";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 
 /**
  * Reusable Desktop Right Sidebar (Twitter/X style: Search, Top Creator, Highlights, Trends, Legal)
@@ -316,7 +317,7 @@ export default function DesktopRightSidebar({
                     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
                       {/* Name + Verified */}
                       <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", minWidth: 0 }}>
-                        <span style={{
+                        <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, {
                           fontSize: "15px",
                           fontWeight: "800",
                           color: "#d4d4d8",
@@ -324,7 +325,7 @@ export default function DesktopRightSidebar({
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           lineHeight: "1.25"
-                        }}>
+                        })}>
                           {creator.display_name || uname}
                         </span>
                         {creator.is_verified && (

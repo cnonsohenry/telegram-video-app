@@ -14,6 +14,7 @@ import { fetchVastAd, sendVastBeacons } from "../utils/vastParser";
 import { renderClickableCaption } from "./ClickableCaption";
 import { promptLogin, showToast, promptEmailVerification } from "../utils/toast";
 import { getPostDisplayName } from "../utils/date";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import ReportModal from "./ReportModal";
 import useModalHistory from "../hooks/useModalHistory";
 import StoryAvatar from "./StoryAvatar";
@@ -1501,7 +1502,7 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                         />
                         <div style={creatorNamesColStyle}>
                           <div 
-                            style={{ ...displayNameStyle, cursor: onCreatorClick ? "pointer" : "default" }}
+                            style={getCreatorDisplayNameStyle(creatorHandle, getPostDisplayName(video), { ...displayNameStyle, cursor: onCreatorClick ? "pointer" : "default" })}
                             onClick={handleCreatorClick}
                             title={getPostDisplayName(video)}
                           >

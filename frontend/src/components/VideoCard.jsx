@@ -4,6 +4,7 @@ import { Play, Copy, Lock } from 'lucide-react';
 import { APP_CONFIG } from "../config";
 import { renderClickableCaption } from "./ClickableCaption";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 
@@ -304,7 +305,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
                />
             </div>
-            <span style={uploaderNameStyle}>
+            <span style={getCreatorDisplayNameStyle(video.uploader_handle || video.creator_username || video.creator?.username || getPostDisplayName(video), getPostDisplayName(video), uploaderNameStyle)}>
               {getPostDisplayName(video)}
             </span>
             <TwitterVerifiedBadge size={11} style={{ flexShrink: 0 }} />
