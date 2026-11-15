@@ -33,6 +33,33 @@ import {
   setGlobalFollow 
 } from "../utils/creatorProfileCache";
 
+const renderBioWithLinks = (bioText) => {
+  if (!bioText || typeof bioText !== "string") return null;
+  const parts = bioText.split(/(https?:\/\/[^\s]+)/gi);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//i.test(part)) {
+      return (
+        <a
+          key={idx}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            color: "#38bdf8",
+            textDecoration: "none",
+            fontWeight: "600",
+            wordBreak: "break-all"
+          }}
+        >
+          {part}
+        </a>
+      );
+    }
+    return part;
+  });
+};
+
 export default function CreatorProfileModal({ 
   creatorUsername, 
   currentUser, 
@@ -1033,7 +1060,7 @@ export default function CreatorProfileModal({
                     whiteSpace: "pre-line",
                     wordBreak: "break-word"
                   }}>
-                    {creatorData.creator_bio}
+                    {renderBioWithLinks(creatorData.creator_bio)}
                   </p>
                 )}
 
@@ -1204,7 +1231,7 @@ export default function CreatorProfileModal({
                       whiteSpace: "pre-line",
                       wordBreak: "break-word"
                     }}>
-                      {creatorData.creator_bio}
+                      {renderBioWithLinks(creatorData.creator_bio)}
                     </p>
                   )}
 

@@ -70,6 +70,16 @@ function hashUsername(username) {
 }
 
 export function getCreatorDisplayNameStyle(username, displayName = "", baseStyle = {}) {
+  const cleanUsername = String(username || "").replace(/^@/, "").trim().toLowerCase();
+  if (cleanUsername === "naijahomemade") {
+    return {
+      ...baseStyle,
+      fontFamily: "'Montserrat', 'Plus Jakarta Sans', 'Inter', sans-serif",
+      fontWeight: "800",
+      letterSpacing: "0.02em"
+    };
+  }
+
   const text = String(displayName || "");
   if (hasStylizedUnicodeLetters(text)) {
     return {
