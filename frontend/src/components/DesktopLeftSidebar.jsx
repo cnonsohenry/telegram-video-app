@@ -5,10 +5,10 @@ import {
   Users, 
   Sparkles, 
   User, 
-  MoreHorizontal,
-  MessageCircle
+  MoreHorizontal
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import DirectMessageIcon from "./DirectMessageIcon";
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { promptLogin } from "../utils/toast";
@@ -244,7 +244,7 @@ export default function DesktopLeftSidebar({
             }}
           >
             <div style={desktopNavIconBox}>
-              <MessageCircle size={20} color="#a1a1aa" strokeWidth={1.8} />
+              <DirectMessageIcon size={20} color="#a1a1aa" strokeWidth={1.85} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,

@@ -2,9 +2,10 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { 
   ArrowLeft, Settings, Grid3X3, Heart, Lock, Share2,
   Camera, Sparkles, Edit3, MapPin, Globe, Award, ExternalLink, ShieldCheck, Eye,
-  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, MessageCircle, UserPlus, Loader2
+  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2
 } from "lucide-react"; 
-import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge"; 
+import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
+import DirectMessageIcon from "../components/DirectMessageIcon"; 
 import VideoCard from "../components/VideoCard"; 
 import SettingsView from "../components/SettingsView"; 
 import CreatorSetupModal from "../components/CreatorSetupModal";
@@ -1629,7 +1630,7 @@ export default function Profile({
                     style={{ ...desktopHeaderIconBtnStyle, position: "relative" }}
                     title="Messages"
                   >
-                    <MessageCircle size={18} color="#d4d4d8" />
+                    <DirectMessageIcon size={18} color="#d4d4d8" strokeWidth={2} />
                     {unreadMessagesCount > 0 && (
                       <span style={{
                         position: "absolute",
@@ -1716,7 +1717,7 @@ export default function Profile({
                 style={{ ...headerIconButton, position: "relative" }}
                 title="Messages"
               >
-                <MessageCircle size={21} color="#d4d4d8" />
+                <DirectMessageIcon size={21} color="#d4d4d8" strokeWidth={2} />
                 {unreadMessagesCount > 0 && (
                   <span style={{
                     position: "absolute",

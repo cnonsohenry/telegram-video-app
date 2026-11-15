@@ -15,8 +15,9 @@ import LoginPromptModal from "./components/LoginPromptModal";
 import EmailVerificationModal from "./components/EmailVerificationModal";
 import DiscoverCreatorsModal from "./components/DiscoverCreatorsModal";
 import MessagesModal from "./components/MessagesModal";
+import DirectMessageIcon from "./components/DirectMessageIcon";
 import { useAdZapper } from "./hooks/useAdZapper";
-import { Home as HomeIcon, Compass, User, ShieldCheck, MessageCircle } from "lucide-react";
+import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
 
 import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "./utils/subscription";
@@ -98,6 +99,10 @@ export default function App() {
   const [paywallZIndex, setPaywallZIndex] = useState(1000070);
   const [messagesZIndex, setMessagesZIndex] = useState(1000080);
   const [messagesModalState, setMessagesModalState] = useState({ isOpen: false, partner: null });
+  const messagesModalOpenRef = useRef(false);
+  useEffect(() => {
+    messagesModalOpenRef.current = messagesModalState.isOpen;
+  }, [messagesModalState.isOpen]);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
@@ -554,6 +559,13 @@ export default function App() {
 
     // 🛑 If already viewing this exact creator, do not push another history entry
     if (viewingCreatorRef.current && viewingCreatorRef.current.toLowerCase() === normalizedUname) {
+      if (messagesModalOpenRef.current) {
+        if (options.autoSubscribe || target?.autoSubscribe) {
+          setCreatorAutoSubscribe(true);
+        }
+        setCreatorZIndex(getNextZIndex());
+        window.dispatchEvent(new CustomEvent("closeMessagesModal"));
+      }
       return;
     }
 
@@ -667,9 +679,19 @@ export default function App() {
         promptLogin("message");
         return;
       }
-      setMessagesZIndex(getNextZIndex());
       const detail = e?.detail;
       const partner = detail && typeof detail === "object" && detail.username ? detail : null;
+      if (
+        messagesModalOpenRef.current &&
+        partner &&
+        viewingCreatorRef.current &&
+        viewingCreatorRef.current.toLowerCase() === partner.username.toLowerCase()
+      ) {
+        setMessagesModalState({ isOpen: true, partner });
+        handleCloseCreator();
+        return;
+      }
+      setMessagesZIndex(getNextZIndex());
       setMessagesModalState({ isOpen: true, partner });
     };
 
@@ -693,7 +715,7 @@ export default function App() {
       window.removeEventListener("openAuthModal", handleOpenAuthModal);
       window.removeEventListener("openMessages", handleOpenMessagesEvent);
     };
-  }, [handleOpenCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
+  }, [handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
 
   // 🟢 Sync unread direct message count globally across nav & headers
   useEffect(() => {
@@ -1290,7 +1312,7 @@ export default function App() {
         />
       )}
 
-      {activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && (activeTab !== "profile" || isLoggedIn) && (
+      {activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && !messagesModalState.isOpen && (activeTab !== "profile" || isLoggedIn) && (
         <nav style={{
           ...navStyle,
           transform: isFooterVisible ? "translateY(0)" : "translateY(100%)",
@@ -1325,7 +1347,7 @@ export default function App() {
             style={{...btnStyle, position: 'relative', color: messagesModalState.isOpen ? '#d4d4d8' : '#71717a'}}
           >
             <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-              <MessageCircle size={24} strokeWidth={messagesModalState.isOpen ? 2.5 : 2} fill={messagesModalState.isOpen ? 'currentColor' : 'none'} />
+              <DirectMessageIcon size={23} strokeWidth={messagesModalState.isOpen ? 2.2 : 1.9} filled={messagesModalState.isOpen} />
               {unreadMessagesCount > 0 && (
                 <span style={{
                   position: 'absolute',
@@ -1440,7 +1462,7 @@ export default function App() {
         initialPartner={messagesModalState.partner}
         currentUser={user}
         onClose={handleCloseMessages}
-        onOpenCreator={(uname) => handleOpenCreator(uname)}
+        onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
         zIndex={messagesZIndex}
       />
 

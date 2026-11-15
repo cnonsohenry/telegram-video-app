@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Send, Search, MessageCircle, Lock, Loader2, X, Trash2 } from "lucide-react";
+import { ArrowLeft, Send, Search, Lock, Loader2, X, Trash2 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import DirectMessageIcon from "./DirectMessageIcon";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { showToast } from "../utils/toast";
-import useModalHistory from "../hooks/useModalHistory";
 
 function formatShortTime(ts) {
   if (!ts) return "";
@@ -36,13 +36,15 @@ export default function MessagesModal({
   onOpenCreator,
   zIndex = 1000250
 }) {
-  const handleSafeClose = useModalHistory(isOpen, onClose, "messagesModal");
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
   const [activePartner, setActivePartner] = useState(initialPartner);
   const [openedDirectly, setOpenedDirectly] = useState(Boolean(initialPartner?.username));
+  const [viewDirection, setViewDirection] = useState("initial"); // "initial" | "forward" | "back"
 
   // Inbox state
   const [conversations, setConversations] = useState([]);
@@ -74,6 +76,7 @@ export default function MessagesModal({
   // Sync incoming partner when modal opens or switches target
   useEffect(() => {
     if (!isOpen) return;
+    setViewDirection("initial");
     if (initialPartner?.username) {
       setActivePartner(initialPartner);
       setThreadPartner(initialPartner);
@@ -88,6 +91,69 @@ export default function MessagesModal({
     setDraft("");
     latestMsgIdRef.current = 0;
   }, [isOpen, initialPartner]);
+
+  const handleCloseWholeModal = useCallback(() => {
+    const st = window.history.state || {};
+    const stepsBack = (st.messagesThread ? 1 : 0) + (st.messagesModal ? 1 : 0);
+    if (stepsBack > 0) {
+      window.history.go(-stepsBack);
+    }
+    if (onCloseRef.current) onCloseRef.current();
+  }, []);
+
+  // Synchronize browser/hardware back navigation across Inbox <-> Thread and modal dismissal
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (!window.history.state?.messagesModal) {
+      window.history.pushState(
+        { ...(window.history.state || {}), messagesModal: true },
+        document.title
+      );
+    }
+
+    const handlePopState = (e) => {
+      const st = e.state || {};
+      if (!st.messagesModal) {
+        if (onCloseRef.current) onCloseRef.current();
+        return;
+      }
+      if (!openedDirectly) {
+        if (!st.messagesThread) {
+          setViewDirection("back");
+          setActivePartner(null);
+          setThreadPartner(null);
+          setMessages([]);
+        } else {
+          setViewDirection("forward");
+          setActivePartner((prev) =>
+            prev?.username?.toLowerCase() === String(st.messagesThread).toLowerCase()
+              ? prev
+              : { username: st.messagesThread }
+          );
+        }
+      }
+    };
+
+    const handleExternalClose = () => {
+      handleCloseWholeModal();
+    };
+
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        handleCloseWholeModal();
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    window.addEventListener("closeMessagesModal", handleExternalClose);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("closeMessagesModal", handleExternalClose);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen, openedDirectly, handleCloseWholeModal]);
 
   const fetchInbox = useCallback(async (silent = false) => {
     const token = localStorage.getItem("token");
@@ -177,19 +243,22 @@ export default function MessagesModal({
     return () => clearInterval(interval);
   }, [isOpen, activePartner?.username, fetchThread, fetchInbox]);
 
+  // Re-check messaging unlock status after user subscribes in overlaid creator profile
+  useEffect(() => {
+    if (!isOpen || !activePartner?.username) return;
+    const onSubscribed = () => {
+      fetchThread(activePartner.username, false);
+    };
+    window.addEventListener("userSubscribed", onSubscribed);
+    return () => window.removeEventListener("userSubscribed", onSubscribed);
+  }, [isOpen, activePartner?.username, fetchThread]);
+
   // Auto-scroll thread to newest message
   useEffect(() => {
     if (activePartner?.username && messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [messages.length, activePartner?.username]);
-
-  // Focus composer when opening an allowed thread
-  useEffect(() => {
-    if (isOpen && activePartner?.username && canMessage && !loadingThread) {
-      setTimeout(() => inputRef.current?.focus(), 80);
-    }
-  }, [isOpen, activePartner?.username, canMessage, loadingThread]);
 
   // Inbox user search debounce
   useEffect(() => {
@@ -291,14 +360,35 @@ export default function MessagesModal({
     } catch (_) {}
   };
 
+  const handleSelectPartnerFromInbox = (targetUser) => {
+    if (!targetUser?.username) return;
+    setViewDirection("forward");
+    setActivePartner(targetUser);
+    setThreadPartner(targetUser);
+    if (!openedDirectly) {
+      const current = window.history.state || {};
+      if (current.messagesThread !== targetUser.username) {
+        window.history.pushState(
+          { ...current, messagesModal: true, messagesThread: targetUser.username },
+          document.title
+        );
+      }
+    }
+  };
+
   const handleBack = () => {
     if (activePartner && !openedDirectly) {
+      if (window.history.state?.messagesThread) {
+        window.history.back();
+        return;
+      }
+      setViewDirection("back");
       setActivePartner(null);
       setThreadPartner(null);
       setMessages([]);
       fetchInbox(false);
     } else {
-      handleSafeClose();
+      handleCloseWholeModal();
     }
   };
 
@@ -330,13 +420,15 @@ export default function MessagesModal({
         zIndex,
         backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
         backdropFilter: isDesktop ? "blur(10px)" : "none",
+        WebkitBackdropFilter: isDesktop ? "blur(10px)" : "none",
         display: "flex",
         alignItems: "center",
-        justifyContent: "center"
+        justifyContent: "center",
+        animation: isDesktop ? "dmBackdropFadeIn 0.18s ease-out forwards" : "none"
       }}
       onClick={(e) => {
         e.stopPropagation();
-        if (isDesktop && e.target === e.currentTarget) handleSafeClose();
+        if (isDesktop && e.target === e.currentTarget) handleCloseWholeModal();
       }}
     >
       <div
@@ -350,7 +442,10 @@ export default function MessagesModal({
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          color: "#f4f4f5"
+          color: "#f4f4f5",
+          animation: isDesktop
+            ? "dmDesktopModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+            : "dmMobileModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -416,7 +511,7 @@ export default function MessagesModal({
                     flexShrink: 0
                   }}
                 />
-                <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: "2px", minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
                     <span
                       style={getCreatorDisplayNameStyle(
@@ -425,6 +520,7 @@ export default function MessagesModal({
                         {
                           fontSize: "15px",
                           fontWeight: "700",
+                          lineHeight: "1.2",
                           color: "#f4f4f5",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
@@ -434,16 +530,16 @@ export default function MessagesModal({
                     >
                       {partner.display_name || partner.username}
                     </span>
-                    {partner.is_verified && <TwitterVerifiedBadge size={14} />}
+                    {partner.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
                   </div>
-                  <span style={{ fontSize: "12px", color: "#a1a1aa" }}>
+                  <span style={{ fontSize: "12px", lineHeight: "1.2", color: "#a1a1aa" }}>
                     @{partner.username}
                   </span>
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <MessageCircle size={20} color="#f4f4f5" />
+              <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
+                <DirectMessageIcon size={20} color="#f4f4f5" strokeWidth={2} />
                 <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
                   Messages
                 </span>
@@ -454,7 +550,7 @@ export default function MessagesModal({
           {isDesktop && (
             <button
               type="button"
-              onClick={handleSafeClose}
+              onClick={handleCloseWholeModal}
               style={{
                 background: "#27272a",
                 border: "none",
@@ -477,7 +573,16 @@ export default function MessagesModal({
         {/* BODY */}
         {!partner ? (
           /* ================= INBOX VIEW ================= */
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+          <div
+            key="dm-inbox-view"
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              minHeight: 0,
+              animation: viewDirection === "back" ? "dmInboxSlideIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)" : "none"
+            }}
+          >
             <div style={{ padding: "12px 16px 8px 16px" }}>
               <div
                 style={{
@@ -546,7 +651,7 @@ export default function MessagesModal({
                       marginBottom: "12px"
                     }}
                   >
-                    <MessageCircle size={24} color="#d4d4d8" />
+                    <DirectMessageIcon size={24} color="#d4d4d8" strokeWidth={1.9} />
                   </div>
                   <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5", marginBottom: "6px" }}>
                     {searchQuery.trim() ? "No matching users found" : "No messages yet"}
@@ -566,10 +671,7 @@ export default function MessagesModal({
                       <button
                         key={p.id || p.username}
                         type="button"
-                        onClick={() => {
-                          setActivePartner(p);
-                          setThreadPartner(p);
-                        }}
+                        onClick={() => handleSelectPartnerFromInbox(p)}
                         style={{
                           width: "100%",
                           display: "flex",
@@ -672,10 +774,7 @@ export default function MessagesModal({
                         <button
                           key={u.id || u.username}
                           type="button"
-                          onClick={() => {
-                            setActivePartner(u);
-                            setThreadPartner(u);
-                          }}
+                          onClick={() => handleSelectPartnerFromInbox(u)}
                           style={{
                             width: "100%",
                             display: "flex",
@@ -704,20 +803,28 @@ export default function MessagesModal({
                               flexShrink: 0
                             }}
                           />
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center", gap: "2px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
                               <span
                                 style={getCreatorDisplayNameStyle(
                                   u.username,
                                   u.display_name || u.username,
-                                  { fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }
+                                  {
+                                    fontSize: "14px",
+                                    fontWeight: "700",
+                                    lineHeight: "1.2",
+                                    color: "#f4f4f5",
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis"
+                                  }
                                 )}
                               >
                                 {u.display_name || u.username}
                               </span>
-                              {u.is_verified && <TwitterVerifiedBadge size={13} />}
+                              {u.is_verified && <TwitterVerifiedBadge size={13} style={{ flexShrink: 0 }} />}
                             </div>
-                            <span style={{ fontSize: "12.5px", color: "#a1a1aa" }}>@{u.username}</span>
+                            <span style={{ fontSize: "12.5px", lineHeight: "1.2", color: "#a1a1aa" }}>@{u.username}</span>
                           </div>
                         </button>
                       ))}
@@ -735,7 +842,16 @@ export default function MessagesModal({
           </div>
         ) : (
           /* ================= 1-ON-1 CHAT THREAD VIEW ================= */
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+          <div
+            key={`dm-thread-${partner.username}`}
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              minHeight: 0,
+              animation: viewDirection === "forward" ? "dmThreadSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)" : "none"
+            }}
+          >
             <div
               className="custom-scrollbar"
               style={{
@@ -755,28 +871,74 @@ export default function MessagesModal({
                 <div
                   style={{
                     margin: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
                     textAlign: "center",
                     padding: "28px 20px",
+                    maxWidth: "320px",
+                    width: "100%",
                     color: "#a1a1aa"
                   }}
                 >
-                  <img
-                    src={resolveAvatar(partner.avatar_url, partner.username)}
-                    onError={(e) => handleAvatarError(e, partner.username)}
-                    alt={partner.display_name || partner.username}
-                    style={{
-                      width: "60px",
-                      height: "60px",
-                      borderRadius: "50%",
-                      objectFit: "cover",
-                      marginBottom: "10px",
-                      backgroundColor: "#27272a"
+                  <div
+                    onClick={() => {
+                      if (onOpenCreator && partner.username) onOpenCreator(partner.username);
                     }}
-                  />
-                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5", marginBottom: "4px" }}>
-                    {partner.display_name || partner.username}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: onOpenCreator ? "pointer" : "default"
+                    }}
+                  >
+                    <img
+                      src={resolveAvatar(partner.avatar_url, partner.username)}
+                      onError={(e) => handleAvatarError(e, partner.username)}
+                      alt={partner.display_name || partner.username}
+                      style={{
+                        display: "block",
+                        margin: "0 auto 12px auto",
+                        width: "68px",
+                        height: "68px",
+                        borderRadius: "50%",
+                        objectFit: "cover",
+                        backgroundColor: "#27272a",
+                        border: "1px solid rgba(255, 255, 255, 0.08)"
+                      }}
+                    />
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "5px",
+                        marginBottom: "2px"
+                      }}
+                    >
+                      <span
+                        style={getCreatorDisplayNameStyle(
+                          partner.username,
+                          partner.display_name || partner.username,
+                          {
+                            fontSize: "16px",
+                            fontWeight: "700",
+                            color: "#f4f4f5",
+                            lineHeight: "1.25"
+                          }
+                        )}
+                      >
+                        {partner.display_name || partner.username}
+                      </span>
+                      {partner.is_verified && <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />}
+                    </div>
+                    <div style={{ fontSize: "13px", color: "#a1a1aa", marginBottom: "10px" }}>
+                      @{partner.username}
+                    </div>
                   </div>
-                  <div style={{ fontSize: "13px" }}>
+                  <div style={{ fontSize: "13px", lineHeight: "1.45", maxWidth: "260px", color: "#a1a1aa" }}>
                     {canMessage
                       ? `Send a message to start chatting with @${partner.username}.`
                       : blockReason || `Subscribe to @${partner.username} to unlock direct messages.`}
@@ -864,7 +1026,6 @@ export default function MessagesModal({
                   <button
                     type="button"
                     onClick={() => {
-                      handleSafeClose();
                       onOpenCreator(partner.username, { autoSubscribe: true });
                     }}
                     style={{
@@ -949,6 +1110,52 @@ export default function MessagesModal({
           </div>
         )}
       </div>
+      <style>{`
+        @keyframes dmBackdropFadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes dmDesktopModalIn {
+          from {
+            opacity: 0;
+            transform: scale(0.96) translateY(10px);
+          }
+          to {
+            opacity: 1;
+            transform: scale(1) translateY(0);
+          }
+        }
+        @keyframes dmMobileModalIn {
+          from {
+            opacity: 0;
+            transform: translateY(22px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        @keyframes dmThreadSlideIn {
+          from {
+            opacity: 0;
+            transform: translateX(20px);
+          }
+          to {
+            opacity: 1;
+            transform: translateX(0);
+          }
+        }
+        @keyframes dmInboxSlideIn {
+          from {
+            opacity: 0;
+            transform: translateX(-16px);
+          }
+          to {
+            opacity: 1;
+            transform: translateX(0);
+          }
+        }
+      `}</style>
     </div>
   );
 

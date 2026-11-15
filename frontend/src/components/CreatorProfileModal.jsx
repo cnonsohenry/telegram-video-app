@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { 
   ArrowLeft, Share2, Heart, Lock, Grid3X3, 
-  MapPin, Globe, Sparkles, Send, Play, Loader2, MessageCircle,
+  MapPin, Globe, Sparkles, Send, Play, Loader2,
   Film, Link2, ChevronDown, Plus, UserPlus, X
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
@@ -1036,14 +1036,12 @@ export default function CreatorProfileModal({
                       onClick={handleOpenMessage}
                       style={{
                         ...mobileSubscribeBtn,
-                        gap: "6px",
                         backgroundColor: "#27272a",
                         color: "#d4d4d8",
                         border: "1px solid rgba(255, 255, 255, 0.08)"
                       }}
                     >
-                      <MessageCircle size={17} color="#d4d4d8" />
-                      <span>Message</span>
+                      Message
                     </button>
                   ) : price > 0 ? (
                     <button
@@ -1221,14 +1219,12 @@ export default function CreatorProfileModal({
                         onClick={handleOpenMessage}
                         style={{
                           ...desktopSubscribeBtn,
-                          gap: "7px",
                           backgroundColor: "#27272a",
                           color: "#d4d4d8",
                           border: "1px solid rgba(255, 255, 255, 0.08)"
                         }}
                       >
-                        <MessageCircle size={17} color="#d4d4d8" />
-                        <span>Message</span>
+                        Message
                       </button>
                     ) : price > 0 ? (
                       <button
