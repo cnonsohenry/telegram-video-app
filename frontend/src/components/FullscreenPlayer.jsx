@@ -46,6 +46,7 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   // Video States
   const [isPlaying, setIsPlaying] = useState(false); 
   const [isLoading, setIsLoading] = useState(true);
+  const waitingTimerRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -566,7 +567,9 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     } else {
       if (videoElement.src !== video.video_url) {
         videoElement.src = video.video_url;
-        try { videoElement.load(); } catch (_) {}
+      }
+      if (videoElement.readyState >= 2) {
+        setIsLoading(false);
       }
       playVideo();
     }
@@ -591,6 +594,10 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
 
     return () => {
       clearTimeout(watchdogTimer);
+      if (waitingTimerRef.current) {
+        clearTimeout(waitingTimerRef.current);
+        waitingTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1438,6 +1445,8 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
           <video
             ref={videoRef}
             crossOrigin="anonymous"
+            poster={video.thumbnail_url || undefined}
+            preload="auto"
             muted={isMuted}
             playsInline loop
             controlsList="nodownload noplaybackrate noremoteplayback"
@@ -1445,17 +1454,38 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
             disableRemotePlayback
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
             onDragStart={(e) => e.preventDefault()}
-            onTimeUpdate={handleTimeUpdate}
+            onTimeUpdate={() => {
+              if (waitingTimerRef.current) {
+                clearTimeout(waitingTimerRef.current);
+                waitingTimerRef.current = null;
+              }
+              handleTimeUpdate();
+            }}
             onLoadedMetadata={() => {
               if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
                 setDuration(videoRef.current.duration);
               }
             }}
-            onWaiting={() => setIsLoading(true)}
-            onLoadedData={() => setIsLoading(false)}
-            onCanPlay={() => setIsLoading(false)}
-            onCanPlayThrough={() => setIsLoading(false)}
+            onWaiting={() => {
+              if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+              waitingTimerRef.current = setTimeout(() => {
+                setIsLoading(true);
+              }, 220);
+            }}
+            onLoadedData={() => {
+              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              setIsLoading(false);
+            }}
+            onCanPlay={() => {
+              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              setIsLoading(false);
+            }}
+            onCanPlayThrough={() => {
+              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              setIsLoading(false);
+            }}
             onPlaying={() => {
+              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
               setIsLoading(false);
               setIsPlaying(true);
             }}

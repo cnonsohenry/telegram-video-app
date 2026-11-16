@@ -1113,6 +1113,14 @@ app.get("/api/video", async (req, res) => {
     const { chat_id, message_id } = req.query;
     if (!chat_id || !message_id) return res.status(400).json({ error: "Missing parameters" });
 
+    if (req.query.ping === "1") {
+      await pool.query(
+        `UPDATE videos SET views = views + 1 WHERE chat_id=$1 AND message_id=$2`,
+        [chat_id, message_id]
+      );
+      return res.json({ ok: true });
+    }
+
     const shouldCountView = req.query.noview !== "1";
     let dbRes;
     if (shouldCountView) {
@@ -1873,6 +1881,17 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
     cleanAvatarUrl = "/api/avatar?user_id=-1004344719694&v=canonical_v1";
   }
 
+  let publicVideoUrl = null;
+  if (!isPremium && v.cloudflare_id && v.cloudflare_id !== "none") {
+    if (v.cloudflare_id.startsWith("r2:")) {
+      const publicDomain = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
+      publicVideoUrl = `${publicDomain}/${v.cloudflare_id.replace("r2:", "")}`;
+    } else {
+      const cleanId = v.cloudflare_id.split("?")[0];
+      publicVideoUrl = `https://videodelivery.net/${cleanId}/manifest/video.m3u8`;
+    }
+  }
+
   return {
     id: v.id,
     chat_id: v.chat_id,
@@ -1890,6 +1909,7 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
     avatar_url: cleanAvatarUrl,
     created_at: v.created_at,
     thumbnail_url: thumbnailUrl,
+    ...(publicVideoUrl ? { video_url: publicVideoUrl } : {}),
     media_group_id: v.media_group_id || null,
     is_group: Number(v.group_count || 1) > 1, 
     group_count: Number(v.group_count || 1),
@@ -2215,55 +2235,86 @@ app.get("/api/community/videos", async (req, res) => {
     const q = req.query.q ? String(req.query.q).trim() : "";
     const apiBaseUrl = process.env.API_BASE_URL;
 
+    let searchJoin = "";
     let searchClause = "";
-    let searchClauseCount = "";
     let queryValues = [limit, offset];
     let countValues = [];
     if (q) {
+      searchJoin = "LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)";
       searchClause = "AND (v.caption ILIKE $3 OR au.username ILIKE $3 OR au.display_name ILIKE $3)";
-      searchClauseCount = "AND (v.caption ILIKE $1 OR au.username ILIKE $1 OR au.display_name ILIKE $1)";
       queryValues = [limit, offset, `%${q}%`];
       countValues = [`%${q}%`];
     }
 
     const query = `
-      WITH GroupedVideos AS (
-        SELECT v.*, 
-          ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
-          COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
-        FROM videos v 
-        LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
+      WITH DistinctCommunity AS (
+        SELECT
+          v.id,
+          v.created_at,
+          ROW_NUMBER() OVER(
+            PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+            ORDER BY v.created_at ASC
+          ) as rn,
+          COUNT(*) OVER(
+            PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+          ) as group_count
+        FROM videos v
+        ${searchJoin}
         WHERE ${IS_COMMUNITY_SQL}
         ${searchClause}
       ),
-      PagedVideos AS (
-        SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT $1 OFFSET $2
+      PagedCommunity AS (
+        SELECT id, group_count
+        FROM DistinctCommunity
+        WHERE rn = 1
+        ORDER BY created_at DESC
+        LIMIT $1 OFFSET $2
       )
-      SELECT v.*, 
+      SELECT v.*,
+        p.group_count,
         COALESCE(au.display_name, au.username, u.username, 'Creator') as uploader_name,
         COALESCE(au.username, u.username, 'creator') as uploader_handle,
+        COALESCE(au.avatar_url, '') as avatar_url,
+        COALESCE(au.is_verified, true) as is_verified,
         COALESCE(au.subscription_price, 0) as subscription_price
-      FROM PagedVideos v 
+      FROM PagedCommunity p
+      JOIN videos v ON v.id = p.id
       LEFT JOIN users u ON v.uploader_id = u.user_id
-      LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
+      LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
       ORDER BY v.created_at DESC
     `;
 
-    const countQuery = `
-      SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) 
-      FROM videos v 
-      LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
-      WHERE ${IS_COMMUNITY_SQL}
-      ${searchClauseCount}
-    `;
+    const cacheKey = `count:community:${q || "all"}`;
+    const cachedCount = countCache.get(cacheKey);
+    let countPromise;
+    if (cachedCount && (Date.now() - cachedCount.timestamp < COUNT_CACHE_TTL)) {
+      countPromise = Promise.resolve(cachedCount.total);
+    } else {
+      const countQuery = q
+        ? `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
+           FROM videos v
+           LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+           WHERE ${IS_COMMUNITY_SQL}
+           AND (v.caption ILIKE $1 OR au.username ILIKE $1 OR au.display_name ILIKE $1)`
+        : `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
+           FROM videos v
+           WHERE ${IS_COMMUNITY_SQL}`;
+      countPromise = pool.query(countQuery, countValues).then(r => {
+        const total = Number(r.rows[0]?.count || 0);
+        countCache.set(cacheKey, { total, timestamp: Date.now() });
+        return total;
+      }).catch(() => 0);
+    }
 
-    const [videosRes, countRes] = await Promise.all([
+    const [videosRes, total] = await Promise.all([
       pool.query(query, queryValues),
-      pool.query(countQuery, countValues)
+      countPromise
     ]);
 
-    const videos = videosRes.rows.map(v => mapVideoToResponse(v, apiBaseUrl));
-    const total = Number(countRes.rows[0]?.count || 0);
+    let videos = videosRes.rows.map(v => mapVideoToResponse(v, apiBaseUrl));
+    if (!q && videos.length > 2) {
+      videos = interleaveByAuthor(videos, 2);
+    }
     const hasMore = offset + videosRes.rows.length < total;
 
     return res.json({

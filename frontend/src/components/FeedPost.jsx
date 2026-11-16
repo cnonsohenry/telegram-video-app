@@ -306,6 +306,7 @@ function FeedPost({
   user 
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isNear, setIsNear] = useState(false);
   const [videoUrl, setVideoUrl] = useState(video.video_url || null);
   
   // Track vertical vs landscape orientation. Default to true (portrait card).
@@ -451,34 +452,59 @@ function FeedPost({
     .catch(err => console.error("Failed to fetch interaction state", err));
   }, [isPlaying, video.message_id]);
 
+  // Keep videoUrl synced if feed provides direct public CDN url
   useEffect(() => {
-    const observer = new IntersectionObserver(
-      ([entry]) => setIsPlaying(entry.isIntersecting),
-      { threshold: 0.4 }
+    if (video.video_url && !videoUrl) {
+      setVideoUrl(video.video_url);
+    }
+  }, [video.video_url, videoUrl]);
+
+  // Two-stage observer: prewarm metadata 500px ahead, play immediately at 35% visibility
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const nearObserver = new IntersectionObserver(
+      ([entry]) => setIsNear(entry.isIntersecting),
+      { rootMargin: "500px 0px", threshold: 0.01 }
     );
-    if (containerRef.current) observer.observe(containerRef.current);
-    return () => { 
-      if (containerRef.current) observer.unobserve(containerRef.current);
-      observer.disconnect();
+    const playObserver = new IntersectionObserver(
+      ([entry]) => setIsPlaying(entry.isIntersecting),
+      { threshold: 0.35 }
+    );
+
+    nearObserver.observe(el);
+    playObserver.observe(el);
+    return () => {
+      nearObserver.disconnect();
+      playObserver.disconnect();
     };
   }, []);
 
   useEffect(() => {
-    let timer;
-    if (isPlaying && isUnlocked) {
-      timer = setTimeout(async () => {
-        try {
-          const token = localStorage.getItem("token");
-          const headers = token ? { Authorization: `Bearer ${token}` } : {};
-          const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${video.chat_id}&message_id=${video.message_id}&noview=1`, { headers });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.video_url) setVideoUrl(data.video_url);
-          }
-        } catch (e) {}
-      }, 250); 
-    } else if (!isPlaying) {
-      // 🟢 Offscreen memory & decoder cleanup to keep mobile devices cool and prevent crashes
+    let cancelled = false;
+
+    if ((isNear || isPlaying) && isUnlocked) {
+      if (video.video_url) {
+        if (videoUrl !== video.video_url) {
+          setVideoUrl(video.video_url);
+        }
+        return;
+      }
+      if (!videoUrl) {
+        const token = localStorage.getItem("token");
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}&noview=1`, { headers })
+          .then(res => res.ok ? res.json() : null)
+          .then(data => {
+            if (!cancelled && data?.video_url) {
+              setVideoUrl(data.video_url);
+            }
+          })
+          .catch(() => {});
+      }
+    } else if (!isNear && !isPlaying) {
+      // Offscreen memory & decoder cleanup only when scrolled well past (>500px)
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -488,10 +514,13 @@ function FeedPost({
         videoRef.current.removeAttribute('src');
         videoRef.current.load();
       }
-      setVideoUrl(null);
+      if (!video.video_url) {
+        setVideoUrl(null);
+      }
     }
-    return () => clearTimeout(timer);
-  }, [isPlaying, isUnlocked, video.chat_id, video.message_id]);
+
+    return () => { cancelled = true; };
+  }, [isNear, isPlaying, isUnlocked, video.chat_id, video.message_id, video.video_url, videoUrl]);
 
   // Attach HLS or video src whenever videoUrl is available
   useEffect(() => {
@@ -987,7 +1016,7 @@ function FeedPost({
                 return;
               }
               if (onVideoClick) {
-                onVideoClick({ ...video, video_url: videoUrl });
+                onVideoClick({ ...video, video_url: videoUrl || video.video_url });
               }
             }}
           >
@@ -1065,7 +1094,7 @@ function FeedPost({
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onDragStart={(e) => e.preventDefault()}
                 poster={thumbSrc} 
-                preload="none" 
+                preload={isPlaying ? "auto" : "metadata"} 
                 onLoadedMetadata={handleMediaLoad} 
               />
             )}

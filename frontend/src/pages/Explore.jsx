@@ -175,8 +175,9 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
 // 🟢 Desktop Left and Right sidebars are imported from ../components/DesktopLeftSidebar and ../components/DesktopRightSidebar for multi-page reusability
 
 
-// 🟢 Fast in-memory cache for instant featured creators display
+// 🟢 Fast in-memory cache for instant featured creators & community feed display
 let memoryCachedFeatured = null;
+let memoryCachedCommunity = null;
 
 // 🟢 3 Randomized Exploration Feed Modes (mirrors the randomized Trends architecture in Home.jsx)
 // 1. "random": Random feed (present one)
@@ -231,12 +232,15 @@ export default function Explore({
   const sessionSeedRef = useRef(Math.floor(Math.random() * 1000000).toString());
 
   // 🟢 COMMUNITY FEED STATE (Contents posted by web creators only)
-  const [communityFeed, setCommunityFeed] = useState([]);
+  const [communityFeed, setCommunityFeed] = useState(() => memoryCachedCommunity?.videos || []);
   const [communityLoading, setCommunityLoading] = useState(false);
   const [communityLoadingMore, setCommunityLoadingMore] = useState(false);
   const [communityPage, setCommunityPage] = useState(1);
-  const [hasMoreCommunity, setHasMoreCommunity] = useState(true);
-  const [communityCount, setCommunityCount] = useState(0);
+  const [hasMoreCommunity, setHasMoreCommunity] = useState(() =>
+    memoryCachedCommunity ? Boolean(memoryCachedCommunity.hasMore) : true
+  );
+  const [communityCount, setCommunityCount] = useState(() => memoryCachedCommunity?.total || 0);
+  const isFetchingCommunityRef = useRef(false);
 
   // 🟢 SEARCH FEED & CREATOR STATES
   const [searchFeed, setSearchFeed] = useState([]);
@@ -649,10 +653,12 @@ export default function Explore({
   }, [selectedCategory]);
 
   // 🟢 LOAD COMMUNITY FEED (Exclusively contents posted by web creators)
-  const loadCommunityFeed = useCallback(async (pageNum = 1, isLoadMore = false, q = "") => {
+  const loadCommunityFeed = useCallback(async (pageNum = 1, isLoadMore = false, q = "", silent = false) => {
+    if (isFetchingCommunityRef.current) return;
+    isFetchingCommunityRef.current = true;
     if (isLoadMore) {
       setCommunityLoadingMore(true);
-    } else {
+    } else if (!silent) {
       setCommunityLoading(true);
     }
 
@@ -662,8 +668,10 @@ export default function Explore({
       if (res.ok) {
         const data = await res.json();
         const safeVideos = data.videos || [];
-        setCommunityCount(Number(data.total || safeVideos.length));
-        setHasMoreCommunity(Boolean(data.hasMore));
+        const total = Number(data.total || safeVideos.length);
+        const hasMore = Boolean(data.hasMore);
+        setCommunityCount(total);
+        setHasMoreCommunity(hasMore);
         setCommunityPage(pageNum);
 
         if (isLoadMore) {
@@ -675,15 +683,29 @@ export default function Explore({
           });
         } else {
           setCommunityFeed(safeVideos);
+          if (!q && pageNum === 1) {
+            memoryCachedCommunity = { videos: safeVideos, total, hasMore };
+          }
         }
       }
     } catch (err) {
       console.error("Failed to load community feed", err);
+    } finally {
+      isFetchingCommunityRef.current = false;
+      setCommunityLoading(false);
+      setCommunityLoadingMore(false);
     }
-
-    setCommunityLoading(false);
-    setCommunityLoadingMore(false);
   }, []);
+
+  // Silently warm up Community feed page 1 in the background so switching tabs is instant
+  useEffect(() => {
+    if (activeTab === "for_you" && !forYouLoading && communityFeed.length === 0 && !isFetchingCommunityRef.current) {
+      const t = setTimeout(() => {
+        loadCommunityFeed(1, false, "", true);
+      }, 350);
+      return () => clearTimeout(t);
+    }
+  }, [activeTab, forYouLoading, communityFeed.length, loadCommunityFeed]);
 
   // 🟢 LOAD SEARCH FEED (Creators + Videos)
   const loadSearchFeed = useCallback(async (pageNum = 1, isLoadMore = false, subTab = searchSubTab, queryOverride = null) => {
@@ -960,7 +982,7 @@ export default function Explore({
     if (tab === "community" && communityFeed.length === 0 && !communityLoading) {
       loadCommunityFeed(1, false);
     }
-    if (tab === "for_you") {
+    if (tab === "for_you" && forYouFeed.length === 0 && !forYouLoading) {
       const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
       setFeedMode(nextMode);
       feedModeRef.current = nextMode;

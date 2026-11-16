@@ -1225,35 +1225,34 @@ export default function App() {
       activeCommentVideoRef.current = null;
       setActiveCommentVideo(null);
       setActiveVideo(null);
-      // 🟢 Pause any existing feed videos to release HTTP range-request socket locks
+      // Pause inline feed videos synchronously without cache-busting the stream URL
       try {
         document.querySelectorAll('video').forEach(el => el.pause());
       } catch (_) {}
 
-      await new Promise(resolve => setTimeout(resolve, 50));
-      
-      const ts = Date.now();
+      const token = localStorage.getItem("token");
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
       if (video.video_url) {
-        console.log("⚡ Instant Fullscreen (Busting browser cache lock)");
-        const separator = video.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${video.video_url}${separator}cb=${ts}`;
-        
-        setActiveVideo({ ...video, video_url: freshUrl });
+        setActiveVideo({ ...video, video_url: video.video_url });
+        // Non-blocking view increment ping
+        if (video.chat_id && video.message_id) {
+          fetch(
+            `${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}&ping=1`,
+            { headers }
+          ).catch(() => {});
+        }
         return;
       }
 
-      // Fallback for shared links or components that don't pass the URL
+      // Fallback for legacy Telegram-worker or gated premium items without pre-resolved URL
       setActiveVideo({ ...video, video_url: null });
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${video.chat_id}&message_id=${video.message_id}`, { headers });
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}`, { headers });
       if (!res.ok) throw new Error("Server error");
       const data = await res.json();
       
       if (data.video_url) {
-        const separator = data.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${data.video_url}${separator}cb=${ts}`;
-        setActiveVideo({ ...video, video_url: freshUrl });
+        setActiveVideo({ ...video, video_url: data.video_url });
       }
     } catch (e) { 
       setActiveVideo(null);

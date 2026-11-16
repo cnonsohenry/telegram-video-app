@@ -606,29 +606,30 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
   const playVideo = async (video) => {
     try {
-      // Pause any existing feed videos to release HTTP range-request socket locks
       try {
         document.querySelectorAll('video').forEach(el => el.pause());
       } catch (_) {}
 
-      const ts = Date.now();
+      const token = localStorage.getItem("token");
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
       if (video.video_url) {
-        const separator = video.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${video.video_url}${separator}cb=${ts}`;
-        setActiveVideo({ ...video, video_url: freshUrl });
+        setActiveVideo({ ...video, video_url: video.video_url });
+        if (video.chat_id && video.message_id) {
+          fetch(
+            `${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}&ping=1`,
+            { headers }
+          ).catch(() => {});
+        }
         return;
       }
 
       setActiveVideo({ ...video, video_url: null }); 
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${video.chat_id}&message_id=${video.message_id}`, { headers });
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}`, { headers });
       if (!res.ok) throw new Error("Server error");
       const data = await res.json();
       if (data.video_url) {
-        const separator = data.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${data.video_url}${separator}cb=${ts}`;
-        setActiveVideo(prev => ({ ...prev, video_url: freshUrl }));
+        setActiveVideo(prev => ({ ...prev, video_url: data.video_url }));
       }
     } catch (e) { 
       setActiveVideo(null);
