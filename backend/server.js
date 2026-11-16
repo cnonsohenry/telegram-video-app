@@ -1516,6 +1516,13 @@ const getDirectThumbnailUrl = (v, apiBaseUrl) => {
   return `${apiBaseUrl}/thumbnail?chat_id=${encodeURIComponent(v.chat_id)}&message_id=${encodeURIComponent(v.message_id)}&sig=${sig}`;
 };
 
+// Direct same-origin JPEG endpoint for social link-preview crawlers (bypasses R2 bucket hotlink 403s)
+const getSeoThumbnailUrl = (v, baseUrl) => {
+  const cleanBase = (baseUrl || process.env.FRONTEND_URL || "https://naijahomemade.com").replace(/\/+$/, "");
+  const identifier = encodeURIComponent(v.message_id || v.id);
+  return `${cleanBase}/og-thumb/${identifier}.jpg`;
+};
+
 /* =====================
    HELPER: SEO template cache + escaping
 ===================== */
@@ -1599,11 +1606,15 @@ function buildSeoTags({ pageTitle, description, thumbUrl, canonicalUrl, appName,
     <meta property="og:title" content="${title}">
     <meta property="og:description" content="${desc}">
     <meta property="og:image" content="${escapedThumb}">
+    <meta property="og:image:secure_url" content="${escapedThumb}">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:alt" content="${title}">
     <meta property="og:url" content="${escapedCanonical}">
     ${extraVideoTags}
     <meta name="twitter:title" content="${title}">
     <meta name="twitter:description" content="${desc}">
     <meta name="twitter:image" content="${escapedThumb}">
+    <meta name="twitter:image:src" content="${escapedThumb}">
     <script type="application/ld+json">${safeJsonForScriptTag(schema)}</script>
   </head>`;
 }
@@ -1636,7 +1647,7 @@ app.get('/v/:message_id', async (req, res) => {
       ? 'noindex, follow'
       : 'index, follow, max-image-preview:large, max-video-preview:-1';
 
-    const thumbUrl = getDirectThumbnailUrl(video, process.env.API_BASE_URL);
+    const thumbUrl = getSeoThumbnailUrl(video, frontendUrl);
 
     const safeCategory = video.category
       ? video.category.charAt(0).toUpperCase() + video.category.slice(1)
@@ -3100,6 +3111,186 @@ const FALLBACK_THUMB_SVG = Buffer.from(
 
 // 🟢 In-memory caches to eliminate redundant network & DB roundtrips under high concurrency
 const existingR2Thumbs = new Set();
+const ogThumbBufferCache = new Map();
+const OG_THUMB_CACHE_MAX = 200;
+const OG_THUMB_CACHE_TTL_MS = 3600 * 1000;
+let fallbackRasterLogoCache = null;
+
+function setOgThumbCache(key, entry) {
+  if (ogThumbBufferCache.size >= OG_THUMB_CACHE_MAX) {
+    const oldestKey = ogThumbBufferCache.keys().next().value;
+    if (oldestKey !== undefined) ogThumbBufferCache.delete(oldestKey);
+  }
+  ogThumbBufferCache.set(key, { ...entry, expiresAt: Date.now() + OG_THUMB_CACHE_TTL_MS });
+}
+
+function getFallbackRasterLogo() {
+  if (fallbackRasterLogoCache) return fallbackRasterLogoCache;
+  const candidates = [
+    path.join(__dirname, "../frontend/dist/logo-512.png"),
+    "/var/www/videos/logo-512.png"
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        fallbackRasterLogoCache = { buffer: fs.readFileSync(p), contentType: "image/png" };
+        return fallbackRasterLogoCache;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function fetchThumbnailBytes(video) {
+  if (!video || !video.message_id) return null;
+  const chatId = video.chat_id || "internal";
+  const cacheKey = `${chatId}_${video.message_id}`;
+  const cached = ogThumbBufferCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+
+  // 1. Cloudflare Stream video
+  if (video.cloudflare_id && video.cloudflare_id !== "none" && !video.cloudflare_id.startsWith("r2:")) {
+    const cleanId = video.cloudflare_id.split("?")[0];
+    try {
+      const cfRes = await axios.get(`https://videodelivery.net/${cleanId}/thumbnails/thumbnail.jpg?time=1s&height=600`, {
+        responseType: "arraybuffer",
+        timeout: 5000
+      });
+      const entry = {
+        buffer: Buffer.from(cfRes.data),
+        contentType: cfRes.headers["content-type"] || "image/jpeg"
+      };
+      setOgThumbCache(cacheKey, entry);
+      return entry;
+    } catch (_) {}
+  }
+
+  // 2. Direct Cloudflare R2 GetObject (bypasses bucket.naijahomemade.com hotlink 403s)
+  const r2KeysToTry = [`thumbs/${chatId}_${video.message_id}.jpg`];
+  if (chatId !== "internal") {
+    r2KeysToTry.push(`thumbs/internal_${video.message_id}.jpg`);
+  }
+
+  for (const r2Key of r2KeysToTry) {
+    try {
+      const r2Obj = await r2.send(new GetObjectCommand({
+        Bucket: process.env.R2_BUCKET_NAME,
+        Key: r2Key
+      }));
+      if (r2Obj?.Body) {
+        const bytes = await r2Obj.Body.transformToByteArray();
+        if (bytes && bytes.length > 0) {
+          existingR2Thumbs.add(r2Key);
+          const entry = {
+            buffer: Buffer.from(bytes),
+            contentType: r2Obj.ContentType || "image/jpeg"
+          };
+          setOgThumbCache(cacheKey, entry);
+          return entry;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 3. Fallback: Legacy Telegram thumb_file_id -> R2 backfill
+  let thumbFileId = video.thumb_file_id;
+  if (!thumbFileId) {
+    try {
+      const dbRes = await pool.query(
+        "SELECT thumb_file_id FROM videos WHERE message_id = $1 AND ($2::text = '' OR chat_id = $2) LIMIT 1",
+        [String(video.message_id), chatId || ""]
+      );
+      thumbFileId = dbRes.rows[0]?.thumb_file_id;
+    } catch (_) {}
+  }
+
+  if (thumbFileId) {
+    try {
+      const fileRes = await axios.get(`${TELEGRAM_API}/getFile`, {
+        params: { file_id: thumbFileId },
+        timeout: 5000
+      });
+      if (fileRes.data?.result?.file_path) {
+        const imageRes = await axios.get(`${TELEGRAM_FILE_API}/${fileRes.data.result.file_path}`, {
+          responseType: "arraybuffer",
+          timeout: 6000
+        });
+        const buffer = Buffer.from(imageRes.data);
+        const primaryKey = `thumbs/${chatId}_${video.message_id}.jpg`;
+        r2.send(new PutObjectCommand({
+          Bucket: process.env.R2_BUCKET_NAME,
+          Key: primaryKey,
+          Body: buffer,
+          ContentType: "image/jpeg",
+          CacheControl: "public, max-age=31536000, immutable"
+        }))
+        .then(() => existingR2Thumbs.add(primaryKey))
+        .catch(() => {});
+
+        const entry = { buffer, contentType: "image/jpeg" };
+        setOgThumbCache(cacheKey, entry);
+        return entry;
+      }
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+const handleOgThumbRequest = async (req, res) => {
+  try {
+    const rawId = String(req.params.identifier || "").trim();
+    const cleanId = rawId.replace(/\.(jpg|jpeg|png|webp)$/i, "");
+    if (!cleanId) {
+      const fallback = getFallbackRasterLogo();
+      if (fallback) {
+        res.set({ "Content-Type": fallback.contentType, "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*" });
+        return res.send(fallback.buffer);
+      }
+      return res.status(404).end();
+    }
+
+    const dbRes = await pool.query(
+      `SELECT id, chat_id, message_id, file_id, thumb_file_id, cloudflare_id
+       FROM videos
+       WHERE message_id = $1 OR id::text = $1
+       LIMIT 1`,
+      [cleanId]
+    );
+
+    if (dbRes.rows.length > 0) {
+      const img = await fetchThumbnailBytes(dbRes.rows[0]);
+      if (img && img.buffer) {
+        res.set({
+          "Content-Type": img.contentType || "image/jpeg",
+          "Content-Length": img.buffer.length,
+          "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
+          "Access-Control-Allow-Origin": "*"
+        });
+        return res.send(img.buffer);
+      }
+    }
+
+    const fallback = getFallbackRasterLogo();
+    if (fallback) {
+      res.set({ "Content-Type": fallback.contentType, "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*" });
+      return res.send(fallback.buffer);
+    }
+    return res.status(404).end();
+  } catch (err) {
+    console.error("[OG-THUMB ERROR]", err.message);
+    const fallback = getFallbackRasterLogo();
+    if (fallback) {
+      res.set({ "Content-Type": fallback.contentType, "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*" });
+      return res.send(fallback.buffer);
+    }
+    return res.status(500).end();
+  }
+};
+
+app.get(["/og-thumb/:identifier", "/api/og-thumb/:identifier"], handleOgThumbRequest);
 
 const handleThumbnailRequest = async (req, res) => {
   const { chat_id, message_id } = req.query;
@@ -3107,6 +3298,33 @@ const handleThumbnailRequest = async (req, res) => {
   if (!chat_id || !message_id) {
     res.set({ "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*" });
     return res.send(FALLBACK_THUMB_SVG);
+  }
+
+  const ua = req.headers["user-agent"] || "";
+  const isCrawlerOrNoReferer = BOT_UA_REGEX.test(ua) || !req.headers.referer;
+  if (isCrawlerOrNoReferer) {
+    try {
+      const dbRes = await pool.query(
+        "SELECT id, chat_id, message_id, thumb_file_id, cloudflare_id FROM videos WHERE chat_id=$1 AND message_id=$2 LIMIT 1",
+        [chat_id, message_id]
+      );
+      const videoObj = dbRes.rows[0] || { chat_id, message_id };
+      const img = await fetchThumbnailBytes(videoObj);
+      if (img && img.buffer) {
+        res.set({
+          "Content-Type": img.contentType || "image/jpeg",
+          "Content-Length": img.buffer.length,
+          "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
+          "Access-Control-Allow-Origin": "*"
+        });
+        return res.send(img.buffer);
+      }
+      const fallback = getFallbackRasterLogo();
+      if (fallback) {
+        res.set({ "Content-Type": fallback.contentType, "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*" });
+        return res.send(fallback.buffer);
+      }
+    } catch (_) {}
   }
   
   const fileName = `thumbs/${chat_id}_${message_id}.jpg`;
@@ -3637,7 +3855,7 @@ app.get('/sitemap.xml', async (req, res) => {
     });
 
     result.rows.forEach(video => {
-      const thumbUrl = getDirectThumbnailUrl(video, apiBaseUrl);
+      const thumbUrl = getSeoThumbnailUrl(video, baseUrl);
 
       const safeCategory = video.category
         ? video.category.charAt(0).toUpperCase() + video.category.slice(1)
