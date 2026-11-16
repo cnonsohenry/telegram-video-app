@@ -1,5 +1,14 @@
 import React, { useState } from "react";
-import { ArrowLeft, Camera, Loader2, Lock, ShieldCheck } from "lucide-react";
+import {
+  ArrowLeft,
+  Camera,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  Link2,
+  Image as ImageIcon,
+  ChevronRight
+} from "lucide-react";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
@@ -14,10 +23,21 @@ const BANNER_PRESETS = [
 
 export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpenCreatorSetup }) {
   const handleSafeClose = useModalHistory(true, onClose, "editProfile");
+  const [subView, setSubView] = useState(null); // null | "links" | "cover"
+  const handleCloseSubView = useModalHistory(
+    Boolean(subView),
+    () => setSubView(null),
+    "editProfileSub"
+  );
+
   const [displayName, setDisplayName] = useState(user?.display_name || user?.username || "");
   const [bio, setBio] = useState(user?.creator_bio || "");
-  const [category, setCategory] = useState(user?.creator_category || (user?.is_creator ? "Model & Creator" : "Community Member"));
-  const [subscriptionPrice, setSubscriptionPrice] = useState(user?.subscription_price ? String(user.subscription_price) : "0");
+  const [category, setCategory] = useState(
+    user?.creator_category || (user?.is_creator ? "Model & Creator" : "Community Member")
+  );
+  const [subscriptionPrice, setSubscriptionPrice] = useState(
+    user?.subscription_price ? String(user.subscription_price) : "0"
+  );
   const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || "");
   const [bannerUrl, setBannerUrl] = useState(user?.banner_url || BANNER_PRESETS[0].url);
   const [customBanner, setCustomBanner] = useState("");
@@ -37,6 +57,11 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   const isVerifiedCreator = Boolean(
     user?.is_creator && (user?.kyc_status === "verified" || user?.is_verified || user?.role === "admin")
   );
+
+  const activeBanner = customBanner.trim() || bannerUrl;
+  const activeLinksCount = [website, instagram, twitter, telegram].filter(
+    (v) => String(v || "").trim().length > 0
+  ).length;
 
   const handleImageUpload = async (file, folder, field) => {
     if (!file) return;
@@ -61,17 +86,20 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
         if (data.user && onUpdateSuccess) {
           onUpdateSuccess(data.user, false);
         }
-        window.dispatchEvent(new CustomEvent("userAvatarUpdated", {
-          detail: {
-            userId: data.user?.id || user?.id,
-            username: data.user?.username || user?.username,
-            avatarUrl: data.url
-          }
-        }));
+        window.dispatchEvent(
+          new CustomEvent("userAvatarUpdated", {
+            detail: {
+              userId: data.user?.id || user?.id,
+              username: data.user?.username || user?.username,
+              avatarUrl: data.url
+            }
+          })
+        );
         showToast("Profile photo updated!", "success");
       } else if (field === "banner") {
         setBannerUrl(data.url);
         setCustomBanner(data.url);
+        showToast("Cover image uploaded", "success");
       }
     } catch (err) {
       setError(err.message);
@@ -81,7 +109,11 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   };
 
   const handleSubmit = async (e) => {
-    e.preventDefault();
+    if (e && e.preventDefault) e.preventDefault();
+    if (!displayName.trim()) {
+      setError("Display name cannot be empty");
+      return;
+    }
     setIsLoading(true);
     setError("");
 
@@ -119,7 +151,6 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to update profile");
 
-      // Also sync hide_follow_list privacy setting if changed
       let updatedSettings = data.user?.settings || user?.settings || {};
       try {
         const sRes = await fetch(`${APP_CONFIG.apiUrl}/api/auth/settings`, {
@@ -134,19 +165,27 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
           const sData = await sRes.json();
           if (sData.settings) updatedSettings = sData.settings;
         }
-      } catch (e) {}
+      } catch (_) {}
 
       if (onUpdateSuccess) {
         onUpdateSuccess({ ...data.user, settings: updatedSettings });
       }
-      window.dispatchEvent(new CustomEvent("userAvatarUpdated", {
-        detail: {
-          userId: data.user?.id || user?.id,
-          username: data.user?.username || user?.username,
-          avatarUrl: data.user?.avatar_url || avatarUrl
-        }
-      }));
-      handleSafeClose();
+      window.dispatchEvent(
+        new CustomEvent("userAvatarUpdated", {
+          detail: {
+            userId: data.user?.id || user?.id,
+            username: data.user?.username || user?.username,
+            avatarUrl: data.user?.avatar_url || avatarUrl
+          }
+        })
+      );
+      showToast("Profile updated", "success");
+      if (window.history.state?.editProfileSub) {
+        window.history.go(-2);
+        onClose();
+      } else {
+        handleSafeClose();
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -154,93 +193,394 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
     }
   };
 
+  const handleBackNavigation = () => {
+    if (subView) {
+      handleCloseSubView();
+    } else {
+      handleSafeClose();
+    }
+  };
+
+  const subTitles = {
+    links: "Links",
+    cover: "Profile cover"
+  };
+
   return (
     <div style={fullscreenContainerStyle}>
-      {/* Top Navigation Bar */}
+      {/* TOP NAVIGATION BAR */}
       <div style={topNavStyle}>
-        <button onClick={handleSafeClose} style={navBackBtnStyle} aria-label="Back">
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+          <button
+            type="button"
+            onClick={handleBackNavigation}
+            style={navBackBtnStyle}
+            aria-label="Back"
+          >
+            <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
+          </button>
+          <h2 style={topNavTitleStyle}>
+            {subView ? subTitles[subView] : "Edit profile"}
+          </h2>
+        </div>
 
-        <span style={topNavTitleStyle}>Edit Profile</span>
-
-        <button onClick={handleSubmit} disabled={isLoading || Boolean(uploadingField)} style={topNavDoneBtnStyle}>
-          {isLoading ? <Loader2 size={18} className="animate-spin" /> : "Done"}
-        </button>
+        {subView ? (
+          <button
+            type="button"
+            onClick={handleCloseSubView}
+            style={topNavActionPillStyle}
+          >
+            Done
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={isLoading || Boolean(uploadingField)}
+            style={{
+              ...topNavActionPillStyle,
+              opacity: isLoading || uploadingField ? 0.6 : 1
+            }}
+          >
+            {isLoading ? <Loader2 size={16} className="animate-spin" /> : "Save"}
+          </button>
+        )}
       </div>
 
-      <div style={scrollAreaStyle}>
+      {/* SCROLLABLE BODY */}
+      <div className="custom-scrollbar" style={scrollAreaStyle}>
         <div style={innerContentStyle}>
           {error && (
-            <div style={errorBannerStyle}>
-              <span>{error}</span>
+            <div style={{ padding: "8px 18px 0 18px" }}>
+              <div style={errorBannerStyle}>{error}</div>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} style={formStyle}>
-            {/* Profile Picture Avatar + Direct Upload */}
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
-              <div style={{ position: "relative" }}>
-                <div
-                  style={{
-                    padding: "3px",
-                    borderRadius: "50%",
-                    background: "linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)",
-                    display: "inline-block"
-                  }}
-                >
+          {!subView ? (
+            /* ==================== MAIN INSTAGRAM EDIT PROFILE VIEW ==================== */
+            <div key="edit-main" style={{ animation: "editFadeIn 0.16s ease-out" }}>
+              {/* Centered Profile Picture (Open Canvas, Zero Box) */}
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  padding: "14px 16px 18px 16px"
+                }}
+              >
+                <label style={{ cursor: "pointer", position: "relative", display: "block" }}>
                   <img
-                    src={resolveAvatar(avatarUrl || user?.avatar_url, displayName || user?.username, user?.id || user?.username)}
+                    src={resolveAvatar(
+                      avatarUrl || user?.avatar_url,
+                      displayName || user?.username,
+                      user?.id || user?.username
+                    )}
                     alt="Avatar preview"
                     crossOrigin="anonymous"
                     referrerPolicy="no-referrer-when-downgrade"
                     style={{
-                      width: "84px",
-                      height: "84px",
+                      display: "block",
+                      width: "92px",
+                      height: "92px",
                       borderRadius: "50%",
                       objectFit: "cover",
-                      border: "2px solid #09090b",
-                      display: "block"
+                      backgroundColor: "#27272a"
                     }}
                     onError={(e) => {
-                      handleAvatarError(e, displayName || user?.username, user?.id || user?.username);
+                      handleAvatarError(
+                        e,
+                        displayName || user?.username,
+                        user?.id || user?.username
+                      );
                     }}
                   />
-                </div>
+                  {uploadingField === "avatar" && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        borderRadius: "50%",
+                        backgroundColor: "rgba(9, 9, 11, 0.65)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center"
+                      }}
+                    >
+                      <Loader2 size={22} className="animate-spin" color="#f4f4f5" />
+                    </div>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    style={{ display: "none" }}
+                    onChange={(e) => handleImageUpload(e.target.files?.[0], "avatars", "avatar")}
+                  />
+                </label>
+
+                <label style={editPictureLinkStyle}>
+                  <span>{uploadingField === "avatar" ? "Uploading..." : "Edit picture"}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    style={{ display: "none" }}
+                    onChange={(e) => handleImageUpload(e.target.files?.[0], "avatars", "avatar")}
+                  />
+                </label>
               </div>
 
-              <label style={uploadAvatarBtnStyle}>
-                {uploadingField === "avatar" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Camera size={14} />
-                )}
-                <span>{uploadingField === "avatar" ? "Uploading Photo..." : "Change Profile Photo"}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  style={{ display: "none" }}
-                  onChange={(e) => handleImageUpload(e.target.files?.[0], "avatars", "avatar")}
-                />
-              </label>
-            </div>
+              {/* Clean Underlined Field Rows (No Outer Card, No Heavy Input Boxes) */}
+              <div style={{ padding: "0 18px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                <OpenField label="Name">
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    placeholder="Display name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    style={openInputStyle}
+                  />
+                </OpenField>
 
-            {/* Cover Banner Upload & Presets */}
-            <div style={fieldGroupStyle}>
-              <label style={labelStyle}>Profile Cover Banner</label>
+                <OpenField
+                  label="Bio"
+                  rightMeta={`${bio.length}/400`}
+                >
+                  <textarea
+                    rows={3}
+                    maxLength={400}
+                    placeholder="Write a bio..."
+                    value={bio}
+                    onChange={(e) => setBio(e.target.value)}
+                    style={{ ...openInputStyle, resize: "none", lineHeight: "1.45" }}
+                  />
+                </OpenField>
+
+                <OpenField label="Category">
+                  <input
+                    type="text"
+                    maxLength={50}
+                    placeholder="Model, Creator, Lifestyle..."
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    style={openInputStyle}
+                  />
+                </OpenField>
+
+                <OpenField label="Location">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    placeholder="City or country"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    style={openInputStyle}
+                  />
+                </OpenField>
+
+                {isVerifiedCreator && (
+                  <OpenField label="Monthly VIP price ($ USD)">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      placeholder="0 for free"
+                      value={subscriptionPrice}
+                      onChange={(e) => setSubscriptionPrice(e.target.value)}
+                      style={openInputStyle}
+                    />
+                  </OpenField>
+                )}
+              </div>
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Instagram-style Navigation Rows for Links, Cover, Monetization & Privacy */}
+              <div style={{ paddingTop: "4px" }}>
+                <div
+                  style={navRowStyle}
+                  onClick={() => setSubView("links")}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <Link2 size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <span style={navRowLabelStyle}>Links</span>
+                  <span style={navRowValueStyle}>
+                    {activeLinksCount > 0 ? `${activeLinksCount} added` : "Add links"}
+                  </span>
+                  <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                </div>
+
+                <div
+                  style={navRowStyle}
+                  onClick={() => setSubView("cover")}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <ImageIcon size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <span style={navRowLabelStyle}>Profile cover</span>
+                  <div
+                    style={{
+                      width: "34px",
+                      height: "22px",
+                      borderRadius: "6px",
+                      backgroundImage: `url(${activeBanner})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                      backgroundColor: "#27272a",
+                      marginRight: "8px",
+                      flexShrink: 0
+                    }}
+                  />
+                  <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                </div>
+
+                {!isVerifiedCreator && onOpenCreatorSetup && (
+                  <div
+                    style={navRowStyle}
+                    onClick={() => onOpenCreatorSetup()}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <ShieldCheck size={21} strokeWidth={2.25} color="#f43f5e" />
+                    <span style={navRowLabelStyle}>Switch to creator account</span>
+                    <span style={{ fontSize: "13.5px", fontWeight: "700", color: "#f43f5e", marginRight: "8px" }}>
+                      Verify
+                    </span>
+                    <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                  </div>
+                )}
+
+                <div
+                  style={navRowStyle}
+                  onClick={() => setHideFollowList((prev) => !prev)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <Lock size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <div style={{ flex: 1, marginLeft: "16px", marginRight: "12px" }}>
+                    <div style={{ fontSize: "15.5px", fontWeight: "600", color: "#f4f4f5" }}>
+                      Private follow lists
+                    </div>
+                    <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
+                      Only you can view your followers & following
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      width: "46px",
+                      height: "26px",
+                      borderRadius: "13px",
+                      backgroundColor: hideFollowList ? "#f4f4f5" : "#27272a",
+                      position: "relative",
+                      transition: "background-color 0.2s ease",
+                      flexShrink: 0
+                    }}
+                  >
+                    <span
+                      style={{
+                        position: "absolute",
+                        top: "2px",
+                        left: hideFollowList ? "22px" : "2px",
+                        width: "22px",
+                        height: "22px",
+                        borderRadius: "50%",
+                        backgroundColor: hideFollowList ? "#09090b" : "#a1a1aa",
+                        transition: "left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)"
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : subView === "links" ? (
+            /* ==================== SUB-VIEW: LINKS ==================== */
+            <div
+              key="edit-links"
+              style={{
+                padding: "12px 18px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "16px",
+                animation: "editPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
+              <div style={{ fontSize: "13px", color: "#a1a1aa", lineHeight: "1.45" }}>
+                Add external links and social usernames to display on your public profile.
+              </div>
+
+              <OpenField label="Website URL">
+                <input
+                  type="url"
+                  placeholder="https://yoursite.com"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  style={openInputStyle}
+                />
+              </OpenField>
+
+              <OpenField label="Instagram username">
+                <input
+                  type="text"
+                  placeholder="username"
+                  value={instagram}
+                  onChange={(e) => setInstagram(e.target.value)}
+                  style={openInputStyle}
+                />
+              </OpenField>
+
+              <OpenField label="X / Twitter username">
+                <input
+                  type="text"
+                  placeholder="username"
+                  value={twitter}
+                  onChange={(e) => setTwitter(e.target.value)}
+                  style={openInputStyle}
+                />
+              </OpenField>
+
+              <OpenField label="Telegram username">
+                <input
+                  type="text"
+                  placeholder="username"
+                  value={telegram}
+                  onChange={(e) => setTelegram(e.target.value)}
+                  style={openInputStyle}
+                />
+              </OpenField>
+            </div>
+          ) : (
+            /* ==================== SUB-VIEW: PROFILE COVER ==================== */
+            <div
+              key="edit-cover"
+              style={{
+                padding: "12px 18px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "18px",
+                animation: "editPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
               <div
                 style={{
-                  ...bannerPreviewStyle,
-                  backgroundImage: `url(${customBanner.trim() || bannerUrl})`
+                  width: "100%",
+                  height: "150px",
+                  borderRadius: "16px",
+                  backgroundImage: `url(${activeBanner})`,
+                  backgroundSize: "cover",
+                  backgroundPosition: "center",
+                  backgroundColor: "#18181b",
+                  position: "relative",
+                  overflow: "hidden"
                 }}
               >
                 <label style={bannerUploadBtnStyle}>
                   {uploadingField === "banner" ? (
-                    <Loader2 size={13} className="animate-spin" />
+                    <Loader2 size={14} className="animate-spin" />
                   ) : (
-                    <Camera size={13} />
+                    <Camera size={14} strokeWidth={2.2} />
                   )}
-                  <span>{uploadingField === "banner" ? "Uploading..." : "Upload Cover"}</span>
+                  <span>{uploadingField === "banner" ? "Uploading..." : "Upload photo"}</span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
@@ -249,234 +589,97 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   />
                 </label>
               </div>
-              <div style={presetRowStyle}>
-                {BANNER_PRESETS.map((preset) => (
-                  <button
-                    type="button"
-                    key={preset.label}
-                    onClick={() => {
-                      setBannerUrl(preset.url);
-                      setCustomBanner("");
-                    }}
-                    style={{
-                      ...presetBtnStyle,
-                      borderColor:
-                        bannerUrl === preset.url && !customBanner ? "#e11d48" : "rgba(255,255,255,0.08)"
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            {/* Display Name */}
-            <div style={fieldGroupStyle}>
-              <label style={labelStyle}>Display Name</label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Sophia Luxury"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                style={inputStyle}
-              />
-            </div>
-
-            {/* Bio */}
-            <div style={fieldGroupStyle}>
-              <label style={labelStyle}>Bio</label>
-              <textarea
-                rows={3}
-                maxLength={400}
-                placeholder="Tell people about yourself..."
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-                style={textareaStyle}
-              />
-              <span style={characterCountStyle}>{bio.length}/400</span>
-            </div>
-
-            {/* Category */}
-            <div style={fieldGroupStyle}>
-              <label style={labelStyle}>Category / Bio Tag</label>
-              <input
-                type="text"
-                placeholder="e.g. Model & Glamour, Lifestyle, Creator"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                style={inputStyle}
-              />
-            </div>
-
-            {/* Privacy Toggle: Hide Followers / Following List */}
-            <div style={privacyRowCardStyle}>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1 }}>
-                <Lock size={17} color="#a1a1aa" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5" }}>
-                    Private Followers & Following List
-                  </div>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", marginTop: "2px" }}>
-                    Only you will be able to view who follows you and who you follow.
-                  </div>
+              <div>
+                <div style={{ fontSize: "13.5px", fontWeight: "700", color: "#a1a1aa", marginBottom: "10px" }}>
+                  Presets
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                  {BANNER_PRESETS.map((preset) => {
+                    const isSelected = bannerUrl === preset.url && !customBanner;
+                    return (
+                      <button
+                        type="button"
+                        key={preset.label}
+                        onClick={() => {
+                          setBannerUrl(preset.url);
+                          setCustomBanner("");
+                        }}
+                        style={{
+                          height: "68px",
+                          borderRadius: "14px",
+                          backgroundImage: `linear-gradient(to top, rgba(9,9,11,0.75), rgba(9,9,11,0.15)), url(${preset.url})`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                          border: isSelected ? "2px solid #f4f4f5" : "none",
+                          color: "#f4f4f5",
+                          fontSize: "13px",
+                          fontWeight: "700",
+                          display: "flex",
+                          alignItems: "flex-end",
+                          padding: "10px",
+                          cursor: "pointer"
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setHideFollowList((prev) => !prev)}
-                style={{
-                  width: "44px",
-                  height: "24px",
-                  borderRadius: "999px",
-                  border: "none",
-                  background: hideFollowList ? "#e11d48" : "#3f3f46",
-                  position: "relative",
-                  cursor: "pointer",
-                  transition: "background 0.2s",
-                  flexShrink: 0
-                }}
-              >
-                <span
-                  style={{
-                    position: "absolute",
-                    top: "2px",
-                    left: hideFollowList ? "22px" : "2px",
-                    width: "20px",
-                    height: "20px",
-                    borderRadius: "50%",
-                    background: "#f4f4f5",
-                    transition: "left 0.2s"
-                  }}
-                />
-              </button>
             </div>
-
-            {/* Monthly Price (for verified creators) OR Upgrade CTA */}
-            {isVerifiedCreator ? (
-              <div style={fieldGroupStyle}>
-                <label style={labelStyle}>Monthly VIP Subscription Price ($ USD)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  placeholder="15 (Set 0 for Free)"
-                  value={subscriptionPrice}
-                  onChange={(e) => setSubscriptionPrice(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-            ) : (
-              <div style={kycPromoCardStyle}>
-                <ShieldCheck size={20} color="#f43f5e" style={{ flexShrink: 0 }} />
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5" }}>
-                    Want to set a subscription price & monetize?
-                  </div>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", marginTop: "2px" }}>
-                    Verify your email and complete Identity KYC to unlock VIP subscription pricing and tips.
-                  </div>
-                </div>
-                {onOpenCreatorSetup && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenCreatorSetup()}
-                    style={kycPromoBtnStyle}
-                  >
-                    Verify
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Location & Website */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-              <div style={fieldGroupStyle}>
-                <label style={labelStyle}>Location</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Lagos, Nigeria"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-              <div style={fieldGroupStyle}>
-                <label style={labelStyle}>Website Link</label>
-                <input
-                  type="url"
-                  placeholder="https://..."
-                  value={website}
-                  onChange={(e) => setWebsite(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            {/* Social Links */}
-            <div style={fieldGroupStyle}>
-              <label style={labelStyle}>Social Handles</label>
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                <input
-                  type="text"
-                  placeholder="Instagram username"
-                  value={instagram}
-                  onChange={(e) => setInstagram(e.target.value)}
-                  style={inputStyle}
-                />
-                <input
-                  type="text"
-                  placeholder="Twitter / X username"
-                  value={twitter}
-                  onChange={(e) => setTwitter(e.target.value)}
-                  style={inputStyle}
-                />
-                <input
-                  type="text"
-                  placeholder="Telegram username"
-                  value={telegram}
-                  onChange={(e) => setTelegram(e.target.value)}
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            {/* Submit */}
-            <button type="submit" disabled={isLoading || Boolean(uploadingField)} style={submitBtnStyle}>
-              {isLoading ? (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", justifyContent: "center" }}>
-                  <Loader2 size={18} className="animate-spin" />
-                  <span>Saving Changes...</span>
-                </div>
-              ) : (
-                <span>Save Profile</span>
-              )}
-            </button>
-          </form>
+          )}
         </div>
       </div>
+
+      <style>{`
+        @keyframes editFadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes editPushIn {
+          from { opacity: 0; transform: translateX(18px); }
+          to { opacity: 1; transform: translateX(0); }
+        }
+      `}</style>
     </div>
   );
 }
 
-// 🖌 Styles
+const OpenField = ({ label, rightMeta = null, children }) => (
+  <div
+    style={{
+      borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+      paddingBottom: "2px"
+    }}
+  >
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2px" }}>
+      <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#a1a1aa" }}>{label}</label>
+      {rightMeta && <span style={{ fontSize: "11.5px", color: "#71717a", fontWeight: "600" }}>{rightMeta}</span>}
+    </div>
+    {children}
+  </div>
+);
+
+// STYLES
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
-  zIndex: 1000220,
+  zIndex: 1000100,
   backgroundColor: "#09090b",
+  color: "#f4f4f5",
   display: "flex",
   flexDirection: "column",
-  overflow: "hidden"
+  overflow: "hidden",
+  animation: "editFadeIn 0.16s ease-out"
 };
 
 const topNavStyle = {
-  height: "52px",
+  height: "54px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   padding: "0 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
   backgroundColor: "#09090b",
   flexShrink: 0
 };
@@ -486,35 +689,40 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "48px",
-  minHeight: "48px",
-  width: "48px",
-  height: "48px",
+  minWidth: "42px",
+  minHeight: "42px",
+  width: "42px",
+  height: "42px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "0",
-  margin: "0 0 0 -10px",
+  padding: 0,
+  marginLeft: "-10px",
   outline: "none",
   touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
 
 const topNavTitleStyle = {
-  fontSize: "16px",
-  fontWeight: "700",
+  margin: 0,
+  fontSize: "19.5px",
+  fontWeight: "800",
   color: "#f4f4f5",
-  letterSpacing: "-0.2px"
+  letterSpacing: "-0.35px"
 };
 
-const topNavDoneBtnStyle = {
-  background: "none",
+const topNavActionPillStyle = {
+  backgroundColor: "#e4e4e7",
+  color: "#09090b",
   border: "none",
-  color: "#f43f5e",
-  fontSize: "15px",
-  fontWeight: "700",
+  borderRadius: "18px",
+  padding: "7px 16px",
+  fontSize: "13.5px",
+  fontWeight: "800",
   cursor: "pointer",
-  padding: "6px"
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center"
 };
 
 const scrollAreaStyle = {
@@ -522,163 +730,89 @@ const scrollAreaStyle = {
   overflowY: "auto",
   WebkitOverflowScrolling: "touch",
   display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  padding: "20px 16px 60px",
-  boxSizing: "border-box"
+  flexDirection: "column"
 };
 
 const innerContentStyle = {
   width: "100%",
-  maxWidth: "520px",
-  display: "flex",
-  flexDirection: "column"
-};
-
-const formStyle = {
-  background: "#18181b",
-  borderRadius: "18px",
-  padding: "20px",
-  display: "flex",
-  flexDirection: "column",
-  gap: "16px"
-};
-
-const fieldGroupStyle = { display: "flex", flexDirection: "column", gap: "6px" };
-const labelStyle = { fontSize: "13px", fontWeight: "700", color: "#e4e4e7" };
-const inputStyle = {
-  width: "100%",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "12px",
-  padding: "12px 14px",
-  color: "#f4f4f5",
-  fontSize: "14px",
-  outline: "none",
+  maxWidth: "600px",
+  margin: "0 auto",
+  paddingBottom: "56px",
   boxSizing: "border-box"
 };
-const textareaStyle = {
-  width: "100%",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "12px",
-  padding: "12px 14px",
-  color: "#f4f4f5",
-  fontSize: "14px",
-  outline: "none",
-  boxSizing: "border-box",
-  resize: "none"
-};
-const characterCountStyle = { fontSize: "11px", color: "#71717a", alignSelf: "flex-end", marginTop: "2px" };
 
-const uploadAvatarBtnStyle = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: "6px",
-  background: "#27272a",
-  color: "#e4e4e7",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "999px",
-  padding: "7px 14px",
-  fontSize: "12px",
+const editPictureLinkStyle = {
+  marginTop: "10px",
+  fontSize: "14.5px",
   fontWeight: "700",
+  color: "#f4f4f5",
   cursor: "pointer"
 };
 
-const bannerPreviewStyle = {
+const openInputStyle = {
   width: "100%",
-  height: "95px",
-  borderRadius: "12px",
-  backgroundSize: "cover",
-  backgroundPosition: "center",
-  position: "relative",
-  overflow: "hidden",
-  border: "1px solid rgba(255,255,255,0.12)"
+  background: "transparent",
+  border: "none",
+  padding: "6px 0 8px 0",
+  color: "#f4f4f5",
+  fontSize: "15.5px",
+  fontWeight: "500",
+  outline: "none",
+  boxSizing: "border-box",
+  fontFamily: "inherit"
+};
+
+const sectionSpacerStyle = {
+  height: "6px",
+  backgroundColor: "#141417",
+  marginTop: "20px"
+};
+
+const navRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  padding: "15px 18px",
+  cursor: "pointer"
+};
+
+const navRowLabelStyle = {
+  flex: 1,
+  marginLeft: "16px",
+  fontSize: "15.5px",
+  fontWeight: "600",
+  color: "#f4f4f5"
+};
+
+const navRowValueStyle = {
+  fontSize: "13.5px",
+  fontWeight: "600",
+  color: "#a1a1aa",
+  marginRight: "8px"
 };
 
 const bannerUploadBtnStyle = {
   position: "absolute",
-  bottom: "8px",
-  right: "8px",
-  backgroundColor: "rgba(24, 24, 27, 0.85)",
-  backdropFilter: "blur(6px)",
-  padding: "6px 11px",
-  borderRadius: "8px",
-  fontSize: "11px",
+  bottom: "12px",
+  right: "12px",
+  backgroundColor: "rgba(9, 9, 11, 0.78)",
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  padding: "8px 14px",
+  borderRadius: "18px",
+  fontSize: "12.5px",
   color: "#f4f4f5",
   fontWeight: "700",
   display: "inline-flex",
   alignItems: "center",
-  gap: "5px",
-  cursor: "pointer",
-  border: "1px solid rgba(255,255,255,0.15)"
-};
-
-const presetRowStyle = { display: "flex", gap: "8px", marginTop: "6px", overflowX: "auto", paddingBottom: "4px" };
-const presetBtnStyle = {
-  flex: "1 0 auto",
-  background: "#27272a",
-  border: "1px solid rgba(255,255,255,0.08)",
-  borderRadius: "8px",
-  padding: "6px 12px",
-  color: "#e4e4e7",
-  fontSize: "11px",
-  fontWeight: "600",
-  cursor: "pointer",
-  whiteSpace: "nowrap"
-};
-
-const privacyRowCardStyle = {
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "12px",
-  padding: "12px 14px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "12px"
-};
-
-const kycPromoCardStyle = {
-  background: "rgba(225, 29, 72, 0.08)",
-  border: "1px solid rgba(225, 29, 72, 0.22)",
-  borderRadius: "12px",
-  padding: "12px 14px",
-  display: "flex",
-  alignItems: "center",
-  gap: "10px"
-};
-
-const kycPromoBtnStyle = {
-  background: "#e4e4e7",
-  color: "#09090b",
-  border: "none",
-  borderRadius: "8px",
-  padding: "7px 12px",
-  fontSize: "12px",
-  fontWeight: "800",
-  cursor: "pointer",
-  flexShrink: 0
-};
-
-const submitBtnStyle = {
-  background: "#e4e4e7",
-  color: "#09090b",
-  border: "none",
-  borderRadius: "14px",
-  padding: "14px",
-  fontWeight: "800",
-  fontSize: "15px",
-  cursor: "pointer",
-  marginTop: "6px"
+  gap: "6px",
+  cursor: "pointer"
 };
 
 const errorBannerStyle = {
-  marginBottom: "12px",
-  padding: "12px 16px",
-  backgroundColor: "rgba(239, 68, 68, 0.14)",
-  border: "1px solid rgba(239, 68, 68, 0.35)",
+  padding: "12px 14px",
+  backgroundColor: "rgba(225, 29, 72, 0.14)",
   borderRadius: "12px",
-  color: "#f87171",
-  fontSize: "13px"
+  color: "#f43f5e",
+  fontSize: "13.5px",
+  fontWeight: "600"
 };
