@@ -1,23 +1,44 @@
-import React, { useState, useEffect } from "react";
-import { 
-  ArrowLeft, User, Lock, Bell, LogOut, ChevronRight,
-  TrendingUp, Eye, Share2, CheckCircle, DollarSign,
-  ShieldCheck, Volume2, Trash2, HelpCircle, ExternalLink,
-  Copy, Plus, CreditCard, X, Edit3, Film, Info, Smartphone
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import {
+  ArrowLeft,
+  User,
+  Lock,
+  Bell,
+  LogOut,
+  ChevronRight,
+  TrendingUp,
+  Eye,
+  Share2,
+  CheckCircle,
+  DollarSign,
+  ShieldCheck,
+  Volume2,
+  Trash2,
+  HelpCircle,
+  ExternalLink,
+  Copy,
+  Plus,
+  CreditCard,
+  X,
+  Edit3,
+  Film,
+  Info,
+  Smartphone,
+  Search
 } from "lucide-react";
 import LegalFooter from "./LegalFooter";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { showToast, promptEmailVerification } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 
-// 🟢 IMPORT YOUR CENTRAL CONFIG
+// IMPORT CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 
-export default function SettingsView({ 
+export default function SettingsView({
   user,
   creatorStats = {},
-  onBack, 
+  onBack,
   onLogout,
   onOpenEditProfile,
   onOpenCreatorStudio,
@@ -28,21 +49,51 @@ export default function SettingsView({
   onUpdateUser
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [activeModal, setActiveModal] = useState(null); // 'account' | 'privacy' | 'subscriptions' | 'crypto' | 'guidelines'
+  const [activeSubView, setActiveSubView] = useState(null); // 'account' | 'privacy' | 'notifications' | 'media' | 'subscriptions' | 'about'
+  const [showSearchModal, setShowSearchModal] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
 
-  // 🟢 Back Button integration for modals in Settings
-  const handleCloseLogoutConfirm = useModalHistory(showLogoutConfirm, () => setShowLogoutConfirm(false), "logoutConfirm");
-  const handleCloseActiveModal = useModalHistory(Boolean(activeModal), () => setActiveModal(null), "settingsModal");
+  const searchInputRef = useRef(null);
+
+  // Back Button integration for modals & sub-views in Settings
+  const handleCloseLogoutConfirm = useModalHistory(
+    showLogoutConfirm,
+    () => setShowLogoutConfirm(false),
+    "logoutConfirm"
+  );
+  const handleCloseSubView = useModalHistory(
+    Boolean(activeSubView),
+    () => setActiveSubView(null),
+    "settingsModal"
+  );
+  const handleCloseSearchModal = useModalHistory(
+    showSearchModal,
+    () => {
+      setShowSearchModal(false);
+      setSearchQuery("");
+    },
+    "settingsSearch"
+  );
 
   // Preference Toggles (persisted in localStorage)
-  const [autoplayVideos, setAutoplayVideos] = useState(localStorage.getItem("autoplay_videos") !== "false");
-  const [dataSaver, setDataSaver] = useState(localStorage.getItem("data_saver") === "true");
-  const [muteOnStart, setMuteOnStart] = useState(localStorage.getItem("mute_start") !== "false");
-  
+  const [autoplayVideos, setAutoplayVideos] = useState(
+    localStorage.getItem("autoplay_videos") !== "false"
+  );
+  const [dataSaver, setDataSaver] = useState(
+    localStorage.getItem("data_saver") === "true"
+  );
+  const [muteOnStart, setMuteOnStart] = useState(
+    localStorage.getItem("mute_start") !== "false"
+  );
+
   // Privacy Toggles
-  const [privateProfile, setPrivateProfile] = useState(Boolean(user?.settings?.private_profile));
-  const [hideFollowList, setHideFollowList] = useState(Boolean(user?.settings?.hide_follow_list));
+  const [privateProfile, setPrivateProfile] = useState(
+    Boolean(user?.settings?.private_profile)
+  );
+  const [hideFollowList, setHideFollowList] = useState(
+    Boolean(user?.settings?.hide_follow_list)
+  );
   const [showLikes, setShowLikes] = useState(user?.settings?.show_likes !== false);
   const [allowTips, setAllowTips] = useState(user?.settings?.allow_tips !== false);
 
@@ -60,6 +111,15 @@ export default function SettingsView({
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  useEffect(() => {
+    if (showSearchModal) {
+      const timer = setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 90);
+      return () => clearTimeout(timer);
+    }
+  }, [showSearchModal]);
 
   const syncSettingsToBackend = async (newSettings) => {
     try {
@@ -112,21 +172,34 @@ export default function SettingsView({
     const next = !privateProfile;
     setPrivateProfile(next);
     syncSettingsToBackend({ private_profile: next });
-    showToast(next ? "Private account enabled (followers list hidden)" : "Public account enabled", "info");
+    showToast(
+      next
+        ? "Private account enabled (followers list hidden)"
+        : "Public account enabled",
+      "info"
+    );
   };
 
   const toggleHideFollowList = () => {
     const next = !hideFollowList;
     setHideFollowList(next);
     syncSettingsToBackend({ hide_follow_list: next });
-    showToast(next ? "Followers & Following lists set to private" : "Followers & Following lists visible", "info");
+    showToast(
+      next
+        ? "Followers & Following lists set to private"
+        : "Followers & Following lists visible",
+      "info"
+    );
   };
 
   const toggleShowLikes = () => {
     const next = !showLikes;
     setShowLikes(next);
     syncSettingsToBackend({ show_likes: next });
-    showToast(next ? "Liked videos visible on profile" : "Liked videos hidden", "info");
+    showToast(
+      next ? "Liked videos visible on profile" : "Liked videos hidden",
+      "info"
+    );
   };
 
   const toggleAllowTips = () => {
@@ -152,10 +225,12 @@ export default function SettingsView({
     } else {
       const shareUrl = `${window.location.origin}/?creator=${user?.username || ""}`;
       if (navigator.share) {
-        navigator.share({
-          title: `${user?.display_name || user?.username} on ${APP_CONFIG.appNamePrefix}`,
-          url: shareUrl
-        }).catch(() => {});
+        navigator
+          .share({
+            title: `${user?.display_name || user?.username} on ${APP_CONFIG.appNamePrefix}`,
+            url: shareUrl
+          })
+          .catch(() => {});
       } else {
         navigator.clipboard.writeText(shareUrl);
         showToast("Profile link copied to clipboard!", "success");
@@ -168,493 +243,1035 @@ export default function SettingsView({
     showToast(`${label} copied to clipboard!`, "success");
   };
 
+  const openSubViewFromSearch = (targetView) => {
+    handleCloseSearchModal.transition("settingsModal");
+    setShowSearchModal(false);
+    setSearchQuery("");
+    setActiveSubView(targetView);
+  };
+
+  const runDirectActionFromSearch = (fn, nextHistoryKey = null) => {
+    if (nextHistoryKey) {
+      handleCloseSearchModal.transition(nextHistoryKey);
+      setShowSearchModal(false);
+      setSearchQuery("");
+      if (fn) fn();
+    } else {
+      handleCloseSearchModal();
+      if (fn) setTimeout(() => fn(), 60);
+    }
+  };
+
   const subscriptionsList = user?.subscriptions || [];
+
+  const searchableSettings = useMemo(() => {
+    const items = [
+      {
+        id: "privacy",
+        title: "Account privacy",
+        subtitle: `Who can see your content · ${privateProfile ? "Private" : "Public"}`,
+        keywords: "privacy private account public followers following hidden likes tips",
+        icon: Lock,
+        suggested: true,
+        action: () => openSubViewFromSearch("privacy")
+      },
+      {
+        id: "account",
+        title: "Account details",
+        subtitle: "Your account · Username, email verification, user ID",
+        keywords: "account details username email verify telegram id security status",
+        icon: User,
+        suggested: true,
+        action: () => openSubViewFromSearch("account")
+      },
+      {
+        id: "notifications",
+        title: "Notifications",
+        subtitle: "How you use the app · Subscribers, likes, creator drops",
+        keywords: "notifications alerts bells subscribers tips likes comments releases drops",
+        icon: Bell,
+        suggested: true,
+        action: () => openSubViewFromSearch("notifications")
+      },
+      {
+        id: "media",
+        title: "Playback and media",
+        subtitle: "Autoplay, mute on start, data saver, cache",
+        keywords: "playback media autoplay mute sound volume data saver storage cache clear",
+        icon: Smartphone,
+        suggested: true,
+        action: () => openSubViewFromSearch("media")
+      },
+      {
+        id: "subscriptions",
+        title: "VIP passes and payments",
+        subtitle: `${subscriptionsList.length} active · Crypto payments (NOWPayments)`,
+        keywords: "vip passes subscriptions crypto payment methods usdt ton btc eth nowpayments",
+        icon: CreditCard,
+        suggested: true,
+        action: () => openSubViewFromSearch("subscriptions")
+      },
+      user?.is_creator
+        ? {
+            id: "studio",
+            title: "Creator Studio",
+            subtitle: `Creator tools · ${creatorStats?.subscribers || 0} fans`,
+            keywords: "creator studio analytics insights earnings price monetization subscription",
+            icon: TrendingUp,
+            suggested: true,
+            action: () => runDirectActionFromSearch(onOpenCreatorStudio, "creatorStudio")
+          }
+        : {
+            id: "become_creator",
+            title: "Creator and monetization",
+            subtitle: user?.kyc_status === "verified" ? "Activate creator account" : "Verify email & KYC",
+            keywords: "upgrade creator monetize kyc verify earn subscriptions",
+            icon: ShieldCheck,
+            suggested: true,
+            action: () => runDirectActionFromSearch(onOpenBecomeCreator, "creatorSetup")
+          },
+      {
+        id: "edit_profile",
+        title: "Edit profile",
+        subtitle: "Your account · Display name, bio, photo",
+        keywords: "edit profile avatar photo bio display name username",
+        icon: Edit3,
+        suggested: false,
+        action: () => runDirectActionFromSearch(onOpenEditProfile, "editProfile")
+      },
+      {
+        id: "upload",
+        title: "Upload video or reel",
+        subtitle: "Creator tools · Publish a new post or reel",
+        keywords: "upload post video reel publish create",
+        icon: Plus,
+        suggested: false,
+        action: () => runDirectActionFromSearch(onOpenUpload, "creatorUpload")
+      },
+      {
+        id: "fan_view",
+        title: "View public profile",
+        subtitle: "See how visitors see your profile",
+        keywords: "view public profile fan view preview",
+        icon: Eye,
+        suggested: false,
+        action: () => runDirectActionFromSearch(onOpenFanView)
+      },
+      {
+        id: "share_profile",
+        title: "Share profile",
+        subtitle: "Copy or share your profile link",
+        keywords: "share link copy url profile",
+        icon: Share2,
+        suggested: false,
+        action: () => runDirectActionFromSearch(handleShareClick)
+      },
+      {
+        id: "hide_follow",
+        title: "Hide followers and following list",
+        subtitle: "Account privacy · Keep your follow lists private",
+        keywords: "hide followers following list privacy",
+        icon: Lock,
+        suggested: false,
+        action: () => openSubViewFromSearch("privacy")
+      },
+      {
+        id: "liked_videos",
+        title: "Show liked videos",
+        subtitle: "Account privacy · Control likes tab visibility",
+        keywords: "liked videos tab privacy show hide",
+        icon: Lock,
+        suggested: false,
+        action: () => openSubViewFromSearch("privacy")
+      },
+      {
+        id: "allow_tips",
+        title: "Allow fan tips",
+        subtitle: "Account privacy · Enable tipping button",
+        keywords: "tips tipping donations enable disable",
+        icon: DollarSign,
+        suggested: false,
+        action: () => openSubViewFromSearch("privacy")
+      },
+      {
+        id: "clear_cache",
+        title: "Clear cache",
+        subtitle: `Playback and media · ${cacheSize} cached`,
+        keywords: "clear cache storage free space mb",
+        icon: Trash2,
+        suggested: false,
+        action: () => openSubViewFromSearch("media")
+      },
+      {
+        id: "telegram",
+        title: "Telegram community",
+        subtitle: "More info and support · Open official group",
+        keywords: "telegram community group support help channel",
+        icon: HelpCircle,
+        suggested: false,
+        action: () => {
+          handleCloseSearchModal();
+          window.open("https://t.me/+z-toLOLI2eVjMmYx", "_blank", "noopener,noreferrer");
+        }
+      },
+      {
+        id: "about",
+        title: "About and community guidelines",
+        subtitle: "Rules, legal pages & version 2.4.0",
+        keywords: "about guidelines rules legal terms privacy policy version",
+        icon: Info,
+        suggested: false,
+        action: () => openSubViewFromSearch("about")
+      },
+      {
+        id: "logout",
+        title: "Log out",
+        subtitle: `Sign out of @${user?.username || "your account"}`,
+        keywords: "log out sign out exit account",
+        icon: LogOut,
+        danger: true,
+        suggested: false,
+        action: () => {
+          handleCloseSearchModal.transition("logoutConfirm");
+          setShowSearchModal(false);
+          setSearchQuery("");
+          setShowLogoutConfirm(true);
+        }
+      }
+    ];
+    return items;
+  }, [
+    privateProfile,
+    subscriptionsList.length,
+    user?.is_creator,
+    user?.kyc_status,
+    user?.username,
+    creatorStats?.subscribers,
+    cacheSize
+  ]);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const filteredSearchItems = useMemo(() => {
+    if (!trimmedQuery) {
+      return searchableSettings.filter((item) => item.suggested);
+    }
+    return searchableSettings.filter((item) => {
+      const hay = `${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
+      return trimmedQuery.split(/\s+/).every((part) => hay.includes(part));
+    });
+  }, [searchableSettings, trimmedQuery]);
+
+  const subViewTitles = {
+    account: "Account details",
+    privacy: "Account privacy",
+    notifications: "Notifications",
+    media: "Playback and media",
+    subscriptions: "VIP passes and payments",
+    about: "About and guidelines"
+  };
 
   return (
     <div style={containerStyle}>
-      {/* Top Navigation */}
+      {/* TOP NAVIGATION HEADER */}
       <div style={navBarStyle}>
-        <button onClick={onBack} style={navBackBtnStyle} aria-label="Back">
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+        <button
+          onClick={activeSubView ? handleCloseSubView : onBack}
+          style={navBackBtnStyle}
+          aria-label="Back"
+        >
+          <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
         </button>
-        <h2 style={headerTitleStyle}>Settings</h2>
-        <div style={{ width: "36px" }} />
+        <h2 style={headerTitleStyle}>
+          {activeSubView ? subViewTitles[activeSubView] : "Settings and activity"}
+        </h2>
       </div>
 
-      <div style={scrollAreaStyle}>
+      <div className="custom-scrollbar" style={scrollAreaStyle}>
         <div style={innerWrapperStyle}>
+          {!activeSubView ? (
+            /* ==================== MAIN INSTAGRAM SETTINGS VIEW ==================== */
+            <div key="settings-main" style={{ animation: "settingsFadeSlideIn 0.18s ease-out" }}>
+              {/* Search Bar Pill */}
+              <div style={{ padding: "6px 16px 14px 16px" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowSearchModal(true)}
+                  style={searchTriggerPillStyle}
+                >
+                  <Search size={18} strokeWidth={2.4} color="#a1a1aa" />
+                  <span style={{ fontSize: "15px", fontWeight: "500", color: "#a1a1aa" }}>
+                    Search
+                  </span>
+                </button>
+              </div>
 
-          {/* User Row (Minimal & Clean) */}
-          <div style={userRowStyle} onClick={onOpenEditProfile}>
-            <div style={avatarCircle}>
-              <img 
-                src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)} 
-                alt=""
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
+              {/* Section: Your account */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>Your account</span>
+              </div>
+
+              <div
+                style={accountCenterCardStyle}
+                onClick={() => setActiveSubView("account")}
+                role="button"
+                tabIndex={0}
+              >
+                <div style={avatarCircle}>
+                  <img
+                    src={resolveAvatar(
+                      user?.avatar_url,
+                      user?.display_name || user?.username,
+                      user?.id || user?.username
+                    )}
+                    alt=""
+                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                    onError={(e) =>
+                      handleAvatarError(
+                        e,
+                        user?.display_name || user?.username,
+                        user?.id || user?.username
+                      )
+                    }
+                  />
+                </div>
+                <div style={{ flex: 1, minWidth: 0, marginLeft: "14px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span
+                      style={{
+                        fontSize: "16px",
+                        fontWeight: "700",
+                        color: "#f4f4f5",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis"
+                      }}
+                    >
+                      {user?.display_name || user?.username || "Member"}
+                    </span>
+                    {(user?.is_creator || user?.is_verified) && (
+                      <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />
+                    )}
+                  </div>
+                  <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", fontWeight: "500" }}>
+                    @{user?.username || "user"} · Account details & verification
+                  </div>
+                </div>
+                <ChevronRight size={19} strokeWidth={2.3} color="#71717a" />
+              </div>
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: Creator tools and content */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>Creator tools and content</span>
+              </div>
+
+              <SettingsMenuRow
+                icon={Edit3}
+                label="Edit profile"
+                onClick={onOpenEditProfile}
               />
-            </div>
-            <div style={{ flex: 1, minWidth: 0, marginLeft: "14px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ fontSize: "15px", fontWeight: "700", color: "#d4d4d8" }}>
-                  {user?.display_name || user?.username || "Member"}
+              <SettingsMenuRow
+                icon={Plus}
+                label="Upload video or reel"
+                onClick={onOpenUpload}
+              />
+              <SettingsMenuRow
+                icon={Eye}
+                label="View public profile"
+                onClick={onOpenFanView}
+              />
+
+              {user?.is_creator ? (
+                <SettingsMenuRow
+                  icon={TrendingUp}
+                  label="Creator Studio"
+                  value={`${creatorStats?.subscribers || 0} fans · ${
+                    Number(user?.subscription_price) > 0
+                      ? `$${Number(user.subscription_price).toLocaleString()}/mo`
+                      : "Free"
+                  }`}
+                  onClick={onOpenCreatorStudio}
+                />
+              ) : (
+                <SettingsMenuRow
+                  icon={ShieldCheck}
+                  iconColor="#f43f5e"
+                  label="Creator and monetization"
+                  value={user?.kyc_status === "verified" ? "Activate" : "Verify"}
+                  valueColor="#f43f5e"
+                  onClick={onOpenBecomeCreator}
+                />
+              )}
+
+              <SettingsMenuRow
+                icon={Share2}
+                label="Share profile"
+                onClick={handleShareClick}
+              />
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: How you use the app */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>How you use the app</span>
+              </div>
+
+              <SettingsMenuRow
+                icon={Bell}
+                label="Notifications"
+                onClick={() => setActiveSubView("notifications")}
+              />
+              <SettingsMenuRow
+                icon={Smartphone}
+                label="Playback and media"
+                value={dataSaver ? "Data saver" : autoplayVideos ? "Autoplay on" : "Paused"}
+                onClick={() => setActiveSubView("media")}
+              />
+              <SettingsMenuRow
+                icon={CreditCard}
+                label="VIP passes and payments"
+                value={
+                  subscriptionsList.length > 0
+                    ? `${subscriptionsList.length} active`
+                    : "None"
+                }
+                onClick={() => setActiveSubView("subscriptions")}
+              />
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: Who can see your content */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>Who can see your content</span>
+              </div>
+
+              <SettingsMenuRow
+                icon={Lock}
+                label="Account privacy"
+                value={privateProfile ? "Private" : "Public"}
+                onClick={() => setActiveSubView("privacy")}
+              />
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: More info and support */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>More info and support</span>
+              </div>
+
+              <a
+                href="https://t.me/+z-toLOLI2eVjMmYx"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ ...settingsRowStyle, textDecoration: "none" }}
+              >
+                <HelpCircle size={22} strokeWidth={2.25} color="#f4f4f5" />
+                <span style={rowLabelStyle}>Telegram community</span>
+                <ExternalLink size={17} strokeWidth={2.2} color="#71717a" />
+              </a>
+
+              <SettingsMenuRow
+                icon={Info}
+                label="About and guidelines"
+                value="v2.4.0"
+                onClick={() => setActiveSubView("about")}
+              />
+
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: Login */}
+              <div style={sectionHeaderRowStyle}>
+                <span style={sectionTitleStyle}>Login</span>
+              </div>
+
+              <div
+                style={settingsRowStyle}
+                onClick={() => setShowLogoutConfirm(true)}
+                role="button"
+                tabIndex={0}
+              >
+                <LogOut size={22} strokeWidth={2.25} color="#f43f5e" />
+                <span style={{ ...rowLabelStyle, color: "#f43f5e", fontWeight: "700" }}>
+                  Log out @{user?.username || "account"}
                 </span>
-                {(user?.is_creator || user?.is_verified) && (
-                  <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />
-                )}
-              </div>
-              <div style={{ fontSize: "13px", color: "#8e8e93", marginTop: "2px" }}>
-                @{user?.username || "user"} · {user?.is_creator ? "Verified Creator" : "Social Profile"}
               </div>
             </div>
-            <button 
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenEditProfile();
-              }}
-              style={editProfileBtnStyle}
-            >
-              Edit
-            </button>
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 CREATOR & CONTENT TOOLS */}
-          <div style={sectionLabelStyle}>Content & Creator Monetization</div>
-
-          <div style={settingsRowStyle} onClick={onOpenUpload}>
-            <Plus size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Upload Video or Reel</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle} onClick={onOpenFanView}>
-            <Eye size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>View Public Profile</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          {user?.is_creator ? (
-            <>
-              <div style={settingsRowStyle} onClick={onOpenCreatorStudio}>
-                <TrendingUp size={19} color="#8e8e93" />
-                <span style={rowLabelStyle}>Creator Studio & Analytics</span>
-                <span style={rowValueStyle}>{creatorStats?.subscribers || 0} fans</span>
-                <ChevronRight size={16} color="#48484a" />
-              </div>
-
-              <div style={settingsRowStyle} onClick={onOpenCreatorStudio}>
-                <DollarSign size={19} color="#8e8e93" />
-                <span style={rowLabelStyle}>VIP Subscription Price</span>
-                <span style={rowValueStyle}>
-                  {Number(user?.subscription_price) > 0 
-                    ? `$${Number(user.subscription_price).toLocaleString()}/mo` 
-                    : "Free"}
-                </span>
-                <ChevronRight size={16} color="#48484a" />
-              </div>
-            </>
           ) : (
-            <div style={settingsRowStyle} onClick={onOpenBecomeCreator}>
-              <ShieldCheck size={19} color="#f43f5e" />
-              <span style={rowLabelStyle}>Upgrade to Creator & Monetize</span>
-              <span style={{ fontSize: "12px", color: "#f43f5e", fontWeight: "700" }}>
-                {user?.kyc_status === "verified" ? "Activate" : "Verify Email & KYC"}
-              </span>
-              <ChevronRight size={16} color="#48484a" />
+            /* ==================== INSTAGRAM PUSH SUB-VIEWS ==================== */
+            <div
+              key={`sub-${activeSubView}`}
+              style={{
+                padding: "8px 0 36px 0",
+                animation: "settingsPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
+              {activeSubView === "account" && (
+                <div style={{ padding: "8px 16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <DetailRow
+                    label="Username"
+                    value={`@${user?.username || "user"}`}
+                    onCopy={() => handleCopyText(user?.username || "", "Username")}
+                  />
+                  <DetailRow
+                    label="Display Name"
+                    value={user?.display_name || user?.username || "Member"}
+                  />
+                  <div style={detailCardStyle}>
+                    <div style={{ flex: 1, minWidth: 0, marginRight: "8px" }}>
+                      <div style={{ fontSize: "11.5px", color: "#a1a1aa", fontWeight: "600" }}>
+                        Email Address
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          marginTop: "4px",
+                          flexWrap: "wrap"
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: "14.5px",
+                            fontWeight: "600",
+                            color: "#f4f4f5",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis"
+                          }}
+                        >
+                          {user?.email && !user.email.endsWith("@internal.naijahomemade.com")
+                            ? user.email
+                            : "No email linked"}
+                        </span>
+                        {user?.email_verified ? (
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              color: "#10b981",
+                              background: "rgba(16, 185, 129, 0.14)",
+                              padding: "2px 8px",
+                              borderRadius: "6px",
+                              fontWeight: "700"
+                            }}
+                          >
+                            Verified
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              fontSize: "11px",
+                              color: "#f59e0b",
+                              background: "rgba(245, 158, 11, 0.14)",
+                              padding: "2px 8px",
+                              borderRadius: "6px",
+                              fontWeight: "700"
+                            }}
+                          >
+                            Unverified
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {!user?.email_verified ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          promptEmailVerification({
+                            reason: "account",
+                            email: user?.email
+                          });
+                        }}
+                        style={{
+                          background: "#e11d48",
+                          border: "none",
+                          color: "#ffffff",
+                          fontSize: "12.5px",
+                          fontWeight: "700",
+                          padding: "8px 14px",
+                          borderRadius: "10px",
+                          cursor: "pointer",
+                          whiteSpace: "nowrap"
+                        }}
+                      >
+                        Verify Now
+                      </button>
+                    ) : (
+                      user?.email && (
+                        <button
+                          onClick={() => handleCopyText(user.email, "Email")}
+                          style={{ background: "none", border: "none", cursor: "pointer", padding: "6px" }}
+                          title="Copy"
+                        >
+                          <Copy size={16} strokeWidth={2.2} color="#a1a1aa" />
+                        </button>
+                      )
+                    )}
+                  </div>
+                  <DetailRow
+                    label="Account Type"
+                    value={
+                      user?.is_creator
+                        ? "Creator"
+                        : user?.is_premium
+                        ? "VIP Passholder"
+                        : "Member"
+                    }
+                  />
+                  <DetailRow
+                    label="User ID"
+                    value={String(user?.id || user?.telegram_user_id || "N/A")}
+                    onCopy={() =>
+                      handleCopyText(String(user?.id || user?.telegram_user_id || ""), "User ID")
+                    }
+                  />
+                  <DetailRow
+                    label="Authentication"
+                    value="Telegram & Email OAuth"
+                    rightIcon={<CheckCircle size={17} strokeWidth={2.2} color="#00aff0" />}
+                  />
+                </div>
+              )}
+
+              {activeSubView === "privacy" && (
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  <SubToggleRow
+                    icon={Lock}
+                    title="Private account"
+                    subtitle="Hide followers, following lists and saved clips from visitors"
+                    active={privateProfile}
+                    onClick={togglePrivateProfile}
+                  />
+                  <SubToggleRow
+                    icon={User}
+                    title="Hide followers and following"
+                    subtitle="Only you can view your follower and following lists"
+                    active={hideFollowList || privateProfile}
+                    onClick={toggleHideFollowList}
+                  />
+                  <SubToggleRow
+                    icon={Eye}
+                    title="Show liked videos"
+                    subtitle="Allow visitors to view your liked videos tab"
+                    active={showLikes}
+                    onClick={toggleShowLikes}
+                  />
+                  <SubToggleRow
+                    icon={DollarSign}
+                    title="Allow fan tips"
+                    subtitle="Show tipping option on your creator profile"
+                    active={allowTips}
+                    onClick={toggleAllowTips}
+                  />
+                </div>
+              )}
+
+              {activeSubView === "notifications" && (
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  <SubToggleRow
+                    icon={Bell}
+                    title="Subscribers and tips"
+                    subtitle="Alerts when fans subscribe or send a tip"
+                    active={notifSubs}
+                    onClick={() => {
+                      const n = !notifSubs;
+                      setNotifSubs(n);
+                      syncSettingsToBackend({ notif_subs: n });
+                    }}
+                  />
+                  <SubToggleRow
+                    icon={Bell}
+                    title="Likes and comments"
+                    subtitle="Alerts on post reactions and comment replies"
+                    active={notifLikes}
+                    onClick={() => {
+                      const n = !notifLikes;
+                      setNotifLikes(n);
+                      syncSettingsToBackend({ notif_likes: n });
+                    }}
+                  />
+                  <SubToggleRow
+                    icon={Film}
+                    title="Creator releases"
+                    subtitle="Updates when creators you follow post new drops"
+                    active={notifDrops}
+                    onClick={() => {
+                      const n = !notifDrops;
+                      setNotifDrops(n);
+                      syncSettingsToBackend({ notif_drops: n });
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeSubView === "media" && (
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  <SubToggleRow
+                    icon={Smartphone}
+                    title="Autoplay videos"
+                    subtitle="Automatically play reels and feed previews"
+                    active={autoplayVideos}
+                    onClick={toggleAutoplay}
+                  />
+                  <SubToggleRow
+                    icon={Volume2}
+                    title="Mute videos on start"
+                    subtitle="Start feed playback muted until tapped"
+                    active={muteOnStart}
+                    onClick={toggleMuteOnStart}
+                  />
+                  <SubToggleRow
+                    icon={ShieldCheck}
+                    title="Data saver"
+                    subtitle="Reduce cellular data usage during browsing"
+                    active={dataSaver}
+                    onClick={toggleDataSaver}
+                  />
+                  <div style={sectionSpacerStyle} />
+                  <SettingsMenuRow
+                    icon={Trash2}
+                    label="Clear app cache"
+                    value={isClearingCache ? "Clearing..." : cacheSize}
+                    onClick={handleClearCache}
+                  />
+                </div>
+              )}
+
+              {activeSubView === "subscriptions" && (
+                <div style={{ padding: "8px 16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div style={detailCardStyle}>
+                    <div style={{ width: "100%" }}>
+                      <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                        Crypto Payments (NOWPayments)
+                      </div>
+                      <p style={{ margin: "6px 0 10px 0", fontSize: "13px", color: "#a1a1aa", lineHeight: "1.45" }}>
+                        VIP passes and creator tips settle automatically on-chain for instant unlock.
+                      </p>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {["USDT", "TON", "BTC", "ETH", "LTC"].map((c) => (
+                          <span key={c} style={cryptoChip}>
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#a1a1aa", marginTop: "4px" }}>
+                    Active VIP Passes ({subscriptionsList.length})
+                  </div>
+
+                  {subscriptionsList.length === 0 ? (
+                    <div style={{ textAlign: "center", padding: "32px 16px", color: "#a1a1aa", backgroundColor: "#18181b", borderRadius: "16px" }}>
+                      <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                        No active subscriptions
+                      </div>
+                      <p style={{ fontSize: "13px", marginTop: "6px", marginBottom: 0 }}>
+                        Subscribe to a creator to unlock their VIP exclusive drops and DMs.
+                      </p>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {subscriptionsList.map((sub, idx) => (
+                        <div key={idx} style={subItemCard}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                            <div
+                              style={{
+                                width: "40px",
+                                height: "40px",
+                                borderRadius: "50%",
+                                overflow: "hidden",
+                                backgroundColor: "#27272a",
+                                flexShrink: 0
+                              }}
+                            >
+                              <img
+                                src={`/avatar.jpg?user_id=${sub.creator_id}`}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                                onError={(e) =>
+                                  handleAvatarError(
+                                    e,
+                                    sub.creator_display_name || sub.creator_username,
+                                    sub.creator_id
+                                  )
+                                }
+                              />
+                            </div>
+                            <div>
+                              <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f4f4f5" }}>
+                                {sub.creator_display_name || sub.creator_username || "Creator"}
+                              </div>
+                              <div style={{ fontSize: "12.5px", color: "#a1a1aa" }}>
+                                @{sub.creator_username || "creator"}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => {
+                              handleCloseSubView();
+                              onBack();
+                              window.dispatchEvent(
+                                new CustomEvent("openCreatorProfile", {
+                                  detail: { username: sub.creator_username }
+                                })
+                              );
+                            }}
+                            style={viewChannelBtn}
+                          >
+                            View
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeSubView === "about" && (
+                <div style={{ padding: "8px 16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div style={detailCardStyle}>
+                    <div style={{ fontSize: "13.5px", color: "#d4d4d8", lineHeight: "1.6" }}>
+                      <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginBottom: "8px" }}>
+                        Community Guidelines
+                      </div>
+                      <p style={{ margin: "0 0 8px 0" }}>
+                        <strong>1. Age:</strong> All participants must be 18 years or older.
+                      </p>
+                      <p style={{ margin: "0 0 8px 0" }}>
+                        <strong>2. Consent:</strong> All published media must be non-infringing and consensual.
+                      </p>
+                      <p style={{ margin: 0, color: "#a1a1aa" }}>
+                        Violations result in account suspension and revocation of creator access.
+                      </p>
+                    </div>
+                  </div>
+                  <DetailRow label="App Version" value="2.4.0" />
+                  <LegalFooter />
+                </div>
+              )}
             </div>
           )}
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 ACCOUNT */}
-          <div style={sectionLabelStyle}>Account</div>
-
-          <div style={settingsRowStyle} onClick={onOpenEditProfile}>
-            <Edit3 size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Edit Profile</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle} onClick={handleShareClick}>
-            <Share2 size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Share Profile</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle} onClick={() => setActiveModal("account")}>
-            <User size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Account Details</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle} onClick={() => setActiveModal("privacy")}>
-            <Lock size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Privacy</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <ShieldCheck size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Security</span>
-            <span style={rowValueStyle}>Telegram OAuth</span>
-            <CheckCircle size={15} color="#00aff0" />
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 SUBSCRIPTIONS & VIP PASSES */}
-          <div style={sectionLabelStyle}>Subscriptions</div>
-
-          <div style={settingsRowStyle} onClick={() => setActiveModal("subscriptions")}>
-            <Film size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>VIP Passes</span>
-            <span style={rowValueStyle}>
-              {subscriptionsList.length > 0 
-                ? `${subscriptionsList.length} active` 
-                : "None"}
-            </span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle} onClick={() => setActiveModal("crypto")}>
-            <CreditCard size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Payment Methods</span>
-            <span style={rowValueStyle}>Crypto (NOWPayments)</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 PREFERENCES */}
-          <div style={sectionLabelStyle}>Preferences</div>
-
-          <div style={settingsRowStyle}>
-            <Smartphone size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Autoplay Videos</span>
-            <ToggleSwitch active={autoplayVideos} onClick={toggleAutoplay} />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <Volume2 size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Mute on Start</span>
-            <ToggleSwitch active={muteOnStart} onClick={toggleMuteOnStart} />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <ShieldCheck size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Data Saver</span>
-            <ToggleSwitch active={dataSaver} onClick={toggleDataSaver} />
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 NOTIFICATIONS */}
-          <div style={sectionLabelStyle}>Notifications</div>
-
-          <div style={settingsRowStyle}>
-            <Bell size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Subscribers & Tips</span>
-            <ToggleSwitch 
-              active={notifSubs} 
-              onClick={() => {
-                const n = !notifSubs;
-                setNotifSubs(n);
-                syncSettingsToBackend({ notif_subs: n });
-              }} 
-            />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <Bell size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Likes & Comments</span>
-            <ToggleSwitch 
-              active={notifLikes} 
-              onClick={() => {
-                const n = !notifLikes;
-                setNotifLikes(n);
-                syncSettingsToBackend({ notif_likes: n });
-              }} 
-            />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <Bell size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Creator Releases</span>
-            <ToggleSwitch 
-              active={notifDrops} 
-              onClick={() => {
-                const n = !notifDrops;
-                setNotifDrops(n);
-                syncSettingsToBackend({ notif_drops: n });
-              }} 
-            />
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 STORAGE */}
-          <div style={sectionLabelStyle}>Storage</div>
-
-          <div style={settingsRowStyle} onClick={handleClearCache}>
-            <Trash2 size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Clear Cache</span>
-            <span style={rowValueStyle}>{isClearingCache ? "Clearing..." : cacheSize}</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 SUPPORT & ABOUT */}
-          <div style={sectionLabelStyle}>Support & About</div>
-
-          <a 
-            href="https://t.me/+z-toLOLI2eVjMmYx" 
-            target="_blank" 
-            rel="noopener noreferrer" 
-            style={{ ...settingsRowStyle, textDecoration: "none" }}
-          >
-            <HelpCircle size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Telegram Community</span>
-            <ExternalLink size={15} color="#48484a" />
-          </a>
-
-          <div style={settingsRowStyle} onClick={() => setActiveModal("guidelines")}>
-            <Info size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Community Guidelines</span>
-            <ChevronRight size={16} color="#48484a" />
-          </div>
-
-          <div style={settingsRowStyle}>
-            <Info size={19} color="#8e8e93" />
-            <span style={rowLabelStyle}>Version</span>
-            <span style={rowValueStyle}>2.4.0</span>
-          </div>
-
-          <div style={dividerStyle} />
-
-          {/* 🌟 LOG OUT (Clean minimal red text) */}
-          <div 
-            style={{ ...settingsRowStyle, borderBottom: "none", color: "#f43f5e" }} 
-            onClick={() => setShowLogoutConfirm(true)}
-          >
-            <LogOut size={19} color="#f43f5e" />
-            <span style={{ ...rowLabelStyle, color: "#f43f5e", fontWeight: "600" }}>Log out</span>
-          </div>
-
-          <LegalFooter />
         </div>
       </div>
 
-      {/* 🌟 ACCOUNT DETAILS MODAL */}
-      {activeModal === "account" && (
-        <ModalSheet title="Account Details" onClose={handleCloseActiveModal}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-            <DetailRow label="Username" value={`@${user?.username || "user"}`} onCopy={() => handleCopyText(user?.username || "", "Username")} />
-            <DetailRow label="Display Name" value={user?.display_name || user?.username || "Member"} />
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", backgroundColor: "#141416", borderRadius: "8px", border: "1px solid #222" }}>
-              <div style={{ flex: 1, minWidth: 0, marginRight: "8px" }}>
-                <div style={{ fontSize: "11px", color: "#8e8e93", textTransform: "uppercase" }}>Email Address</div>
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "13.5px", fontWeight: "600", color: "#d4d4d8", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {user?.email && !user.email.endsWith("@internal.naijahomemade.com") ? user.email : "No email linked"}
-                  </span>
-                  {user?.email_verified ? (
-                    <span style={{ fontSize: "11px", color: "#10b981", background: "rgba(16, 185, 129, 0.12)", padding: "2px 6px", borderRadius: "4px", fontWeight: "700" }}>
-                      Verified ✓
-                    </span>
-                  ) : (
-                    <span style={{ fontSize: "11px", color: "#f59e0b", background: "rgba(245, 158, 11, 0.12)", padding: "2px 6px", borderRadius: "4px", fontWeight: "700" }}>
-                      Unverified
-                    </span>
-                  )}
-                </div>
-              </div>
-              {!user?.email_verified ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleCloseActiveModal();
-                    promptEmailVerification({
-                      reason: "account",
-                      email: user?.email
-                    });
-                  }}
+      {/* ==================== INSTAGRAM-STYLE SEARCH SETTINGS MODAL ==================== */}
+      {showSearchModal && (
+        <div
+          style={{
+            ...searchModalBackdropStyle,
+            backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
+            backdropFilter: isDesktop ? "blur(10px)" : "none",
+            WebkitBackdropFilter: isDesktop ? "blur(10px)" : "none"
+          }}
+          onClick={() => {
+            if (isDesktop) handleCloseSearchModal();
+          }}
+        >
+          <div
+            style={{
+              width: isDesktop ? "540px" : "100%",
+              maxWidth: isDesktop ? "94vw" : "100%",
+              height: isDesktop ? "min(720px, 86vh)" : "100%",
+              backgroundColor: isDesktop ? "#18181b" : "#09090b",
+              borderRadius: isDesktop ? "20px" : "0",
+              boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.85)" : "none",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              animation: isDesktop
+                ? "settingsSearchPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+                : "settingsPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Search Modal Top Input Header */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                padding: isDesktop ? "14px 16px" : "10px 14px"
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleCloseSearchModal}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#f4f4f5",
+                  cursor: "pointer",
+                  padding: "6px",
+                  marginLeft: "-4px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center"
+                }}
+                aria-label="Close search"
+              >
+                <ArrowLeft size={24} strokeWidth={2.5} color="#f4f4f5" />
+              </button>
+
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  backgroundColor: "#27272a",
+                  borderRadius: "12px",
+                  padding: "10px 12px"
+                }}
+              >
+                <Search size={18} strokeWidth={2.3} color="#a1a1aa" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search settings"
                   style={{
-                    background: "rgba(244, 63, 94, 0.15)",
-                    border: "1px solid rgba(244, 63, 94, 0.3)",
-                    color: "#f43f5e",
-                    fontSize: "12px",
-                    fontWeight: "600",
-                    padding: "6px 10px",
-                    borderRadius: "6px",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap"
+                    flex: 1,
+                    background: "none",
+                    border: "none",
+                    outline: "none",
+                    color: "#f4f4f5",
+                    fontSize: "15px",
+                    fontWeight: "500"
                   }}
-                >
-                  Verify Now
-                </button>
-              ) : (
-                user?.email && (
-                  <button onClick={() => handleCopyText(user.email, "Email")} style={{ background: "none", border: "none", cursor: "pointer", padding: "4px" }} title="Copy">
-                    <Copy size={15} color="#8e8e93" />
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    style={{
+                      background: "rgba(255,255,255,0.12)",
+                      border: "none",
+                      borderRadius: "50%",
+                      width: "20px",
+                      height: "20px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#e4e4e7",
+                      cursor: "pointer",
+                      padding: 0
+                    }}
+                    aria-label="Clear search"
+                  >
+                    <X size={13} strokeWidth={2.5} />
                   </button>
-                )
+                )}
+              </div>
+            </div>
+
+            {/* Suggested / Filtered List */}
+            <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: "24px" }}>
+              <div style={{ padding: "8px 18px 6px 18px", fontSize: "13.5px", fontWeight: "700", color: "#a1a1aa" }}>
+                {trimmedQuery ? "Results" : "Suggested"}
+              </div>
+
+              {filteredSearchItems.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "56px 24px", color: "#a1a1aa" }}>
+                  <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginBottom: "6px" }}>
+                    No matching settings
+                  </div>
+                  <div style={{ fontSize: "13.5px" }}>
+                    Try searching for privacy, notifications, autoplay, VIP passes, or cache.
+                  </div>
+                </div>
+              ) : (
+                filteredSearchItems.map((item) => {
+                  const IconComp = item.icon;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={item.action}
+                      role="button"
+                      tabIndex={0}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "14px",
+                        padding: "13px 18px",
+                        cursor: "pointer"
+                      }}
+                      onMouseEnter={(e) =>
+                        (e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)")
+                      }
+                      onMouseLeave={(e) =>
+                        (e.currentTarget.style.backgroundColor = "transparent")
+                      }
+                    >
+                      <IconComp
+                        size={22}
+                        strokeWidth={2.25}
+                        color={item.danger ? "#f43f5e" : "#f4f4f5"}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: "15.5px",
+                            fontWeight: "600",
+                            color: item.danger ? "#f43f5e" : "#f4f4f5",
+                            lineHeight: "1.25"
+                          }}
+                        >
+                          {item.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: "13px",
+                            color: "#a1a1aa",
+                            marginTop: "2px",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis"
+                          }}
+                        >
+                          {item.subtitle}
+                        </div>
+                      </div>
+                      <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                    </div>
+                  );
+                })
               )}
             </div>
-            <DetailRow label="Account Type" value={user?.is_creator ? "Creator" : (user?.is_premium ? "VIP Passholder" : "Member")} />
-            <DetailRow label="Telegram User ID" value={String(user?.id || user?.telegram_user_id || "N/A")} onCopy={() => handleCopyText(String(user?.id || user?.telegram_user_id || ""), "User ID")} />
-            <DetailRow label="Status" value="Active" />
           </div>
-        </ModalSheet>
+        </div>
       )}
 
-      {/* 🌟 PRIVACY MODAL */}
-      {activeModal === "privacy" && (
-        <ModalSheet title="Privacy" onClose={handleCloseActiveModal}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-            <div style={modalToggleRow}>
-              <div>
-                <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>Private Profile</div>
-                <div style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px" }}>Hide followers/following lists & saved clips from visitors</div>
-              </div>
-              <ToggleSwitch active={privateProfile} onClick={togglePrivateProfile} />
-            </div>
-
-            <div style={modalToggleRow}>
-              <div>
-                <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>Hide Followers & Following List</div>
-                <div style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px" }}>Only you can tap to view who follows you and who you follow</div>
-              </div>
-              <ToggleSwitch active={hideFollowList || privateProfile} onClick={toggleHideFollowList} />
-            </div>
-
-            <div style={modalToggleRow}>
-              <div>
-                <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>Show Liked Videos</div>
-                <div style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px" }}>Make liked videos tab visible to visitors</div>
-              </div>
-              <ToggleSwitch active={showLikes} onClick={toggleShowLikes} />
-            </div>
-
-            <div style={modalToggleRow}>
-              <div>
-                <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>Allow Fan Tips</div>
-                <div style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px" }}>Enable tipping button on profile</div>
-              </div>
-              <ToggleSwitch active={allowTips} onClick={toggleAllowTips} />
-            </div>
-          </div>
-        </ModalSheet>
-      )}
-
-      {/* 🌟 VIP SUBSCRIPTIONS MODAL */}
-      {activeModal === "subscriptions" && (
-        <ModalSheet title="VIP Subscriptions" onClose={handleCloseActiveModal}>
-          {subscriptionsList.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "36px 16px", color: "#8e8e93" }}>
-              <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>No Active Subscriptions</div>
-              <p style={{ fontSize: "13px", marginTop: "4px" }}>You are not currently subscribed to any VIP creators.</p>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              {subscriptionsList.map((sub, idx) => (
-                <div key={idx} style={subItemCard}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "38px", height: "38px", borderRadius: "50%", overflow: "hidden", backgroundColor: "#222" }}>
-                      <img 
-                        src={`/avatar.jpg?user_id=${sub.creator_id}`}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        onError={(e) => handleAvatarError(e, sub.creator_display_name || sub.creator_username, sub.creator_id)}
-                      />
-                    </div>
-                    <div>
-                      <div style={{ fontSize: "14px", fontWeight: "600", color: "#d4d4d8" }}>
-                        {sub.creator_display_name || sub.creator_username || "Creator"}
-                      </div>
-                      <div style={{ fontSize: "12px", color: "#8e8e93" }}>@{sub.creator_username || "creator"}</div>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => {
-                      handleCloseActiveModal();
-                      onBack();
-                      window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: { username: sub.creator_username } }));
-                    }}
-                    style={viewChannelBtn}
-                  >
-                    View
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </ModalSheet>
-      )}
-
-      {/* 🌟 CRYPTO INFO MODAL */}
-      {activeModal === "crypto" && (
-        <ModalSheet title="Payment Methods" onClose={handleCloseActiveModal}>
-          <div style={{ fontSize: "13.5px", color: "#c8c8c8", lineHeight: "1.5" }}>
-            <p style={{ margin: "0 0 12px 0" }}>
-              VIP passes and tips are settled on-chain via <strong>NOWPayments</strong> with automated instant access.
-            </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
-              {["USDT", "TON", "BTC", "ETH", "LTC"].map((c) => (
-                <span key={c} style={cryptoChip}>{c}</span>
-              ))}
-            </div>
-            <p style={{ margin: "14px 0 0 0", color: "#8e8e93", fontSize: "12px" }}>
-              Creator earnings are forwarded directly to configured destination wallets.
-            </p>
-          </div>
-        </ModalSheet>
-      )}
-
-      {/* 🌟 GUIDELINES MODAL */}
-      {activeModal === "guidelines" && (
-        <ModalSheet title="Community Guidelines" onClose={handleCloseActiveModal}>
-          <div style={{ fontSize: "13px", color: "#c8c8c8", lineHeight: "1.55" }}>
-            <p style={{ margin: "0 0 10px 0" }}>
-              <strong>1. Age:</strong> All participants must be 18 years or older.
-            </p>
-            <p style={{ margin: "0 0 10px 0" }}>
-              <strong>2. Consent:</strong> All published media must be non-infringing and consensual.
-            </p>
-            <p style={{ margin: "0", color: "#8e8e93" }}>
-              Violations result in account suspension and revocation of creator access.
-            </p>
-          </div>
-        </ModalSheet>
-      )}
-
-      {/* 🌟 LOGOUT BOTTOM SHEET (Slides up from the bottom like X) */}
+      {/* LOGOUT BOTTOM SHEET */}
       {showLogoutConfirm && (
         <div style={modalOverlayStyle} onClick={handleCloseLogoutConfirm}>
           <div style={logoutSheetStyle} onClick={(e) => e.stopPropagation()}>
             <div style={dragHandleWrapper}>
               <div style={dragHandlePill} />
             </div>
-            <h3 style={logoutSheetTitle}>Log out of @{user?.username || "your account"}?</h3>
-            <p style={logoutSheetSub}>You can always log back in at any time. Your profile and VIP passes are safely preserved.</p>
+            <h3 style={logoutSheetTitle}>
+              Log out of @{user?.username || "your account"}?
+            </h3>
+            <p style={logoutSheetSub}>
+              You can always log back in at any time. Your profile and VIP passes are safely preserved.
+            </p>
             <div style={logoutSheetActionCol}>
-              <button 
-                style={logoutSheetConfirmBtn} 
+              <button
+                style={logoutSheetConfirmBtn}
                 onClick={onLogout}
-                onMouseEnter={(e) => e.currentTarget.style.opacity = "0.9"}
-                onMouseLeave={(e) => e.currentTarget.style.opacity = "1"}
+                onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.9")}
+                onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
               >
                 Log out
               </button>
-              <button 
-                style={logoutSheetCancelBtn} 
+              <button
+                style={logoutSheetCancelBtn}
                 onClick={handleCloseLogoutConfirm}
-                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#323236"}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#27272a"}
+                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "#323236")}
+                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "#27272a")}
               >
                 Cancel
               </button>
@@ -668,19 +1285,75 @@ export default function SettingsView({
           from { transform: translateY(100%); }
           to { transform: translateY(0); }
         }
+        @keyframes settingsPushIn {
+          from { opacity: 0; transform: translateX(18px); }
+          to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes settingsFadeSlideIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes settingsSearchPopIn {
+          from { opacity: 0; transform: scale(0.96) translateY(8px); }
+          to { opacity: 1; transform: scale(1) translateY(0); }
+        }
       `}</style>
     </div>
   );
 }
 
-// 🎨 SUB-COMPONENTS
+// SUB-COMPONENTS
+const SettingsMenuRow = ({
+  icon: Icon,
+  iconColor = "#f4f4f5",
+  label,
+  value = "",
+  valueColor = "#a1a1aa",
+  onClick
+}) => (
+  <div
+    style={settingsRowStyle}
+    onClick={onClick}
+    role="button"
+    tabIndex={0}
+    onMouseEnter={(e) =>
+      (e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.04)")
+    }
+    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+  >
+    <Icon size={22} strokeWidth={2.25} color={iconColor} />
+    <span style={rowLabelStyle}>{label}</span>
+    {value ? (
+      <span style={{ ...rowValueStyle, color: valueColor }}>{value}</span>
+    ) : null}
+    <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+  </div>
+);
+
+const SubToggleRow = ({ icon: Icon, title, subtitle, active, onClick }) => (
+  <div style={subToggleRowStyle} onClick={onClick} role="button" tabIndex={0}>
+    <Icon size={22} strokeWidth={2.25} color="#f4f4f5" />
+    <div style={{ flex: 1, minWidth: 0, marginLeft: "14px", marginRight: "12px" }}>
+      <div style={{ fontSize: "15.5px", fontWeight: "600", color: "#f4f4f5" }}>
+        {title}
+      </div>
+      {subtitle && (
+        <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", lineHeight: "1.35" }}>
+          {subtitle}
+        </div>
+      )}
+    </div>
+    <ToggleSwitch active={active} onClick={(e) => { e.stopPropagation(); onClick(); }} />
+  </div>
+);
+
 const ToggleSwitch = ({ active, onClick }) => (
-  <div 
+  <div
     style={{
-      width: "44px",
-      height: "24px",
-      backgroundColor: active ? "#d4d4d8" : "#262628",
-      borderRadius: "12px",
+      width: "46px",
+      height: "26px",
+      backgroundColor: active ? "#f4f4f5" : "#27272a",
+      borderRadius: "13px",
       position: "relative",
       cursor: "pointer",
       transition: "background-color 0.2s ease",
@@ -688,58 +1361,51 @@ const ToggleSwitch = ({ active, onClick }) => (
     }}
     onClick={onClick}
   >
-    <div style={{
-      width: "20px",
-      height: "20px",
-      borderRadius: "50%",
-      backgroundColor: active ? "#000000" : "#8e8e93",
-      position: "absolute",
-      top: "2px",
-      left: active ? "22px" : "2px",
-      transition: "left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)"
-    }} />
+    <div
+      style={{
+        width: "22px",
+        height: "22px",
+        borderRadius: "50%",
+        backgroundColor: active ? "#09090b" : "#a1a1aa",
+        position: "absolute",
+        top: "2px",
+        left: active ? "22px" : "2px",
+        transition: "left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)"
+      }}
+    />
   </div>
 );
 
-const DetailRow = ({ label, value, onCopy }) => (
-  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", backgroundColor: "#141416", borderRadius: "8px", border: "1px solid #222" }}>
+const DetailRow = ({ label, value, onCopy, rightIcon = null }) => (
+  <div style={detailCardStyle}>
     <div>
-      <div style={{ fontSize: "11px", color: "#8e8e93", textTransform: "uppercase" }}>{label}</div>
-      <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#d4d4d8", marginTop: "2px" }}>{value}</div>
+      <div style={{ fontSize: "11.5px", color: "#a1a1aa", fontWeight: "600" }}>
+        {label}
+      </div>
+      <div style={{ fontSize: "15px", fontWeight: "600", color: "#f4f4f5", marginTop: "3px" }}>
+        {value}
+      </div>
     </div>
-    {onCopy && (
-      <button onClick={onCopy} style={{ background: "none", border: "none", cursor: "pointer", padding: "4px" }} title="Copy">
-        <Copy size={15} color="#8e8e93" />
+    {rightIcon || (onCopy && (
+      <button
+        onClick={onCopy}
+        style={{ background: "none", border: "none", cursor: "pointer", padding: "6px" }}
+        title="Copy"
+      >
+        <Copy size={16} strokeWidth={2.2} color="#a1a1aa" />
       </button>
-    )}
+    ))}
   </div>
 );
 
-const ModalSheet = ({ title, onClose, children }) => (
-  <div style={modalOverlayStyle} onClick={onClose}>
-    <div style={modalContentStyle} onClick={(e) => e.stopPropagation()}>
-      <div style={dragHandleWrapper}>
-        <div style={dragHandlePill} />
-      </div>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px", borderBottom: "1px solid rgba(255, 255, 255, 0.08)", paddingBottom: "10px" }}>
-        <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#d4d4d8", margin: 0 }}>{title}</h3>
-        <button onClick={onClose} style={{ background: "rgba(255,255,255,0.08)", border: "none", cursor: "pointer", padding: "6px", color: "#8e8e93", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <X size={18} />
-        </button>
-      </div>
-      {children}
-    </div>
-  </div>
-);
-
-// 🖌 STYLES (Clean Calm Black dark theme matching the rest of the app)
+// STYLES (Instagram-inspired calm black dark theme with bold icons/labels and minimal lines)
 const containerStyle = {
   position: "fixed",
   inset: 0,
   width: "100%",
   height: "100%",
   backgroundColor: "#09090b",
-  color: "#d4d4d8",
+  color: "#f4f4f5",
   zIndex: 99999,
   display: "flex",
   flexDirection: "column",
@@ -748,17 +1414,16 @@ const containerStyle = {
 };
 
 const navBarStyle = {
-  height: "48px",
+  height: "52px",
   display: "flex",
   alignItems: "center",
-  justifyContent: "space-between",
-  padding: "0 14px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  padding: "0 16px",
   backgroundColor: "#09090b",
   position: "sticky",
   top: 0,
   zIndex: 50,
-  flexShrink: 0
+  flexShrink: 0,
+  gap: "6px"
 };
 
 const navBackBtnStyle = {
@@ -766,24 +1431,25 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "48px",
-  minHeight: "48px",
-  width: "48px",
-  height: "48px",
+  minWidth: "42px",
+  minHeight: "42px",
+  width: "42px",
+  height: "42px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "0",
-  margin: "0 0 0 -10px",
+  padding: 0,
+  marginLeft: "-10px",
   outline: "none",
   touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
 
 const headerTitleStyle = {
-  fontSize: "15px",
-  fontWeight: "700",
-  color: "#d4d4d8",
+  fontSize: "20px",
+  fontWeight: "800",
+  letterSpacing: "-0.35px",
+  color: "#f4f4f5",
   margin: 0
 };
 
@@ -800,13 +1466,43 @@ const innerWrapperStyle = {
   maxWidth: "600px",
   margin: "0 auto",
   boxSizing: "border-box",
-  paddingBottom: "40px"
+  paddingBottom: "48px"
 };
 
-const userRowStyle = {
+const searchTriggerPillStyle = {
+  width: "100%",
+  height: "42px",
+  borderRadius: "12px",
+  backgroundColor: "#27272a",
+  border: "none",
   display: "flex",
   alignItems: "center",
-  padding: "16px",
+  gap: "10px",
+  padding: "0 14px",
+  cursor: "pointer",
+  textAlign: "left"
+};
+
+const sectionHeaderRowStyle = {
+  padding: "14px 18px 6px 18px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between"
+};
+
+const sectionTitleStyle = {
+  fontSize: "13.5px",
+  color: "#a1a1aa",
+  fontWeight: "700"
+};
+
+const accountCenterCardStyle = {
+  display: "flex",
+  alignItems: "center",
+  padding: "14px 16px",
+  margin: "4px 16px 8px 16px",
+  borderRadius: "16px",
+  backgroundColor: "#18181b",
   cursor: "pointer"
 };
 
@@ -815,58 +1511,61 @@ const avatarCircle = {
   height: "48px",
   borderRadius: "50%",
   overflow: "hidden",
-  backgroundColor: "#1c1c1e",
-  flexShrink: 0,
-  border: "1px solid #262626"
-};
-
-const editProfileBtnStyle = {
-  padding: "6px 14px",
-  borderRadius: "16px",
-  backgroundColor: "#1c1c1e",
-  border: "1px solid #333",
-  color: "#d4d4d8",
-  fontSize: "12.5px",
-  fontWeight: "600",
-  cursor: "pointer"
-};
-
-const sectionLabelStyle = {
-  fontSize: "11px",
-  color: "#8e8e93",
-  textTransform: "uppercase",
-  padding: "18px 16px 8px 16px",
-  fontWeight: "700",
-  letterSpacing: "0.6px"
+  backgroundColor: "#27272a",
+  flexShrink: 0
 };
 
 const settingsRowStyle = {
   display: "flex",
   alignItems: "center",
-  padding: "14px 16px",
-  borderBottom: "1px solid #141414",
+  padding: "13.5px 18px",
   cursor: "pointer",
   transition: "background-color 0.15s ease"
 };
 
+const subToggleRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  padding: "15px 18px",
+  cursor: "pointer"
+};
+
 const rowLabelStyle = {
   flex: 1,
-  marginLeft: "14px",
-  fontSize: "14px",
-  fontWeight: "500",
-  color: "#d4d4d8"
+  marginLeft: "16px",
+  fontSize: "15.5px",
+  fontWeight: "600",
+  color: "#f4f4f5"
 };
 
 const rowValueStyle = {
-  fontSize: "13px",
-  color: "#8e8e93",
-  marginRight: "6px"
+  fontSize: "13.5px",
+  fontWeight: "600",
+  marginRight: "8px"
 };
 
-const dividerStyle = {
-  height: "1px",
-  backgroundColor: "#161616",
+const sectionSpacerStyle = {
+  height: "6px",
+  backgroundColor: "#141417",
   marginTop: "6px"
+};
+
+const detailCardStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  padding: "14px 16px",
+  backgroundColor: "#18181b",
+  borderRadius: "14px"
+};
+
+const searchModalBackdropStyle = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 100001,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center"
 };
 
 const modalOverlayStyle = {
@@ -879,22 +1578,8 @@ const modalOverlayStyle = {
   flexDirection: "column",
   justifyContent: "flex-end",
   alignItems: "center",
-  zIndex: 100000,
+  zIndex: 100002,
   animation: "fadeIn 0.2s ease"
-};
-
-const modalContentStyle = {
-  width: "100%",
-  maxWidth: "480px",
-  backgroundColor: "#18181b",
-  border: "none",
-  borderRadius: "24px 24px 0 0",
-  padding: "10px 18px max(24px, env(safe-area-inset-bottom, 24px))",
-  boxSizing: "border-box",
-  maxHeight: "85vh",
-  overflowY: "auto",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)",
-  animation: "slideUpSheet 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
 };
 
 const dragHandleWrapper = {
@@ -913,45 +1598,33 @@ const dragHandlePill = {
   backgroundColor: "#3e4144"
 };
 
-const modalToggleRow = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  padding: "10px 12px",
-  backgroundColor: "#27272a",
-  borderRadius: "10px",
-  border: "1px solid rgba(255, 255, 255, 0.06)"
-};
-
 const subItemCard = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "10px 12px",
-  backgroundColor: "#27272a",
-  borderRadius: "10px",
-  border: "1px solid rgba(255, 255, 255, 0.06)"
+  padding: "12px 14px",
+  backgroundColor: "#18181b",
+  borderRadius: "14px"
 };
 
 const viewChannelBtn = {
-  padding: "5px 12px",
-  borderRadius: "14px",
-  backgroundColor: "#323236",
+  padding: "7px 14px",
+  borderRadius: "16px",
+  backgroundColor: "#27272a",
   border: "none",
-  color: "#d4d4d8",
-  fontSize: "12px",
-  fontWeight: "600",
+  color: "#f4f4f5",
+  fontSize: "13px",
+  fontWeight: "700",
   cursor: "pointer"
 };
 
 const cryptoChip = {
   backgroundColor: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "6px",
-  padding: "3px 8px",
-  fontSize: "11.5px",
-  color: "#e0e0e0",
-  fontWeight: "500"
+  borderRadius: "8px",
+  padding: "4px 10px",
+  fontSize: "12px",
+  color: "#f4f4f5",
+  fontWeight: "600"
 };
 
 const logoutSheetStyle = {
@@ -971,13 +1644,13 @@ const logoutSheetTitle = {
   fontSize: "19px",
   fontWeight: "800",
   marginBottom: "8px",
-  color: "#d4d4d8",
+  color: "#f4f4f5",
   letterSpacing: "-0.3px"
 };
 
 const logoutSheetSub = {
   fontSize: "13.5px",
-  color: "#71767b",
+  color: "#a1a1aa",
   marginBottom: "20px",
   lineHeight: "1.45",
   padding: "0 10px"
@@ -994,8 +1667,8 @@ const logoutSheetConfirmBtn = {
   padding: "14px",
   borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#f4212e",
-  color: "#d4d4d8",
+  backgroundColor: "#e11d48",
+  color: "#ffffff",
   fontWeight: "800",
   fontSize: "15px",
   cursor: "pointer",
@@ -1008,7 +1681,7 @@ const logoutSheetCancelBtn = {
   borderRadius: "9999px",
   border: "none",
   backgroundColor: "#27272a",
-  color: "#d4d4d8",
+  color: "#f4f4f5",
   fontWeight: "700",
   fontSize: "15px",
   cursor: "pointer",

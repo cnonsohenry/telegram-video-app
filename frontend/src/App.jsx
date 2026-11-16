@@ -210,6 +210,7 @@ export default function App() {
       delete stateData.loginPrompt;
       delete stateData.settingsOpen;
       delete stateData.settingsModal;
+      delete stateData.settingsSearch;
       delete stateData.logoutConfirm;
 
       if (tabName === "home") {

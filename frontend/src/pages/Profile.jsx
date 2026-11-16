@@ -290,6 +290,7 @@ export default function Profile({
         const clean = { ...(window.history.state || {}) };
         delete clean.settingsOpen;
         delete clean.settingsModal;
+        delete clean.settingsSearch;
         delete clean.logoutConfirm;
         window.history.replaceState(clean, document.title, window.location.href);
       }
