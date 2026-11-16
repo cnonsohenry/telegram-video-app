@@ -25,7 +25,7 @@ import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
 import { generateDownloadUrl } from "./r2.js"; 
-import { getWatermarkedDownloadUrl } from "./watermark.js"; 
+import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js"; 
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
@@ -890,6 +890,8 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
     );
 
     fs.unlinkSync(videoFile.path);
+
+    queueBackgroundPrewatermark({ cloudflare_id: savedCloudflareId, message_id: internalId });
 
     res.json({ 
       success: true, 

@@ -28,6 +28,7 @@ import { syncTelegramCreatorProfile } from "./telegramCreatorSync.js";
 import { purgeVideoAndInteractions } from "./admin.js";
 import { isAiRefusal } from "./sanitizer.js";
 import { purgeAvatarCache } from "./avatarCache.js";
+import { queueBackgroundPrewatermark } from "./watermark.js";
 import crmService from "./services/crmService.js";
 
 const router = express.Router();
@@ -910,6 +911,7 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
     }
 
     const newVideo = insertRes.rows[0];
+    queueBackgroundPrewatermark(newVideo);
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
     const videoUrl = r2Result.staticUrl;
@@ -1118,6 +1120,7 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     );
 
     const newVideo = insertRes.rows[0];
+    queueBackgroundPrewatermark(newVideo);
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
     const videoUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
