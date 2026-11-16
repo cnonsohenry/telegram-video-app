@@ -7,6 +7,7 @@ import DirectMessageIcon from "./DirectMessageIcon";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { showToast } from "../utils/toast";
+import { useScrollLock } from "../utils/scrollLock";
 
 function formatShortTime(ts) {
   if (!ts) return "";
@@ -38,6 +39,8 @@ export default function MessagesModal({
 }) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useScrollLock(Boolean(isOpen));
 
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
@@ -417,6 +420,7 @@ export default function MessagesModal({
       style={{
         position: "fixed",
         inset: 0,
+        height: isDesktop ? "100%" : "100dvh",
         zIndex,
         backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
         backdropFilter: isDesktop ? "blur(10px)" : "none",
@@ -424,6 +428,9 @@ export default function MessagesModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
+        overflow: "hidden",
+        overscrollBehavior: "contain",
+        touchAction: isDesktop ? "auto" : "none",
         animation: isDesktop ? "dmBackdropFadeIn 0.18s ease-out forwards" : "none"
       }}
       onClick={(e) => {
@@ -435,13 +442,16 @@ export default function MessagesModal({
         style={{
           width: isDesktop ? "500px" : "100%",
           maxWidth: isDesktop ? "94vw" : "100%",
-          height: isDesktop ? "min(740px, 88vh)" : "100%",
+          height: isDesktop ? "min(740px, 88vh)" : "100dvh",
+          minHeight: isDesktop ? undefined : "100%",
           backgroundColor: isDesktop ? "#18181b" : "#09090b",
           borderRadius: isDesktop ? "20px" : "0",
           boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.85)" : "none",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
+          overscrollBehavior: "contain",
+          touchAction: "pan-y",
           color: "#f4f4f5",
           animation: isDesktop
             ? "dmDesktopModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
@@ -622,7 +632,19 @@ export default function MessagesModal({
               </div>
             </div>
 
-            <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", padding: "4px 8px 16px 8px" }}>
+            <div
+              className="custom-scrollbar"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                overscrollBehavior: "contain",
+                overscrollBehaviorY: "contain",
+                WebkitOverflowScrolling: "touch",
+                touchAction: "pan-y",
+                padding: "4px 8px 16px 8px"
+              }}
+            >
               {loadingInbox ? (
                 <div style={{ display: "flex", justifyContent: "center", padding: "48px 0" }}>
                   <Loader2 size={24} className="animate-spin" color="#e11d48" />
@@ -856,7 +878,12 @@ export default function MessagesModal({
               className="custom-scrollbar"
               style={{
                 flex: 1,
+                minHeight: 0,
                 overflowY: "auto",
+                overscrollBehavior: "contain",
+                overscrollBehaviorY: "contain",
+                WebkitOverflowScrolling: "touch",
+                touchAction: "pan-y",
                 padding: "14px 16px",
                 display: "flex",
                 flexDirection: "column",

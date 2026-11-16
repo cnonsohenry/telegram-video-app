@@ -23,6 +23,7 @@ import { promptLogin, showToast, promptEmailVerification } from "../utils/toast"
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import useModalHistory from "../hooks/useModalHistory";
+import { useScrollLock } from "../utils/scrollLock";
 import { 
   getCachedCreator, 
   setCachedCreator, 
@@ -110,6 +111,7 @@ export default function CreatorProfileModal({
   const [reportedVideo, setReportedVideo] = useState(null);
   const [showAvatarPreview, setShowAvatarPreview] = useState(false);
   const [previewImgMeta, setPreviewImgMeta] = useState({ width: 0, height: 0, isSvg: false });
+  useScrollLock(true);
   const handleCloseAvatarPreview = useModalHistory(showAvatarPreview, () => setShowAvatarPreview(false), "avatarPreview");
   const mobileScrollRef = useRef(null);
   const desktopScrollRef = useRef(null);
@@ -1999,10 +2001,14 @@ export default function CreatorProfileModal({
 const containerStyle = {
   position: "fixed",
   inset: 0,
+  height: "100dvh",
+  minHeight: "100%",
   zIndex: 1000040,
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",
+  overscrollBehavior: "contain",
+  touchAction: "pan-y",
   animation: "creatorModalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards"
 };
 

@@ -9,6 +9,7 @@ import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 import { APP_CONFIG } from "../config";
 import { getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { useScrollLock } from "../utils/scrollLock";
 
 export default function AppHeader({ 
   isDesktop, searchTerm, setSearchTerm, 
@@ -126,11 +127,7 @@ export default function AppHeader({
     return () => window.removeEventListener("openSearchModal", handleOpenSearchModal);
   }, [tab]);
 
-  useEffect(() => {
-    if (isSearchOpen) document.body.style.overflow = "hidden";
-    else document.body.style.overflow = "";
-    return () => document.body.style.overflow = "";
-  }, [isSearchOpen]);
+  useScrollLock(Boolean(isSearchOpen));
 
   useEffect(() => {
     if (!searchTerm.trim()) {
@@ -592,13 +589,13 @@ const avatarStyle = (isDesktop) => ({ width: isDesktop ? "36px" : "30px", height
 const loginBadgeStyle = { background: "var(--primary-color)", color: "#d4d4d8", padding: "6px 12px", borderRadius: "20px", fontSize: "11px", fontWeight: "800" };
 const mobileHeaderStyle = { zIndex: 100, padding: "12px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "#09090b", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" };
 
-const searchOverlayStyle = { position: "fixed", inset: 0, zIndex: 1000100, background: "var(--bg-color)", display: "flex", flexDirection: "column", animation: "fadeIn 0.2s ease-out" };
+const searchOverlayStyle = { position: "fixed", inset: 0, height: "100dvh", minHeight: "100%", zIndex: 1000100, background: "var(--bg-color)", display: "flex", flexDirection: "column", overflow: "hidden", overscrollBehavior: "contain", touchAction: "pan-y" };
 const overlayHeaderStyle = { display: "flex", alignItems: "center", gap: "8px", padding: "10px 15px", borderBottom: "1px solid #222" };
 const searchBackBtnStyle = { background: "none", border: "none", cursor: "pointer", minWidth: "48px", minHeight: "48px", width: "48px", height: "48px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, margin: "0 0 0 -8px", outline: "none", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
 const iconBtnStyle = { background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex" };
 const activeSearchBarStyle = { display: "flex", alignItems: "center", background: "var(--bg-color, #09090b)", borderRadius: "8px", padding: "0 12px", flex: 1, height: "42px", border: "1px solid rgba(255, 255, 255, 0.12)" };
 const searchActionBtnStyle = { background: "none", border: "none", color: "var(--primary-color)", fontWeight: "700", fontSize: "14px", cursor: "pointer" };
-const overlayContentStyle = { flex: 1, overflowY: "auto", padding: "20px" };
+const overlayContentStyle = { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", overscrollBehaviorY: "contain", WebkitOverflowScrolling: "touch", touchAction: "pan-y", padding: "20px" };
 const sectionStyle = { marginBottom: "20px" };
 const sectionTitleStyle = { display: "flex", alignItems: "center", gap: "8px", color: "#d4d4d8", fontSize: "16px", fontWeight: "800", margin: "0 0 15px 0" };
 const keywordGridStyle = { display: "flex", flexWrap: "wrap", gap: "10px" };

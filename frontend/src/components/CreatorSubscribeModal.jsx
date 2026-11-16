@@ -40,11 +40,7 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
     } catch (_) {}
   }, [onClose]);
 
-  // Prevent background scroll while modal is open
-  useEffect(() => {
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = ""; };
-  }, []);
+  // Background scroll lock handled cleanly by useModalHistory -> useScrollLock
 
   // 20-minute countdown timer once invoice is generated
   useEffect(() => {
@@ -465,12 +461,15 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
+  height: "100dvh",
+  minHeight: "100%",
   zIndex: 1000085,
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "fadeIn 0.2s ease-out"
+  overscrollBehavior: "contain",
+  touchAction: "pan-y"
 };
 
 const topNavStyle = {
@@ -513,8 +512,13 @@ const topNavTitleStyle = {
 
 const scrollAreaStyle = {
   flex: 1,
+  minHeight: 0,
   overflowY: "auto",
+  overflowX: "hidden",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
   WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",

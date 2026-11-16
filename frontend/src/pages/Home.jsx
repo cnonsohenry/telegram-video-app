@@ -11,6 +11,7 @@ import LegalFooter from "../components/LegalFooter";
 import { APP_CONFIG } from "../config"; 
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription"; 
 import { showToast, promptLogin } from "../utils/toast"; 
+import { isBackgroundScrollLocked } from "../utils/scrollLock";
 
 const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
@@ -753,7 +754,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && !isActive) return;
+      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
       const currentY = getScrollY();
       setShowScrollTop(prev => {
         const next = currentY > 400;

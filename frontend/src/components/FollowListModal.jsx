@@ -12,6 +12,7 @@ import { APP_CONFIG } from "../config";
 import { promptLogin, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
+import { useScrollLock } from "../utils/scrollLock";
 
 const API_BASE_URL = APP_CONFIG.apiUrl || "";
 const getAuthHeaders = (json = false) => {
@@ -55,6 +56,7 @@ export default function FollowListModal({
   const [privateMessage, setPrivateMessage] = useState(initialCached?.privateMessage || "");
   const [totalCount, setTotalCount] = useState(initialCached?.totalCount ?? 0);
   const [pendingActionIds, setPendingActionIds] = useState({});
+  useScrollLock(true);
 
   // Responsive desktop detection (standard breakpoint: 1024px)
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -622,11 +624,15 @@ const styles = {
   pageContainer: {
     position: "fixed",
     inset: 0,
+    height: "100dvh",
+    minHeight: "100%",
     backgroundColor: "#09090b",
     zIndex: 1000250,
     display: "flex",
     flexDirection: "column",
     overflow: "hidden",
+    overscrollBehavior: "contain",
+    touchAction: "pan-y",
     color: "#f4f4f5",
     animation: "followPageSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards"
   },
@@ -812,7 +818,12 @@ const styles = {
   // LIST CONTAINERS
   listContainer: {
     flex: 1,
+    minHeight: 0,
     overflowY: "auto",
+    overscrollBehavior: "contain",
+    overscrollBehaviorY: "contain",
+    WebkitOverflowScrolling: "touch",
+    touchAction: "pan-y",
     padding: "6px 16px 40px"
   },
   listContainerDesktop: {

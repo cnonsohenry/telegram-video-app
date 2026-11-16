@@ -9,6 +9,7 @@ import { showToast, promptLogin } from "../utils/toast";
 import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { useScrollLock } from "../utils/scrollLock";
 
 // 🟢 Fast in-memory cache for instant Discover modal display
 let memoryCachedCreators = null;
@@ -53,6 +54,7 @@ export default function DiscoverCreatorsModal({
   const [loadingFollowMap, setLoadingFollowMap] = useState({});
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 768);
   const isFirstSearchRef = useRef(true);
+  useScrollLock(Boolean(isOpen));
 
   // Resize listener
   useEffect(() => {
@@ -587,11 +589,14 @@ const mobileModalStyle = {
   position: "fixed",
   inset: 0,
   width: "100%",
-  height: "100%",
+  height: "100dvh",
+  minHeight: "100%",
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
+  overscrollBehavior: "contain",
+  touchAction: "pan-y",
   animation: "discoverMobileSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
 };
 
@@ -648,9 +653,13 @@ const iconBtnStyle = {
 
 const listContainerStyle = {
   flex: 1,
+  minHeight: 0,
   overflowY: "auto",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
   padding: "0",
-  WebkitOverflowScrolling: "touch"
+  WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y"
 };
 
 const searchBarWrapper = {

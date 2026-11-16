@@ -94,12 +94,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
       setConfirmDeleteVideo(null);
       return;
     }
-    document.body.style.overflow = "hidden";
     fetchStudioInsights();
-
-    return () => {
-      document.body.style.overflow = "";
-    };
   }, [isOpen, fetchStudioInsights]);
 
   const handleConfirmDeleteVideo = async () => {
@@ -1095,8 +1090,12 @@ const headerIconCircleStyle = {
 
 const scrollAreaStyle = {
   flex: 1,
+  minHeight: 0,
   overflowY: "auto",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
   WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y",
   display: "flex",
   flexDirection: "column"
 };

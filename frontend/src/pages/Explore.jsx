@@ -17,6 +17,7 @@ import { promptLogin, showToast } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { isBackgroundScrollLocked } from "../utils/scrollLock";
 
 import FeedPost from "../components/FeedPost";
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
@@ -500,7 +501,7 @@ export default function Explore({
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && !isActive) return;
+      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
       const currentY = getScrollY();
 
       if (!isAnyModalOpen && currentY > 0) {

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { 
   ArrowLeft, X, CheckCircle2, CreditCard, Bitcoin, Lock, Loader2, 
   Copy, QrCode, ShieldCheck, Wallet, UserX, AlertTriangle, ExternalLink 
@@ -36,11 +37,6 @@ export default function PaywallModal({ onClose, user, zIndex }) {
       handleSafeClose();
     }
   }, [user, handleSafeClose]);
-
-  useEffect(() => {
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = ""; };
-  }, []);
 
   if (!user || !user.id || !localStorage.getItem("token")) {
     return null;
@@ -226,7 +222,7 @@ export default function PaywallModal({ onClose, user, zIndex }) {
   const walletDeepLink = cryptoPaymentDetails ? getWalletDeepLink(cryptoPaymentDetails.pay_currency, cryptoPaymentDetails.pay_address, cryptoPaymentDetails.pay_amount) : "#";
   const qrData = cryptoPaymentDetails ? getQrData(cryptoPaymentDetails.pay_currency, cryptoPaymentDetails.pay_address, cryptoPaymentDetails.pay_amount) : "";
 
-  return (
+  return createPortal(
     <div style={{ ...fullscreenContainerStyle, zIndex: zIndex || 1000070 }}>
       {/* Instagram-style Top Navigation Bar */}
       <div style={topNavStyle}>
@@ -575,7 +571,8 @@ export default function PaywallModal({ onClose, user, zIndex }) {
           `}</style>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -591,13 +588,15 @@ const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
   width: "100%",
-  height: "100%",
+  height: "100dvh",
+  minHeight: "100%",
   backgroundColor: "#09090b",
   zIndex: 1000090,
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "fadeIn 0.2s ease-out"
+  overscrollBehavior: "contain",
+  touchAction: "pan-y"
 };
 
 const topNavStyle = {
@@ -642,8 +641,13 @@ const topNavTitleStyle = {
 
 const scrollAreaStyle = {
   flex: 1,
+  minHeight: 0,
   overflowY: "auto",
+  overflowX: "hidden",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
   WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",

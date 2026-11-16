@@ -35,9 +35,8 @@ export default function CreatorTipModal({ creator, onClose, onTipSuccess }) {
     ? Math.max(2, Number(customAmount)) 
     : (selectedPreset?.amountUsd || 5);
 
-  // Prevent background scroll while modal is active & enforce email verification
+  // Enforce auth & email verification (background scroll lock handled by useModalHistory)
   useEffect(() => {
-    document.body.style.overflow = "hidden";
     const token = localStorage.getItem("token");
     if (!token) {
       promptLogin("tip");
@@ -52,7 +51,6 @@ export default function CreatorTipModal({ creator, onClose, onTipSuccess }) {
         onClose();
       }
     } catch (_) {}
-    return () => { document.body.style.overflow = ""; };
   }, [onClose]);
 
   // 20-minute countdown timer
@@ -517,12 +515,15 @@ export default function CreatorTipModal({ creator, onClose, onTipSuccess }) {
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
+  height: "100dvh",
+  minHeight: "100%",
   zIndex: 1000085,
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "fadeIn 0.2s ease-out"
+  overscrollBehavior: "contain",
+  touchAction: "pan-y"
 };
 
 const topNavStyle = {
@@ -567,8 +568,13 @@ const topNavTitleStyle = {
 
 const scrollAreaStyle = {
   flex: 1,
+  minHeight: 0,
   overflowY: "auto",
+  overflowX: "hidden",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
   WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",

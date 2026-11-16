@@ -4,6 +4,7 @@ import { APP_CONFIG } from "../config";
 import { promptEmailVerification } from "../utils/toast";
 import { renderClickableCaption } from "./ClickableCaption";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { useScrollLock } from "../utils/scrollLock";
 
 export function generateSearchPhrase(video) {
   if (video?.search_phrase && typeof video.search_phrase === "string" && video.search_phrase.trim()) {
@@ -94,11 +95,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
   const searchPhrase = useMemo(() => generateSearchPhrase(video), [video]);
 
   // 🟢 Lock background scroll so only the modal scrolls
-  useEffect(() => {
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = originalOverflow; };
-  }, []);
+  useScrollLock(true);
 
   // 🟢 Fetch comments with instant response and loading feedback
   useEffect(() => {
@@ -757,11 +754,13 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
 // ─── STYLES ───────────────────────────────────────────────────────────────────
 
 const commentBackdropStyle = {
-  position: "fixed", inset: 0, zIndex: 1000050,
+  position: "fixed", inset: 0, height: "100dvh", zIndex: 1000050,
   background: "rgba(0,0,0,0.72)", backdropFilter: "blur(8px)",
   WebkitBackdropFilter: "blur(8px)",
   display: "flex", flexDirection: "column", justifyContent: "flex-end",
   alignItems: "center",
+  overscrollBehavior: "contain",
+  touchAction: "none",
   animation: "fadeIn 0.2s ease"
 };
 
@@ -820,9 +819,9 @@ const closeBottomSheetBtnStyle = {
 };
 
 const commentsListStyle = {
-  flex: 1, overflowY: "auto", padding: "16px 20px",
+  flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 20px",
   display: "flex", flexDirection: "column", gap: "20px",
-  overscrollBehavior: "contain", WebkitOverflowScrolling: "touch"
+  overscrollBehavior: "contain", overscrollBehaviorY: "contain", WebkitOverflowScrolling: "touch", touchAction: "pan-y"
 };
 
 const commentItemStyle = { display: "flex", gap: "12px", alignItems: "flex-start" };

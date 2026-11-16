@@ -69,8 +69,21 @@ body {
     overflow: visible !important;
     overflow-x: clip !important;
   }
-  body.overlay-scroll-locked {
+  html.overlay-scroll-locked {
     overflow: hidden !important;
+    height: 100% !important;
+    overscroll-behavior: none !important;
+  }
+  body.overlay-scroll-locked {
+    position: fixed !important;
+    top: var(--scroll-lock-top, 0px) !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 100dvh !important;
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
   }
 }
 

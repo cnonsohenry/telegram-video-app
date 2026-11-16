@@ -18,6 +18,7 @@ import DiscoverCreatorsModal from "../components/DiscoverCreatorsModal";
 import StoryAvatar from "../components/StoryAvatar";
 import StoryHighlightsTray from "../components/StoryHighlightsTray";
 import FeedPost from "../components/FeedPost";
+import { isBackgroundScrollLocked } from "../utils/scrollLock";
 import PostOptionsModal from "../components/PostOptionsModal";
 import ReportModal from "../components/ReportModal";
 import FollowListModal from "../components/FollowListModal";
@@ -656,7 +657,7 @@ export default function Profile({
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && !isActive) return;
+      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
       const currentY = isDesktop
         ? (scrollContainerRef.current?.scrollTop || 0)
         : (window.scrollY || document.documentElement.scrollTop || 0);

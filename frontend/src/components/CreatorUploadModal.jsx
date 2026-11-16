@@ -46,17 +46,12 @@ export default function CreatorUploadModal({
 
   useEffect(() => {
     if (isOpen) {
-      document.body.style.overflow = "hidden";
       setIsVip(defaultCategory === "premium");
       setShowAudienceMenu(false);
       setErrorMessage("");
     } else {
-      document.body.style.overflow = "";
       handleReset();
     }
-    return () => {
-      document.body.style.overflow = "";
-    };
   }, [isOpen, defaultCategory]);
 
   // Clean up video object URL
@@ -822,20 +817,23 @@ export default function CreatorUploadModal({
 const backdropContainerStyle = {
   position: "fixed",
   inset: 0,
+  height: "100dvh",
+  minHeight: "100%",
   zIndex: 1000120,
-  backgroundColor: "rgba(0, 0, 0, 0.85)",
-  backdropFilter: "blur(6px)",
+  backgroundColor: "#09090b",
   display: "flex",
   alignItems: "flex-start",
   justifyContent: "center",
   overflowY: "auto",
-  animation: "fadeIn 0.15s ease-out"
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
+  touchAction: "pan-y"
 };
 
 const modalWindowStyle = {
   width: "100%",
   maxWidth: "600px",
-  minHeight: "100vh",
+  minHeight: "100dvh",
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",

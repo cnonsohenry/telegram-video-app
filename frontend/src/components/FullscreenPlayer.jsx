@@ -17,6 +17,7 @@ import { getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import ReportModal from "./ReportModal";
 import useModalHistory from "../hooks/useModalHistory";
+import { useScrollLock } from "../utils/scrollLock";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
@@ -990,15 +991,9 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     }
   };
 
+  useScrollLock(Boolean(video));
+
   useEffect(() => {
-    const originalStyle = { overflow: document.body.style.overflow, position: document.body.style.position, top: document.body.style.top, width: document.body.style.width };
-    const scrollY = window.scrollY;
-
-    document.body.style.overflow = "hidden";
-    document.body.style.position = "fixed";
-    document.body.style.top = `-${scrollY}px`;
-    document.body.style.width = "100%";
-
     // 🟢 Pause any background feed videos to release HTTP range-request socket locks
     try {
       document.querySelectorAll('video').forEach(el => {
@@ -1007,14 +1002,6 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
         }
       });
     } catch (_) {}
-
-    return () => {
-      document.body.style.overflow = originalStyle.overflow;
-      document.body.style.position = originalStyle.position;
-      document.body.style.top = originalStyle.top;
-      document.body.style.width = originalStyle.width;
-      window.scrollTo(0, scrollY);
-    };
   }, []);
 
   if (!video) return null;

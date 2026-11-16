@@ -1,8 +1,10 @@
 import { useEffect, useRef, useCallback } from "react";
+import { useScrollLock } from "../utils/scrollLock";
 
 /**
  * useModalHistory hook
- * Seamlessly integrates any modal or bottom sheet with browser / phone back button (popstate).
+ * Seamlessly integrates any modal or bottom sheet with browser / phone back button (popstate),
+ * while holding a reference-counted background scroll lock while open.
  * Prevents the phone back button from exiting the app or navigating to the previous page
  * when a modal or action sheet is open.
  *
@@ -12,6 +14,7 @@ import { useEffect, useRef, useCallback } from "react";
  * @returns {function} handleSafeClose - Safe dismissal handler for backdrop, cancel, or X button
  */
 export function useModalHistory(isOpen, onClose, modalKey = "modal") {
+  useScrollLock(Boolean(isOpen));
   const historyPushedRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

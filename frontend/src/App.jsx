@@ -23,6 +23,7 @@ import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "./utils/subscription";
 import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManager";
 import { showToast, promptLogin } from "./utils/toast";
+import { acquireScrollLock, isBackgroundScrollLocked } from "./utils/scrollLock";
 
 export default function App() {
   const [token, setToken] = useState(() => {
@@ -168,7 +169,7 @@ export default function App() {
     }
 
     const prevTab = activeTabRef.current;
-    if (typeof window !== "undefined" && window.innerWidth <= 1024) {
+    if (typeof window !== "undefined" && window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
       tabScrollPositionsRef.current[prevTab] = window.scrollY || 0;
     }
     activeTabRef.current = tabName;
@@ -968,26 +969,52 @@ export default function App() {
     viewingCreator ||
     showDiscoverCreators ||
     messagesModalState.isOpen ||
-    showAuthModal
+    showAuthModal ||
+    loginPromptAction ||
+    emailVerificationState
   );
 
-  useEffect(() => {
-    if (isMobileViewport && hasFullscreenOverlay) {
-      document.body.classList.add("overlay-scroll-locked");
-    } else {
-      document.body.classList.remove("overlay-scroll-locked");
-    }
-    return () => {
-      document.body.classList.remove("overlay-scroll-locked");
-    };
-  }, [isMobileViewport, hasFullscreenOverlay]);
+  const [isGlobalScrollLocked, setIsGlobalScrollLocked] = useState(() => isBackgroundScrollLocked());
 
   useEffect(() => {
-    if (isMobileViewport && !hasFullscreenOverlay) {
+    const syncLockState = (e) => {
+      if (typeof e?.detail?.locked === "boolean") {
+        setIsGlobalScrollLocked(e.detail.locked);
+      } else {
+        setIsGlobalScrollLocked(isBackgroundScrollLocked());
+      }
+    };
+    window.addEventListener("scrollLockChange", syncLockState);
+    return () => window.removeEventListener("scrollLockChange", syncLockState);
+  }, []);
+
+  useEffect(() => {
+    if (!hasFullscreenOverlay) return;
+    const release = acquireScrollLock();
+    return () => release();
+  }, [hasFullscreenOverlay]);
+
+  useEffect(() => {
+    const isOverlayLocked = hasFullscreenOverlay || isGlobalScrollLocked;
+    if (isMobileViewport && !isOverlayLocked) {
       return;
     }
 
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let lastTouchY = 0;
+
+    const handleTouchStart = (e) => {
+      if (e.touches && e.touches.length === 1) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        lastTouchY = e.touches[0].clientY;
+      }
+    };
+
     const preventOverscroll = (e) => {
+      if (!e.touches || e.touches.length > 1) return;
+
       // 🟢 Never block touch gestures inside Admin Dashboard or admin viewports
       if (
         activeTab === "admin" ||
@@ -997,35 +1024,62 @@ export default function App() {
         return;
       }
 
-      // Check if user is touching a scrollable element (by class or inline style)
-      const scrollable = e.target.closest(
-        '.content-area, .admin-sidebar, .admin-table-scroll, .scrollable-content, ' +
-        '[style*="overflow-y: auto"], [style*="overflowY: auto"], [style*="overflow-y:scroll"], [style*="overflowY:scroll"], ' +
-        '[style*="overflow: auto"], [style*="overflow: scroll"], [style*="overflow: hidden auto"], [style*="overflow: auto hidden"]'
-      );
-      if (scrollable) return;
+      if (e.target.closest('input[type="range"]')) {
+        return;
+      }
 
-      // Also inspect computedStyle up the element tree so custom-styled scroll containers are not locked
+      const touch = e.touches[0];
+      const dx = touch.clientX - touchStartX;
+      const totalDy = touch.clientY - touchStartY;
+      const dy = touch.clientY - lastTouchY;
+      lastTouchY = touch.clientY;
+
+      const isHorizontalSwipe = Math.abs(dx) > Math.abs(totalDy) && Math.abs(dx) > 4;
+
+      // Inspect element tree up to document.body (never documentElement) for a container that can actually scroll in this direction
       let el = e.target;
       while (el && el !== document.body && el !== document.documentElement) {
-        if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
-          const style = window.getComputedStyle(el);
+        const style = window.getComputedStyle(el);
+
+        if (isHorizontalSwipe) {
           if (
-            style.overflowY === 'auto' || style.overflowY === 'scroll' ||
-            style.overflowX === 'auto' || style.overflowX === 'scroll'
+            (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+            el.scrollWidth > el.clientWidth + 1
           ) {
             return;
           }
+        } else {
+          if (
+            (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 1
+          ) {
+            // Inside an open overlay on mobile, block overscroll-chaining past top/bottom bounds
+            if (isMobileViewport && isOverlayLocked) {
+              const atTop = el.scrollTop <= 0;
+              const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+              if ((dy > 0 && !atTop) || (dy < 0 && !atBottom) || dy === 0) {
+                return;
+              }
+            } else {
+              return;
+            }
+          }
         }
+
         el = el.parentElement;
       }
 
-      // Block only true non-scrollable bounce touches outside any scrollable view
+      // Block bounce/scroll-chaining that would hit or scroll the background page
       if (e.cancelable) e.preventDefault();
     };
+
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
     document.addEventListener('touchmove', preventOverscroll, { passive: false });
-    return () => document.removeEventListener('touchmove', preventOverscroll);
-  }, [activeTab, isMobileViewport, hasFullscreenOverlay]);
+    return () => {
+      document.removeEventListener('touchstart', handleTouchStart);
+      document.removeEventListener('touchmove', preventOverscroll);
+    };
+  }, [activeTab, isMobileViewport, hasFullscreenOverlay, isGlobalScrollLocked]);
 
   const applyTheme = useCallback((theme) => {
     localStorage.setItem("theme", theme);
