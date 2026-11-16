@@ -358,8 +358,10 @@ export default function Explore({
     forYouPageRef.current = 1;
     setForYouPage(1);
     setHasMoreForYou(true);
-    if (scrollContainerRef.current) {
+    if (window.innerWidth > 1024 && scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
 
@@ -427,6 +429,22 @@ export default function Explore({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  const getScrollY = useCallback(() => {
+    if (isDesktop && scrollContainerRef.current) {
+      return scrollContainerRef.current.scrollTop || 0;
+    }
+    return window.scrollY || document.documentElement.scrollTop || 0;
+  }, [isDesktop]);
+
+  const setScrollY = useCallback((y, smooth = false) => {
+    if (isDesktop && scrollContainerRef.current) {
+      if (smooth) scrollContainerRef.current.scrollTo({ top: y, behavior: "smooth" });
+      else scrollContainerRef.current.scrollTop = y;
+    } else {
+      window.scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
+    }
+  }, [isDesktop]);
+
   // 🟢 Split Footer Broadcast Effects (Hide footer on scroll for both mobile and desktop)
   useEffect(() => {
     if (setHideFooter) setHideFooter(shouldHideUI);
@@ -474,11 +492,12 @@ export default function Explore({
 
   // 🟢 Scroll Listener with Persistent Position Tracking
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+    const target = isDesktop ? scrollContainerRef.current : window;
+    if (!target) return;
 
     const handleScroll = () => {
-      const currentY = container.scrollTop;
+      if (!isDesktop && !isActive) return;
+      const currentY = getScrollY();
 
       if (!isAnyModalOpen && currentY > 0) {
         scrollPositionRef.current = currentY;
@@ -495,40 +514,36 @@ export default function Explore({
       lastScrollY.current = currentY;
     };
 
-    container.addEventListener("scroll", handleScroll, { passive: true });
-    return () => container.removeEventListener("scroll", handleScroll);
-  }, [isAnyModalOpen]);
+    target.addEventListener("scroll", handleScroll, { passive: true });
+    return () => target.removeEventListener("scroll", handleScroll);
+  }, [isAnyModalOpen, isDesktop, isActive, getScrollY]);
 
   // 🟢 Restore scroll position when modals (comments, video, stories) close
   useEffect(() => {
-    if (!isAnyModalOpen && scrollContainerRef.current && scrollPositionRef.current > 0) {
+    if (!isAnyModalOpen && scrollPositionRef.current > 0) {
       const savedY = scrollPositionRef.current;
       requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = savedY;
-        }
+        setScrollY(savedY);
       });
       setTimeout(() => {
-        if (scrollContainerRef.current && Math.abs(scrollContainerRef.current.scrollTop - savedY) > 10) {
-          scrollContainerRef.current.scrollTop = savedY;
+        if (Math.abs(getScrollY() - savedY) > 10) {
+          setScrollY(savedY);
         }
       }, 60);
     }
-  }, [isAnyModalOpen]);
+  }, [isAnyModalOpen, getScrollY, setScrollY]);
 
   // 🟢 Restore scroll position when search modal closes
   useEffect(() => {
     const handleRestoreFromSearch = () => {
-      if (scrollContainerRef.current && scrollPositionRef.current > 0) {
+      if (scrollPositionRef.current > 0) {
         const savedY = scrollPositionRef.current;
         requestAnimationFrame(() => {
-          if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTop = savedY;
-          }
+          setScrollY(savedY);
         });
         setTimeout(() => {
-          if (scrollContainerRef.current && Math.abs(scrollContainerRef.current.scrollTop - savedY) > 10) {
-            scrollContainerRef.current.scrollTop = savedY;
+          if (Math.abs(getScrollY() - savedY) > 10) {
+            setScrollY(savedY);
           }
         }, 60);
       }
@@ -536,22 +551,24 @@ export default function Explore({
 
     window.addEventListener("searchModalClosed", handleRestoreFromSearch);
     return () => window.removeEventListener("searchModalClosed", handleRestoreFromSearch);
-  }, []);
+  }, [getScrollY, setScrollY]);
 
   // 🟢 Wrapped interactions to capture scroll position immediately before opening overlays
   const handleCommentClick = useCallback((video) => {
-    if (scrollContainerRef.current && scrollContainerRef.current.scrollTop > 0) {
-      scrollPositionRef.current = scrollContainerRef.current.scrollTop;
+    const curY = getScrollY();
+    if (curY > 0) {
+      scrollPositionRef.current = curY;
     }
     if (onCommentClick) onCommentClick(video);
-  }, [onCommentClick]);
+  }, [onCommentClick, getScrollY]);
 
   const handleFeedVideoClick = useCallback((video, e) => {
-    if (scrollContainerRef.current && scrollContainerRef.current.scrollTop > 0) {
-      scrollPositionRef.current = scrollContainerRef.current.scrollTop;
+    const curY = getScrollY();
+    if (curY > 0) {
+      scrollPositionRef.current = curY;
     }
     if (onVideoClick) onVideoClick(video, e);
-  }, [onVideoClick]);
+  }, [onVideoClick, getScrollY]);
 
   // 🟢 LOAD FOR YOU FEED (Randomly defaults to: Random Feed, Best of Week, or Most Recent)
   const loadForYouFeed = useCallback(async (isLoadMore = false, cat = selectedCategory, pageOverride = null, modeOverride = null) => {
@@ -895,9 +912,7 @@ export default function Explore({
         forYouPageRef.current = 1;
         setForYouPage(1);
         setHasMoreForYou(true);
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTo({ top: 0 });
-        }
+        setScrollY(0);
         loadForYouFeed(false, selectedCategory, 1, nextMode);
       }
     }
@@ -927,9 +942,7 @@ export default function Explore({
   // 🟢 TAB SWITCHING HANDLER
   const handleTabSwitch = (tab) => {
     if (tab === activeTab) {
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
-      }
+      setScrollY(0, true);
       if (tab === "for_you") {
         const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
         setFeedMode(nextMode);
@@ -962,9 +975,7 @@ export default function Explore({
   useEffect(() => {
     const handleReselect = (e) => {
       if (e.detail === "explore") {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
-        }
+        setScrollY(0, true);
         if (activeTab === "for_you") {
           const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
           setFeedMode(nextMode);
@@ -1318,14 +1329,23 @@ export default function Explore({
   };
 
   return (
-    <div style={{ background: "var(--bg-color)", height: "100vh", overflow: "hidden", position: "relative" }}>
+    <div style={isDesktop ? {
+      background: "var(--bg-color)",
+      height: "100vh",
+      overflow: "hidden",
+      position: "relative"
+    } : {
+      background: "var(--bg-color)",
+      minHeight: "100dvh",
+      position: "relative"
+    }}>
       
       {/* 🟢 MOBILE VIEW (< 1024px) */}
       {!isDesktop && (
-        <div style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}>
+        <div style={{ minHeight: "100dvh", display: "flex", flexDirection: "column", position: "relative" }}>
           {/* Mobile AppHeader / Active Search Header + Two Tabs Overlay */}
           <div style={{
-            position: "absolute",
+            position: "fixed",
             top: 0, left: 0, right: 0,
             zIndex: 1000,
             transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease",
@@ -1552,17 +1572,16 @@ export default function Explore({
 
           {/* Mobile Scrollable Timeline */}
           <div 
-            ref={!isDesktop ? scrollContainerRef : null}
+            ref={null}
             style={{
-              flex: 1,
-              overflowY: "auto",
               paddingTop: "114px",
-              paddingBottom: shouldHideUI ? "0px" : "70px",
+              paddingBottom: shouldHideUI ? "16px" : "80px",
               transition: "padding-bottom 0.3s ease, padding-top 0.2s ease"
             }}
           >
             <PullToRefresh 
-              scrollRef={scrollContainerRef}
+              scrollRef={null}
+              useWindowScroll={true}
               onRefresh={async () => {
                 if (isSearching) {
                   setSearchPage(1);

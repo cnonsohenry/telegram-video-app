@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { RefreshCcw } from 'lucide-react';
 
-export default function PullToRefresh({ onRefresh, children, scrollRef }) {
+export default function PullToRefresh({ onRefresh, children, scrollRef, useWindowScroll = false }) {
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const containerRef = useRef(null);
@@ -18,6 +18,7 @@ export default function PullToRefresh({ onRefresh, children, scrollRef }) {
 
   // Helper to reliably locate the scrollable container element
   const getScrollContainer = () => {
+    if (useWindowScroll) return null;
     if (scrollRef && scrollRef.current) return scrollRef.current;
     if (!containerRef.current) return null;
 

@@ -310,7 +310,9 @@ export default function Profile({
             window.history.back();
           }
         }
-        if (scrollContainerRef.current) {
+        if (window.innerWidth <= 1024) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        } else if (scrollContainerRef.current) {
           scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
         }
       }
@@ -650,11 +652,14 @@ export default function Profile({
 
   // 🟢 Scroll Listener
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+    const target = isDesktop ? scrollContainerRef.current : window;
+    if (!target) return;
 
     const handleScroll = () => {
-      const currentY = container.scrollTop;
+      if (!isDesktop && !isActive) return;
+      const currentY = isDesktop
+        ? (scrollContainerRef.current?.scrollTop || 0)
+        : (window.scrollY || document.documentElement.scrollTop || 0);
 
       if (currentY < 50) {
         setIsUIHidden(false);
@@ -667,9 +672,9 @@ export default function Profile({
       lastScrollY.current = currentY;
     };
 
-    container.addEventListener("scroll", handleScroll, { passive: true });
-    return () => container.removeEventListener("scroll", handleScroll);
-  }, []);
+    target.addEventListener("scroll", handleScroll, { passive: true });
+    return () => target.removeEventListener("scroll", handleScroll);
+  }, [isDesktop, isActive]);
 
   const handleOpenVideo = useCallback(async (video, e) => {
     if (e && typeof e.preventDefault === "function") {
@@ -679,9 +684,9 @@ export default function Profile({
     if (!video) return;
 
     if (video.is_group && !activeGroup) {
-      if (scrollContainerRef.current) {
-        scrollPositionRef.current = scrollContainerRef.current.scrollTop;
-      }
+      scrollPositionRef.current = isDesktop
+        ? (scrollContainerRef.current?.scrollTop || 0)
+        : (window.scrollY || document.documentElement.scrollTop || 0);
 
       try {
         const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`);
@@ -704,8 +709,10 @@ export default function Profile({
           window.location.href
         );
         
-        if (scrollContainerRef.current) {
+        if (isDesktop && scrollContainerRef.current) {
           scrollContainerRef.current.scrollTop = 0;
+        } else {
+          window.scrollTo(0, 0);
         }
       } catch (err) {
         showToast("🚨 Failed to load album contents.", "error");
@@ -762,14 +769,16 @@ export default function Profile({
   }, [user, activeTab, setActiveVideo, activeGroup, isDesktop]); 
 
   useEffect(() => {
-    if (!activeGroup && scrollContainerRef.current) {
+    if (!activeGroup) {
       requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
+        if (isDesktop && scrollContainerRef.current) {
           scrollContainerRef.current.scrollTop = scrollPositionRef.current;
+        } else if (!isDesktop) {
+          window.scrollTo(0, scrollPositionRef.current || 0);
         }
       });
     }
-  }, [activeGroup]);
+  }, [activeGroup, isDesktop]);
 
   const handleShareProfile = () => {
     const shareUrl = `${window.location.origin}/?creator=${user?.username}`;
@@ -1729,16 +1738,16 @@ export default function Profile({
         </div>
       ) : (
         <div
-          ref={scrollContainerRef} 
+          ref={null} 
           style={{ 
             ...containerStyle, 
             paddingTop: "0", 
             paddingLeft: "0",
             paddingRight: "0",
-            paddingBottom: shouldHideUI ? "0px" : "75px",
+            paddingBottom: shouldHideUI ? "16px" : "80px",
             transition: "padding-bottom 0.3s ease",
-            overflowY: "auto",  
-            height: "100vh"     
+            minHeight: "100dvh",
+            overflowX: "clip"
           }}
         >
           {/* TOP NAV BAR (Mobile) */}
@@ -1794,7 +1803,7 @@ export default function Profile({
           </div>
 
           {/* Profile Body with Pull to Refresh */}
-          <PullToRefresh scrollRef={scrollContainerRef} onRefresh={handleRefresh}>
+          <PullToRefresh scrollRef={null} useWindowScroll={true} onRefresh={handleRefresh}>
             {renderProfileBody()}
           </PullToRefresh>
         </div>
@@ -1976,7 +1985,7 @@ const containerStyle = {
   background: "var(--bg-color)", 
   color: "#f5f5f5", 
   position: "relative", 
-  overflowX: "hidden" 
+  overflowX: "clip" 
 };
 
 // 🌟 DESKTOP 3-COLUMN LAYOUT STYLES (Twitter/X Inspired)

@@ -138,6 +138,10 @@ export default function App() {
 
   // 🟢 THE FIX: App Height Lock Architecture (With resilient 100dvh fallback for tab wakeups)
   const windowWidth = useRef(typeof window !== "undefined" ? window.innerWidth : 0);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 1024 : true
+  );
+  const tabScrollPositionsRef = useRef({ home: 0, explore: 0, profile: 0, admin: 0 });
   const [appHeight, setAppHeight] = useState(() => {
     if (typeof window !== "undefined" && window.innerHeight > 0) {
       return `${window.innerHeight}px`;
@@ -164,8 +168,18 @@ export default function App() {
     }
 
     const prevTab = activeTabRef.current;
+    if (typeof window !== "undefined" && window.innerWidth <= 1024) {
+      tabScrollPositionsRef.current[prevTab] = window.scrollY || 0;
+    }
     activeTabRef.current = tabName;
     setActiveTab(tabName);
+
+    if (typeof window !== "undefined" && window.innerWidth <= 1024) {
+      const targetScrollY = tabScrollPositionsRef.current[tabName] || 0;
+      requestAnimationFrame(() => {
+        window.scrollTo(0, targetScrollY);
+      });
+    }
 
     // 🟢 Close any active overlays when switching footer tabs
     if (activeVideoRef.current) {
@@ -845,6 +859,7 @@ export default function App() {
       if (force || w !== windowWidth.current || !isInputFocused) {
         setAppHeight(`${h}px`);
         windowWidth.current = w;
+        setIsMobileViewport(w <= 1024);
       }
     };
 
@@ -945,7 +960,33 @@ export default function App() {
     }
   }, [isAdFreeZone]);
 
+  const hasFullscreenOverlay = Boolean(
+    activeVideo ||
+    activeCommentVideo ||
+    showPaywall ||
+    activeLegalPage ||
+    viewingCreator ||
+    showDiscoverCreators ||
+    messagesModalState.isOpen ||
+    showAuthModal
+  );
+
   useEffect(() => {
+    if (isMobileViewport && hasFullscreenOverlay) {
+      document.body.classList.add("overlay-scroll-locked");
+    } else {
+      document.body.classList.remove("overlay-scroll-locked");
+    }
+    return () => {
+      document.body.classList.remove("overlay-scroll-locked");
+    };
+  }, [isMobileViewport, hasFullscreenOverlay]);
+
+  useEffect(() => {
+    if (isMobileViewport && !hasFullscreenOverlay) {
+      return;
+    }
+
     const preventOverscroll = (e) => {
       // 🟢 Never block touch gestures inside Admin Dashboard or admin viewports
       if (
@@ -984,7 +1025,7 @@ export default function App() {
     };
     document.addEventListener('touchmove', preventOverscroll, { passive: false });
     return () => document.removeEventListener('touchmove', preventOverscroll);
-  }, [activeTab]);
+  }, [activeTab, isMobileViewport, hasFullscreenOverlay]);
 
   const applyTheme = useCallback((theme) => {
     localStorage.setItem("theme", theme);
@@ -1221,7 +1262,13 @@ export default function App() {
   };
 
   return (
-    <div style={{ 
+    <div style={isMobileViewport ? {
+      minHeight: "100dvh",
+      width: "100%",
+      backgroundColor: "var(--bg-color)",
+      color: "#d4d4d8",
+      overflowX: "clip"
+    } : { 
       height: appHeight && appHeight !== "0px" ? appHeight : "100dvh",
       minHeight: "100%",
       width: '100vw', 
@@ -1234,14 +1281,21 @@ export default function App() {
       left: 0
     }}>
       <main 
-        style={{ 
+        style={isMobileViewport ? {
+          position: "relative",
+          width: "100%",
+          minHeight: "100dvh"
+        } : { 
           position: 'relative',
           width: '100%',
           height: '100%',
           paddingBottom: "0px",
         }}
       > 
-        <div style={{ 
+        <div style={isMobileViewport ? {
+          display: activeTab === "home" ? "block" : "none",
+          width: "100%"
+        } : { 
           ...slideContainerStyle,
           transform: activeTab === "home" ? "translateX(0)" : "translateX(-100%)",
           opacity: activeTab === "home" ? 1 : 0,
@@ -1249,6 +1303,7 @@ export default function App() {
         }}>
           <Home 
             user={user} 
+            isActive={activeTab === "home"}
             onProfileClick={() => handleTabSwitch("profile")}
             setHideFooter={handleHomeHideFooter} // 🟢 UPDATED
             setActiveVideo={handleSetActiveVideo}
@@ -1257,7 +1312,10 @@ export default function App() {
           />
         </div>
 
-        <div style={{ 
+        <div style={isMobileViewport ? {
+          display: activeTab === "explore" ? "block" : "none",
+          width: "100%"
+        } : { 
           ...slideContainerStyle,
           transform: activeTab === "explore" ? "translateX(0)" : (activeTab === "home" ? "translateX(100%)" : "translateX(-100%)"),
           opacity: activeTab === "explore" ? 1 : 0,
@@ -1277,7 +1335,10 @@ export default function App() {
           />
         </div>
         
-        <div style={{ 
+        <div style={isMobileViewport ? {
+          display: activeTab === "profile" ? "block" : "none",
+          width: "100%"
+        } : { 
           ...slideContainerStyle,
           transform: activeTab === "profile" ? "translateX(0)" : "translateX(100%)",
           opacity: activeTab === "profile" ? 1 : 0,

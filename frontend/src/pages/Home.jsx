@@ -16,7 +16,7 @@ const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
 const CATEGORY_FEED_MODES = ["random", "weekly_best", "recent"];
 
-export default function Home({ user, onProfileClick, setHideFooter, setActiveVideo, setShowPaywall, onCreatorClick }) {
+export default function Home({ user, isActive = true, onProfileClick, setHideFooter, setActiveVideo, setShowPaywall, onCreatorClick }) {
   // 🟢 Initialize category tab from URL search params (?cat=baddies, ?cat=knacks, etc.) or random default
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -392,11 +392,25 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
     }
   }, [videos, currentCategory, loading, updateCache, isVideosFresh]);
 
-  const scrollToTop = useCallback(() => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+  const getScrollY = useCallback(() => {
+    if (isDesktop && scrollContainerRef.current) {
+      return scrollContainerRef.current.scrollTop || 0;
     }
-  }, []);
+    return window.scrollY || document.documentElement.scrollTop || 0;
+  }, [isDesktop]);
+
+  const setScrollY = useCallback((y, smooth = false) => {
+    if (isDesktop && scrollContainerRef.current) {
+      if (smooth) scrollContainerRef.current.scrollTo({ top: y, behavior: "smooth" });
+      else scrollContainerRef.current.scrollTop = y;
+    } else {
+      window.scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
+    }
+  }, [isDesktop]);
+
+  const scrollToTop = useCallback(() => {
+    setScrollY(0, true);
+  }, [setScrollY]);
 
   const handleCloseGroup = useCallback(() => {
     activeGroupRef.current = null;
@@ -630,9 +644,7 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
     if (!video) return;
 
     if (video.is_group && !activeGroup) {
-      if (scrollContainerRef.current) {
-        scrollPositionRef.current = scrollContainerRef.current.scrollTop;
-      }
+      scrollPositionRef.current = getScrollY();
 
       try {
         const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`);
@@ -656,9 +668,7 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
           window.location.href
         );
         
-        if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTop = 0;
-        }
+        setScrollY(0);
 
       } catch (err) {
         showToast("🚨 Failed to load album contents.", "error");
@@ -702,14 +712,12 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
   }, [user, unlockedVideos, activeGroup]);
   
   useEffect(() => {
-    if (!activeGroup && scrollContainerRef.current) {
+    if (!activeGroup) {
       requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = scrollPositionRef.current;
-        }
+        setScrollY(scrollPositionRef.current);
       });
     }
-  }, [activeGroup]);
+  }, [activeGroup, setScrollY]);
 
   useEffect(() => {
     if (loading || videos.length === 0) return;
@@ -740,11 +748,12 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
   }, [activeTab, loading, videos, videoCache, updateCache, fetchLimit, trendsTimeframe]);
 
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+    const target = isDesktop ? scrollContainerRef.current : window;
+    if (!target) return;
 
     const handleScroll = () => {
-      const currentY = container.scrollTop;
+      if (!isDesktop && !isActive) return;
+      const currentY = getScrollY();
       setShowScrollTop(prev => {
         const next = currentY > 400;
         return prev !== next ? next : prev;
@@ -761,9 +770,9 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
       lastScrollY.current = currentY;
     };
 
-    container.addEventListener("scroll", handleScroll, { passive: true });
-    return () => container.removeEventListener("scroll", handleScroll);
-  }, []);
+    target.addEventListener("scroll", handleScroll, { passive: true });
+    return () => target.removeEventListener("scroll", handleScroll);
+  }, [isDesktop, isActive, getScrollY]);
 
   useEffect(() => {
     setHideFooter(shouldHideUI);
@@ -880,10 +889,17 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
   }, [actualVideosToDisplay]);
 
   return (
-    <div style={{ background: "var(--bg-color)", minHeight: "100vh", display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}>
+    <div style={{
+      background: "var(--bg-color)",
+      minHeight: "100dvh",
+      display: "flex",
+      flexDirection: "column",
+      overflow: isDesktop ? "hidden" : "visible",
+      position: "relative"
+    }}>
       
       <div style={{
-        position: isDesktop ? "fixed" : "absolute",
+        position: "fixed",
         top: 0, left: 0, right: 0,
         height: isDesktop ? "70px" : "auto",
         zIndex: 1000,
@@ -982,18 +998,22 @@ export default function Home({ user, onProfileClick, setHideFooter, setActiveVid
         )}
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <PullToRefresh scrollRef={scrollContainerRef} onRefresh={handleRefresh}>
+          <PullToRefresh scrollRef={isDesktop ? scrollContainerRef : null} useWindowScroll={!isDesktop} onRefresh={handleRefresh}>
             <div 
-            ref={scrollContainerRef}
+            ref={isDesktop ? scrollContainerRef : null}
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            style={{ 
+            style={isDesktop ? { 
               touchAction: "pan-y", 
               overscrollBehaviorY: "contain", 
               overflowAnchor: "none",
               height: "100vh", 
               overflowY: "auto", 
-              paddingBottom: "0px", // 🟢 Fixed: No more shrinking scroll space
+              paddingBottom: "0px",
+            } : {
+              touchAction: "pan-y",
+              overflowAnchor: "none",
+              minHeight: "100dvh"
             }}>
               <div style={{ 
                  paddingTop: isDesktop ? "90px" : "115px", 

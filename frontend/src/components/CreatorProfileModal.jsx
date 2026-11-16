@@ -1540,7 +1540,18 @@ export default function CreatorProfileModal({
   );
 
   return (
-    <div style={{ ...containerStyle, zIndex: zIndex || 1000040 }}>
+    <div
+      ref={!isDesktop ? mobileScrollRef : null}
+      onScroll={!isDesktop ? handleProfileScroll : undefined}
+      style={{
+        ...containerStyle,
+        zIndex: zIndex || 1000040,
+        overflow: isDesktop ? "hidden" : undefined,
+        overflowY: isDesktop ? "hidden" : "auto",
+        overflowX: "clip",
+        overscrollBehaviorY: "contain"
+      }}
+    >
       {isDesktop ? (
         <div style={desktopContainerStyle}>
           <div style={desktopInnerWrapperStyle}>
@@ -1704,7 +1715,7 @@ export default function CreatorProfileModal({
               <button onClick={onClose} style={errorBackBtnStyle}>Back to Feed</button>
             </div>
           ) : (
-            <div ref={mobileScrollRef} style={scrollContentStyle} onScroll={handleProfileScroll}>
+            <div style={scrollContentStyle}>
               <PullToRefresh scrollRef={mobileScrollRef} onRefresh={handleRefresh}>
                 <div style={profileInnerContainer}>
                   {renderProfileBody()}
@@ -1992,7 +2003,6 @@ const containerStyle = {
   backgroundColor: "#09090b",
   display: "flex",
   flexDirection: "column",
-  overflow: "hidden",
   animation: "creatorModalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards"
 };
 
@@ -2002,8 +2012,12 @@ const topNavStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  backgroundColor: "#09090b",
+  backgroundColor: "rgba(9, 9, 11, 0.94)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
   borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  position: "sticky",
+  top: 0,
   zIndex: 100,
   flexShrink: 0
 };
@@ -2041,7 +2055,7 @@ const navBtnStyle = {
   touchAction: "manipulation"
 };
 const topNavNameStyle = { fontWeight: "700", fontSize: "16px", color: "#d4d4d8" };
-const scrollContentStyle = { flex: 1, overflowY: "auto", paddingBottom: "60px" };
+const scrollContentStyle = { paddingBottom: "60px" };
 
 const profileInnerContainer = {
   maxWidth: "935px",
