@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { 
   X, Film, Lock, Globe, Sparkles, AlertCircle, 
   CheckCircle2, Loader2, Video, ChevronDown, Check,
@@ -434,7 +435,7 @@ export default function CreatorUploadModal({
   const isUploading = uploadStatus === "uploading" || uploadStatus === "processing";
   const canPost = videoFile && !isUploading && !(isVip && currentSubPrice <= 0);
 
-  return (
+  return createPortal(
     <div style={backdropContainerStyle}>
       <div style={modalWindowStyle}>
         
@@ -812,7 +813,8 @@ export default function CreatorUploadModal({
         )}
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -820,7 +822,7 @@ export default function CreatorUploadModal({
 const backdropContainerStyle = {
   position: "fixed",
   inset: 0,
-  zIndex: 100000,
+  zIndex: 1000120,
   backgroundColor: "rgba(0, 0, 0, 0.85)",
   backdropFilter: "blur(6px)",
   display: "flex",

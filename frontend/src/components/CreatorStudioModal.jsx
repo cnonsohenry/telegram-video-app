@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   Users,
@@ -236,7 +237,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     }
   };
 
-  return (
+  return createPortal(
     <div style={fullscreenContainerStyle}>
       {/* TOP NAVIGATION HEADER (Instagram Professional Dashboard Style) */}
       <div style={navBarStyle}>
@@ -979,7 +980,8 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
           to { transform: translateY(0); }
         }
       `}</style>
-    </div>
+    </div>,
+    document.body
   );
 }
 

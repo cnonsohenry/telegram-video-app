@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   User,
@@ -470,7 +471,7 @@ export default function SettingsView({
     about: "About and guidelines"
   };
 
-  return (
+  return createPortal(
     <div style={containerStyle}>
       {/* TOP NAVIGATION HEADER */}
       <div style={navBarStyle}>
@@ -1298,7 +1299,8 @@ export default function SettingsView({
           to { opacity: 1; transform: scale(1) translateY(0); }
         }
       `}</style>
-    </div>
+    </div>,
+    document.body
   );
 }
 

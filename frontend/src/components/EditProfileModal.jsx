@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   Camera,
@@ -206,7 +207,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
     cover: "Profile cover"
   };
 
-  return (
+  return createPortal(
     <div style={fullscreenContainerStyle}>
       {/* TOP NAVIGATION BAR */}
       <div style={topNavStyle}>
@@ -642,7 +643,8 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
           to { opacity: 1; transform: translateX(0); }
         }
       `}</style>
-    </div>
+    </div>,
+    document.body
   );
 }
 

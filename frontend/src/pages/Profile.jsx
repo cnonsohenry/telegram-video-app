@@ -321,13 +321,13 @@ export default function Profile({
 
   // 🟢 Footer broadcast logic
   useEffect(() => {
-    if (currentView === "settings") {
+    if (currentView === "settings" || isAnyModalOpen) {
       setHideFooter(true);
     } else {
       setHideFooter(shouldHideUI);
     }
     return () => setHideFooter(false);
-  }, [currentView, shouldHideUI, setHideFooter]);
+  }, [currentView, isAnyModalOpen, shouldHideUI, setHideFooter]);
 
   useEffect(() => {
     setActiveGroup(null);

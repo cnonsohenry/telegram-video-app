@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   Sparkles,
@@ -365,7 +366,7 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
     }
   };
 
-  return (
+  return createPortal(
     <div style={fullscreenContainerStyle}>
       {/* Top Navigation Bar */}
       <div style={topNavStyle}>
@@ -945,7 +946,8 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
