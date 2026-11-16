@@ -1,9 +1,18 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { 
-  ArrowLeft, X, Sparkles, Users, DollarSign, Heart, Eye, ThumbsUp, 
-  MessageCircle, Settings, Calendar, Lock, 
-  CheckCircle2, Clock, TrendingUp, Edit3, Save, ExternalLink, 
-  Loader2, AlertCircle, ShieldCheck, Plus, UploadCloud, Trash2
+import {
+  ArrowLeft,
+  Users,
+  DollarSign,
+  Heart,
+  Eye,
+  Film,
+  ChevronRight,
+  Plus,
+  ExternalLink,
+  CheckCircle2,
+  Loader2,
+  AlertCircle,
+  Trash2
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { APP_CONFIG } from "../config";
@@ -12,19 +21,33 @@ import { showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 
+function formatCompact(num) {
+  const n = Number(num || 0);
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  return n.toLocaleString();
+}
+
 export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "creatorStudio");
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeSubView, setActiveSubView] = useState(null); // null | 'subscribers' | 'tips' | 'videos' | 'pricing'
+  const handleCloseSubView = useModalHistory(
+    Boolean(isOpen && activeSubView),
+    () => setActiveSubView(null),
+    "creatorStudioSub"
+  );
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [data, setData] = useState(null);
 
-  // Upload modal state
+  // Upload & Delete modal state
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadDefaultCategory, setUploadDefaultCategory] = useState("community");
+  const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(null);
   const [deletingMessageId, setDeletingMessageId] = useState(null);
 
-  // Settings form state
+  // Pricing & Profile form state
   const [editPrice, setEditPrice] = useState(0);
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editCategory, setEditCategory] = useState("Creator");
@@ -44,7 +67,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
       });
 
       if (!res.ok) {
-        const errData = await res.json();
+        const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || "Failed to load studio data");
       }
 
@@ -65,7 +88,11 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setActiveSubView(null);
+      setConfirmDeleteVideo(null);
+      return;
+    }
     document.body.style.overflow = "hidden";
     fetchStudioInsights();
 
@@ -74,30 +101,39 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     };
   }, [isOpen, fetchStudioInsights]);
 
-  const handleDeleteVideo = async (messageId) => {
-    if (!window.confirm("Are you sure you want to delete this video? This cannot be undone.")) return;
+  const handleConfirmDeleteVideo = async () => {
+    if (!confirmDeleteVideo) return;
+    const messageId = confirmDeleteVideo.message_id || confirmDeleteVideo.id;
     setDeletingMessageId(messageId);
     try {
       const token = localStorage.getItem("token");
-      let res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/videos/${encodeURIComponent(messageId)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!res.ok) {
-        res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/video/${encodeURIComponent(messageId)}`, {
+      let res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/videos/${encodeURIComponent(messageId)}`,
+        {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` }
-        });
-      }
-      const data = await res.json().catch(() => ({}));
+        }
+      );
       if (!res.ok) {
-        throw new Error(data.error || "Failed to delete video");
+        res = await fetch(
+          `${APP_CONFIG.apiUrl}/api/admin/video/${encodeURIComponent(messageId)}`,
+          {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` }
+          }
+        );
       }
-      setData(prev => {
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resData.error || "Failed to delete video");
+      }
+      setData((prev) => {
         if (!prev) return prev;
         return {
           ...prev,
-          top_videos: prev.top_videos.filter(v => String(v.message_id || v.id) !== String(messageId)),
+          top_videos: (prev.top_videos || []).filter(
+            (v) => String(v.message_id || v.id) !== String(messageId)
+          ),
           stats: {
             ...prev.stats,
             posts_count: Math.max(0, (prev.stats?.posts_count || 1) - 1)
@@ -105,15 +141,14 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
         };
       });
       window.dispatchEvent(new CustomEvent("videoDeleted", { detail: messageId }));
-      showToast(data.message || "Video deleted successfully", "success");
+      showToast(resData.message || "Video deleted successfully", "success");
+      setConfirmDeleteVideo(null);
     } catch (err) {
       showToast(err.message || "Failed to delete video", "error");
     } finally {
       setDeletingMessageId(null);
     }
   };
-
-  if (!isOpen) return null;
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
@@ -137,15 +172,17 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
         })
       });
 
-      const updated = await res.json();
+      const updated = await res.json().catch(() => ({}));
       if (!res.ok || !updated.success) {
         throw new Error(updated.error || "Failed to update settings");
       }
 
       setSettingsSuccess(true);
+      showToast("Creator settings updated", "success");
       if (onUpdateUser) {
         onUpdateUser(updated.user);
       }
+      fetchStudioInsights();
       setTimeout(() => setSettingsSuccess(false), 3000);
     } catch (err) {
       setError(err.message);
@@ -154,609 +191,672 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     }
   };
 
+  if (!isOpen) return null;
+
   const stats = data?.stats || {};
   const creator = data?.creator || user || {};
+  const subscribersList = data?.subscribers || [];
+  const tipsList = data?.tips || [];
+  const videosList = data?.top_videos || [];
+
+  const mrrValue = Number(stats.estimated_mrr ?? stats.estimated_mrr_ngn ?? 0);
+  const tipsTotal = Number(stats.tips_total ?? stats.tips_total_ngn ?? 0);
+  const subRevenue = Number(stats.subscription_revenue_usd || 0);
+  const monthlyRate = Number(creator.subscription_price || 0);
+
+  const subViewTitles = {
+    subscribers: "VIP subscribers",
+    tips: "Fan tips and gifts",
+    videos: "Content performance",
+    pricing: "Monetization and pricing"
+  };
+
+  const handleBackNavigation = () => {
+    if (activeSubView) {
+      handleCloseSubView();
+    } else {
+      handleSafeClose();
+    }
+  };
+
+  const handleOpenPublicProfile = () => {
+    const uname = creator.username;
+    const steps = (window.history.state?.creatorStudioSub ? 1 : 0) + (window.history.state?.creatorStudio ? 1 : 0);
+    setActiveSubView(null);
+    if (steps > 1) {
+      window.history.go(-steps);
+      onClose();
+    } else {
+      handleSafeClose();
+    }
+    if (uname) {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: uname }));
+      }, 70);
+    }
+  };
 
   return (
     <div style={fullscreenContainerStyle}>
-      {/* Top Navbar */}
-      <div style={topNavStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <button onClick={handleSafeClose} style={navBackBtnStyle} aria-label="Back">
-            <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+      {/* TOP NAVIGATION HEADER (Instagram Professional Dashboard Style) */}
+      <div style={navBarStyle}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1 }}>
+          <button onClick={handleBackNavigation} style={navBackBtnStyle} aria-label="Back">
+            <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
           </button>
-          <div style={studioLogoBadgeStyle}>
-            <Sparkles size={18} color="#FFD700" />
-          </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <h2 style={studioTitleStyle}>{creator.display_name || creator.username} Studio</h2>
-              {creator.is_verified && <TwitterVerifiedBadge size={16} style={{ flexShrink: 0 }} />}
+              <h2 style={headerTitleStyle}>
+                {activeSubView ? subViewTitles[activeSubView] : "Professional dashboard"}
+              </h2>
+              {!activeSubView && creator.is_verified && (
+                <TwitterVerifiedBadge size={16} style={{ flexShrink: 0 }} />
+              )}
             </div>
-            <span style={studioSubtitleStyle}>Creator Monetization & Fan Intelligence</span>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <button 
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+          <button
+            type="button"
             onClick={() => {
               setUploadDefaultCategory("community");
               setShowUploadModal(true);
-            }} 
-            style={{
-              ...previewBtnStyle,
-              background: "linear-gradient(135deg, #00aff0, #0088cc)",
-              borderColor: "transparent",
-              color: "#d4d4d8",
-              fontWeight: "700"
             }}
-            title="Upload video"
+            style={headerActionPillStyle}
+            title="Upload video or reel"
           >
-            <Plus size={15} />
-            <span>Upload Video</span>
+            <Plus size={18} strokeWidth={2.5} color="#09090b" />
+            <span>Create</span>
           </button>
-          <button 
-            onClick={() => {
-              handleSafeClose();
-              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: creator.username }));
-            }} 
-            style={previewBtnStyle}
-            title="Preview public profile"
+
+          <button
+            type="button"
+            onClick={handleOpenPublicProfile}
+            style={headerIconCircleStyle}
+            title="View public profile"
+            aria-label="View public profile"
           >
-            <ExternalLink size={15} />
-            <span className="hide-on-mobile">Public Profile</span>
+            <ExternalLink size={18} strokeWidth={2.2} color="#f4f4f5" />
           </button>
         </div>
       </div>
 
-        {/* Tab Navigation */}
-        <div style={tabsBarStyle}>
-          <button 
-            onClick={() => setActiveTab("overview")} 
-            style={{ ...tabBtnStyle, borderBottomColor: activeTab === "overview" ? "var(--primary-color)" : "transparent", color: activeTab === "overview" ? "#d4d4d8" : "#8e8e93" }}
-          >
-            <TrendingUp size={16} />
-            <span>Overview</span>
-          </button>
-          <button 
-            onClick={() => setActiveTab("subscribers")} 
-            style={{ ...tabBtnStyle, borderBottomColor: activeTab === "subscribers" ? "var(--primary-color)" : "transparent", color: activeTab === "subscribers" ? "#d4d4d8" : "#8e8e93" }}
-          >
-            <Users size={16} />
-            <span>VIP Fans ({stats.active_subscribers || 0})</span>
-          </button>
-          <button 
-            onClick={() => setActiveTab("tips")} 
-            style={{ ...tabBtnStyle, borderBottomColor: activeTab === "tips" ? "var(--primary-color)" : "transparent", color: activeTab === "tips" ? "#d4d4d8" : "#8e8e93" }}
-          >
-            <Heart size={16} />
-            <span>Tips ({stats.tips_count || 0})</span>
-          </button>
-          <button 
-            onClick={() => setActiveTab("videos")} 
-            style={{ ...tabBtnStyle, borderBottomColor: activeTab === "videos" ? "var(--primary-color)" : "transparent", color: activeTab === "videos" ? "#d4d4d8" : "#8e8e93" }}
-          >
-            <Eye size={16} />
-            <span>Content ({stats.posts_count || 0})</span>
-          </button>
-          <button 
-            onClick={() => setActiveTab("settings")} 
-            style={{ ...tabBtnStyle, borderBottomColor: activeTab === "settings" ? "var(--primary-color)" : "transparent", color: activeTab === "settings" ? "#d4d4d8" : "#8e8e93" }}
-          >
-            <Settings size={16} />
-            <span>Pricing & Rates</span>
-          </button>
-        </div>
-
-        {/* Body Content */}
-        <div style={contentAreaStyle}>
+      {/* SCROLLABLE BODY */}
+      <div className="custom-scrollbar" style={scrollAreaStyle}>
+        <div style={innerWrapperStyle}>
           {loading ? (
             <div style={loaderCenterStyle}>
-              <Loader2 size={36} className="animate-spin" color="var(--primary-color)" />
-              <span style={{ marginTop: "14px", color: "#8e8e93", fontSize: "14px" }}>Loading studio insights...</span>
+              <Loader2 size={32} className="animate-spin" color="#e11d48" />
+              <span style={{ marginTop: "12px", color: "#a1a1aa", fontSize: "14px", fontWeight: "500" }}>
+                Loading insights...
+              </span>
             </div>
-          ) : error ? (
+          ) : error && !data ? (
             <div style={errorCenterStyle}>
-              <AlertCircle size={36} color="#ff3b30" />
-              <p style={{ color: "#d4d4d8", marginTop: "10px", fontSize: "14px" }}>{error}</p>
+              <AlertCircle size={34} color="#f43f5e" />
+              <p style={{ color: "#f4f4f5", marginTop: "10px", fontSize: "14.5px", fontWeight: "600" }}>
+                {error}
+              </p>
+              <button onClick={fetchStudioInsights} style={retryBtnStyle}>
+                Try again
+              </button>
             </div>
-          ) : (
-            <>
-              {/* TAB 1: OVERVIEW */}
-              {activeTab === "overview" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
-                  {/* KPI Cards Grid */}
-                  <div style={kpiGridStyle}>
-                    <div style={kpiCardStyle}>
-                      <div style={kpiIconBox("rgba(225, 29, 72, 0.15)", "#f43f5e")}>
-                        <DollarSign size={22} />
-                      </div>
-                      <span style={kpiLabelStyle}>Active Sub Revenue</span>
-                      <div style={kpiValueStyle}>
-                        ${(stats.subscription_revenue_usd || 0).toFixed(2)}{" "}
-                        <span style={{ fontSize: "12px", color: "#8e8e93", fontWeight: "500" }}>USD</span>
-                      </div>
-                      <span style={kpiSubtextStyle}>From crypto-confirmed subscriptions</span>
-                    </div>
-
-                    <div style={kpiCardStyle}>
-                      <div style={kpiIconBox("rgba(249, 24, 128, 0.15)", "#f91880")}>
-                        <Heart size={22} />
-                      </div>
-                      <span style={kpiLabelStyle}>Fan Tips Received</span>
-                      <div style={kpiValueStyle}>
-                        ${(stats.tips_total ?? stats.tips_total_ngn ?? 0).toLocaleString()}
-                      </div>
-                      <span style={kpiSubtextStyle}>{stats.tips_count || 0} supporters tipped</span>
-                    </div>
-
-                    <div style={kpiCardStyle}>
-                      <div style={kpiIconBox("rgba(0, 175, 240, 0.15)", "#00aff0")}>
-                        <Users size={22} />
-                      </div>
-                      <span style={kpiLabelStyle}>Active VIP Subscribers</span>
-                      <div style={kpiValueStyle}>{stats.active_subscribers || 0}</div>
-                      <span style={kpiSubtextStyle}>
-                        Monthly Rate: ${Number(creator.subscription_price || 0).toLocaleString()}/mo
-                      </span>
-                    </div>
-
-                    <div style={kpiCardStyle}>
-                      <div style={kpiIconBox("rgba(243, 186, 47, 0.15)", "#F3BA2F")}>
-                        <Eye size={22} />
-                      </div>
-                      <span style={kpiLabelStyle}>Channel Views</span>
-                      <div style={kpiValueStyle}>
-                        {(stats.total_views || 0).toLocaleString()}
-                      </div>
-                      <span style={kpiSubtextStyle}>{stats.total_likes || 0} total likes</span>
-                    </div>
-                  </div>
-
-                  {/* Monthly Run Rate Banner */}
-                  <div style={runRateCardStyle}>
-                    <div>
-                      <span style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "1px", color: "#8e8e93", fontWeight: "700" }}>
-                        Projected Monthly Recurring Revenue (MRR)
-                      </span>
-                      <div style={{ fontSize: "24px", fontWeight: "900", color: "#f43f5e", marginTop: "4px" }}>
-                        ${(stats.estimated_mrr ?? stats.estimated_mrr_ngn ?? 0).toLocaleString()} / month
-                      </div>
-                      <span style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px", display: "block" }}>
-                        Based on {stats.active_subscribers || 0} active fans at ${Number(creator.subscription_price || 0).toLocaleString()}/mo
-                      </span>
-                    </div>
-                    <button 
-                      onClick={() => setActiveTab("settings")} 
-                      style={adjustRatesBtnStyle}
+          ) : !activeSubView ? (
+            /* ==================== MAIN INSTAGRAM DASHBOARD OVERVIEW ==================== */
+            <div key="studio-overview" style={{ animation: "studioFadeIn 0.18s ease-out" }}>
+              {/* Creator Identity Row */}
+              <div style={creatorIdentityRowStyle} onClick={handleOpenPublicProfile} role="button" tabIndex={0}>
+                <img
+                  src={resolveAvatar(
+                    creator.avatar_url,
+                    creator.display_name || creator.username,
+                    creator.id || creator.username
+                  )}
+                  onError={(e) =>
+                    handleAvatarError(
+                      e,
+                      creator.display_name || creator.username,
+                      creator.id || creator.username
+                    )
+                  }
+                  alt=""
+                  style={identityAvatarStyle}
+                />
+                <div style={{ flex: 1, minWidth: 0, marginLeft: "12px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                    <span
+                      style={{
+                        fontSize: "16px",
+                        fontWeight: "700",
+                        color: "#f4f4f5",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis"
+                      }}
                     >
-                      <Edit3 size={15} />
-                      <span>Adjust Pricing</span>
+                      {creator.display_name || creator.username}
+                    </span>
+                    {creator.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
+                  </div>
+                  <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", fontWeight: "500" }}>
+                    @{creator.username} · {creator.creator_category || "Creator"}
+                  </div>
+                </div>
+                <span style={rateChipStyle}>
+                  {monthlyRate > 0 ? `$${monthlyRate.toLocaleString()}/mo` : "Free"}
+                </span>
+              </div>
+
+              {/* Insights Summary Card */}
+              <div style={{ padding: "4px 16px 12px 16px" }}>
+                <div style={insightsCardStyle}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
+                    <div>
+                      <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
+                        Insights
+                      </div>
+                      <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
+                        Revenue & audience overview
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubView("pricing")}
+                      style={inlineActionPillStyle}
+                    >
+                      Edit pricing
                     </button>
                   </div>
 
-                  {/* Recent Tips & Subscribers Split View */}
-                  <div style={splitViewGridStyle}>
-                    {/* Recent Tips */}
-                    <div style={subBoxStyle}>
-                      <div style={subBoxHeaderStyle}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <Heart size={16} color="#f91880" />
-                          <h4 style={{ margin: 0, fontSize: "14px", fontWeight: "800", color: "#d4d4d8" }}>Recent Fan Tips</h4>
-                        </div>
-                        <button onClick={() => setActiveTab("tips")} style={seeAllBtnStyle}>See All</button>
-                      </div>
-
-                      {(data?.tips || []).length === 0 ? (
-                        <div style={emptyBoxStyle}>
-                          <Heart size={28} color="#444" />
-                          <span style={{ fontSize: "12px", color: "#777", marginTop: "8px" }}>No tips received yet.</span>
-                        </div>
-                      ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                          {data.tips.slice(0, 4).map((t) => (
-                            <div key={t.id} style={tipRowStyle}>
-                              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                <img 
-                                  src={resolveAvatar(t.sender_avatar, t.sender_username, t.sender_user_id || t.sender_username)} 
-                                  alt="" 
-                                  style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover" }}
-                                  onError={(e) => handleAvatarError(e, t.sender_username, t.sender_user_id || t.sender_username)}
-                                />
-                                <div>
-                                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#d4d4d8" }}>
-                                    @{t.sender_username || "Anonymous Fan"}
-                                  </div>
-                                  {t.message && (
-                                    <div style={{ fontSize: "11px", color: "#aaa", fontStyle: "italic", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                      "{t.message}"
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                              <div style={{ textAlign: "right" }}>
-                                <span style={{ fontSize: "13px", fontWeight: "800", color: "#f43f5e" }}>
-                                  +${Number(t.amount || 0).toLocaleString()}
-                                </span>
-                                <span style={{ fontSize: "10px", color: "#777", display: "block" }}>
-                                  {new Date(t.created_at).toLocaleDateString()}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                  {/* 2x2 Clean Insights Grid */}
+                  <div style={insightsGridStyle}>
+                    <div
+                      style={insightCellStyle}
+                      onClick={() => setActiveSubView("pricing")}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span style={insightLabelStyle}>Monthly run rate</span>
+                      <span style={{ ...insightNumberStyle, color: "#f43f5e" }}>
+                        ${mrrValue.toLocaleString()}
+                      </span>
+                      <span style={insightMetaStyle}>
+                        ${subRevenue.toFixed(0)} active subs
+                      </span>
                     </div>
 
-                    {/* Active Subscribers */}
-                    <div style={subBoxStyle}>
-                      <div style={subBoxHeaderStyle}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <Users size={16} color="#00aff0" />
-                          <h4 style={{ margin: 0, fontSize: "14px", fontWeight: "800", color: "#d4d4d8" }}>Active VIP Subscribers</h4>
-                        </div>
-                        <button onClick={() => setActiveTab("subscribers")} style={seeAllBtnStyle}>See All</button>
-                      </div>
+                    <div
+                      style={insightCellStyle}
+                      onClick={() => setActiveSubView("subscribers")}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span style={insightLabelStyle}>VIP fans</span>
+                      <span style={insightNumberStyle}>
+                        {formatCompact(stats.active_subscribers || 0)}
+                      </span>
+                      <span style={insightMetaStyle}>
+                        {monthlyRate > 0 ? `$${monthlyRate}/mo pass` : "Free tier"}
+                      </span>
+                    </div>
 
-                      {(data?.subscribers || []).length === 0 ? (
-                        <div style={emptyBoxStyle}>
-                          <Users size={28} color="#444" />
-                          <span style={{ fontSize: "12px", color: "#777", marginTop: "8px" }}>No subscribers yet. Share your profile to get fans!</span>
-                        </div>
-                      ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                          {data.subscribers.slice(0, 4).map((s) => (
-                            <div key={s.id} style={tipRowStyle}>
-                              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                <img 
-                                  src={resolveAvatar(s.subscriber_avatar, s.subscriber_username, s.subscriber_user_id || s.subscriber_username)} 
-                                  alt="" 
-                                  style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover" }}
-                                  onError={(e) => handleAvatarError(e, s.subscriber_username, s.subscriber_user_id || s.subscriber_username)}
-                                />
-                                <div>
-                                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#d4d4d8" }}>
-                                    @{s.subscriber_username}
-                                  </div>
-                                  <div style={{ fontSize: "11px", color: "#8e8e93" }}>
-                                    Subscribed {new Date(s.created_at).toLocaleDateString()}
-                                  </div>
-                                </div>
-                              </div>
-                              <span style={activeBadgeStyle}>Active</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                    <div
+                      style={insightCellStyle}
+                      onClick={() => setActiveSubView("tips")}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span style={insightLabelStyle}>Fan tips</span>
+                      <span style={insightNumberStyle}>
+                        ${tipsTotal.toLocaleString()}
+                      </span>
+                      <span style={insightMetaStyle}>
+                        {stats.tips_count || 0} tips sent
+                      </span>
+                    </div>
+
+                    <div
+                      style={insightCellStyle}
+                      onClick={() => setActiveSubView("videos")}
+                      role="button"
+                      tabIndex={0}
+                    >
+                      <span style={insightLabelStyle}>Total views</span>
+                      <span style={insightNumberStyle}>
+                        {formatCompact(stats.total_views || 0)}
+                      </span>
+                      <span style={insightMetaStyle}>
+                        {formatCompact(stats.total_likes || 0)} likes · {stats.posts_count || 0} posts
+                      </span>
                     </div>
                   </div>
                 </div>
-              )}
+              </div>
 
-              {/* TAB 2: VIP SUBSCRIBERS */}
-              {activeTab === "subscribers" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#d4d4d8" }}>
-                        All VIP Subscribers ({data?.subscribers?.length || 0})
-                      </h3>
-                      <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#8e8e93" }}>
-                        Fans with active passes to your exclusive drops
-                      </p>
-                    </div>
+              <div style={sectionSpacerStyle} />
+
+              {/* Section: Your tools (Instagram Bold Rows, Zero Row Lines) */}
+              <div style={sectionHeaderStyle}>Your tools</div>
+
+              <StudioMenuRow
+                icon={DollarSign}
+                label="Monetization and VIP pricing"
+                value={monthlyRate > 0 ? `$${monthlyRate.toLocaleString()}/mo` : "Free"}
+                valueColor={monthlyRate > 0 ? "#f43f5e" : "#a1a1aa"}
+                onClick={() => setActiveSubView("pricing")}
+              />
+              <StudioMenuRow
+                icon={Users}
+                label="VIP subscribers"
+                value={`${stats.active_subscribers || 0} active`}
+                onClick={() => setActiveSubView("subscribers")}
+              />
+              <StudioMenuRow
+                icon={Heart}
+                label="Fan tips and gifts"
+                value={`$${tipsTotal.toLocaleString()}`}
+                onClick={() => setActiveSubView("tips")}
+              />
+              <StudioMenuRow
+                icon={Film}
+                label="Content performance"
+                value={`${stats.posts_count || 0} posts`}
+                onClick={() => setActiveSubView("videos")}
+              />
+              <StudioMenuRow
+                icon={Plus}
+                label="Upload video or reel"
+                onClick={() => {
+                  setUploadDefaultCategory("community");
+                  setShowUploadModal(true);
+                }}
+              />
+
+              {/* Recent Tips / Activity Preview if present */}
+              {(tipsList.length > 0 || subscribersList.length > 0) && (
+                <>
+                  <div style={sectionSpacerStyle} />
+                  <div
+                    style={{
+                      ...sectionHeaderStyle,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingRight: "18px"
+                    }}
+                  >
+                    <span>Recent activity</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveSubView(tipsList.length > 0 ? "tips" : "subscribers")
+                      }
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#f4f4f5",
+                        fontSize: "13px",
+                        fontWeight: "700",
+                        cursor: "pointer",
+                        padding: 0
+                      }}
+                    >
+                      See all
+                    </button>
                   </div>
 
-                  {(data?.subscribers || []).length === 0 ? (
-                    <div style={emptyBoxStyle}>
-                      <Users size={36} color="#555" />
-                      <h4 style={{ margin: "10px 0 4px 0", color: "#d4d4d8" }}>No Subscribers Yet</h4>
-                      <p style={{ margin: 0, fontSize: "12px", color: "#8e8e93" }}>
-                        When users pay the subscription fee with crypto, they will be listed here automatically.
+                  <div style={{ padding: "4px 16px 8px 16px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                    {tipsList.slice(0, 2).map((t) => (
+                      <div key={`tip-${t.id}`} style={activityRowCardStyle}>
+                        <img
+                          src={resolveAvatar(
+                            t.sender_avatar,
+                            t.sender_username,
+                            t.sender_user_id || t.sender_username
+                          )}
+                          onError={(e) =>
+                            handleAvatarError(
+                              e,
+                              t.sender_username,
+                              t.sender_user_id || t.sender_username
+                            )
+                          }
+                          alt=""
+                          style={rowAvatarStyle}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
+                            @{t.sender_username || "Anonymous"} tipped you
+                          </div>
+                          <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {t.message ? `"${t.message}"` : new Date(t.created_at).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <span style={{ fontSize: "14.5px", fontWeight: "800", color: "#f43f5e", flexShrink: 0 }}>
+                          +${Number(t.amount || 0).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+
+                    {subscribersList.slice(0, 2).map((s) => (
+                      <div key={`sub-${s.id}`} style={activityRowCardStyle}>
+                        <img
+                          src={resolveAvatar(
+                            s.subscriber_avatar,
+                            s.subscriber_display_name || s.subscriber_username,
+                            s.subscriber_user_id || s.subscriber_username
+                          )}
+                          onError={(e) =>
+                            handleAvatarError(
+                              e,
+                              s.subscriber_display_name || s.subscriber_username,
+                              s.subscriber_user_id || s.subscriber_username
+                            )
+                          }
+                          alt=""
+                          style={rowAvatarStyle}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
+                            @{s.subscriber_username} subscribed
+                          </div>
+                          <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
+                            Joined {new Date(s.created_at).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <span style={activeStatusPillStyle}>Active</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            /* ==================== PUSH SUB-VIEWS ==================== */
+            <div
+              key={`studio-sub-${activeSubView}`}
+              style={{
+                padding: "8px 16px 36px 16px",
+                animation: "studioPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
+              {/* SUB-VIEW 1: VIP SUBSCRIBERS */}
+              {activeSubView === "subscribers" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div style={{ fontSize: "13px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>
+                    {subscribersList.length} active {subscribersList.length === 1 ? "subscriber" : "subscribers"}
+                  </div>
+
+                  {subscribersList.length === 0 ? (
+                    <div style={emptyCardStyle}>
+                      <Users size={30} strokeWidth={2} color="#71717a" />
+                      <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginTop: "12px" }}>
+                        No VIP subscribers yet
+                      </div>
+                      <p style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "6px", marginBottom: 0, maxWidth: "280px", lineHeight: "1.45" }}>
+                        When fans subscribe to your VIP tier, their pass details will appear here.
                       </p>
                     </div>
                   ) : (
-                    <div style={tableContainerStyle}>
-                      <table style={tableStyle}>
-                        <thead>
-                          <tr>
-                            <th style={thStyle}>Subscriber</th>
-                            <th style={thStyle}>Joined Date</th>
-                            <th style={thStyle}>Pass Expiry</th>
-                            <th style={thStyle}>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {data.subscribers.map((sub) => (
-                            <tr key={sub.id} style={trStyle}>
-                              <td style={tdStyle}>
-                                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                  <img 
-                                    src={resolveAvatar(sub.subscriber_avatar, sub.subscriber_display_name || sub.subscriber_username, sub.subscriber_user_id || sub.subscriber_username)} 
-                                    alt="" 
-                                    style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover" }}
-                                    onError={(e) => handleAvatarError(e, sub.subscriber_display_name || sub.subscriber_username, sub.subscriber_user_id || sub.subscriber_username)}
-                                  />
-                                  <div>
-                                    <div style={{ fontWeight: "700", color: "#d4d4d8", fontSize: "13px" }}>
-                                      {sub.subscriber_display_name || sub.subscriber_username}
-                                    </div>
-                                    <div style={{ fontSize: "11px", color: "#8e8e93" }}>
-                                      @{sub.subscriber_username}
-                                    </div>
-                                  </div>
-                                </div>
-                              </td>
-                              <td style={{ ...tdStyle, color: "#8e8e93", fontSize: "12px" }}>
-                                {new Date(sub.created_at).toLocaleDateString()}
-                              </td>
-                              <td style={{ ...tdStyle, color: "#8e8e93", fontSize: "12px" }}>
-                                {sub.expires_at ? new Date(sub.expires_at).toLocaleDateString() : "Never (Lifetime)"}
-                              </td>
-                              <td style={tdStyle}>
-                                <span style={activeBadgeStyle}>Active</span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    subscribersList.map((sub) => (
+                      <div key={sub.id} style={listCardStyle}>
+                        <img
+                          src={resolveAvatar(
+                            sub.subscriber_avatar,
+                            sub.subscriber_display_name || sub.subscriber_username,
+                            sub.subscriber_user_id || sub.subscriber_username
+                          )}
+                          onError={(e) =>
+                            handleAvatarError(
+                              e,
+                              sub.subscriber_display_name || sub.subscriber_username,
+                              sub.subscriber_user_id || sub.subscriber_username
+                            )
+                          }
+                          alt=""
+                          style={rowAvatarStyle}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {sub.subscriber_display_name || sub.subscriber_username}
+                          </div>
+                          <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
+                            @{sub.subscriber_username} · Joined{" "}
+                            {new Date(sub.created_at).toLocaleDateString()}
+                          </div>
+                          <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "2px" }}>
+                            {sub.expires_at
+                              ? `Renews / expires ${new Date(sub.expires_at).toLocaleDateString()}`
+                              : "Lifetime pass"}
+                          </div>
+                        </div>
+                        <span style={activeStatusPillStyle}>Active</span>
+                      </div>
+                    ))
                   )}
                 </div>
               )}
 
-              {/* TAB 3: FAN TIPS */}
-              {activeTab === "tips" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#d4d4d8" }}>
-                      Tip History & Support Messages
-                    </h3>
-                    <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#8e8e93" }}>
-                      All tips sent by your audience via NOWPayments crypto or direct balance
-                    </p>
+              {/* SUB-VIEW 2: FAN TIPS */}
+              {activeSubView === "tips" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div style={{ fontSize: "13px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>
+                    Total earned: ${tipsTotal.toLocaleString()} ({tipsList.length} tips)
                   </div>
 
-                  {(data?.tips || []).length === 0 ? (
-                    <div style={emptyBoxStyle}>
-                      <Heart size={36} color="#555" />
-                      <h4 style={{ margin: "10px 0 4px 0", color: "#d4d4d8" }}>No Tips Received Yet</h4>
-                      <p style={{ margin: 0, fontSize: "12px", color: "#8e8e93" }}>
-                        Encourage fans to send you tips by dropping exclusive preview clips.
+                  {tipsList.length === 0 ? (
+                    <div style={emptyCardStyle}>
+                      <Heart size={30} strokeWidth={2} color="#71717a" />
+                      <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginTop: "12px" }}>
+                        No fan tips yet
+                      </div>
+                      <p style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "6px", marginBottom: 0, maxWidth: "280px", lineHeight: "1.45" }}>
+                        Fans can send tips directly from your profile with optional support notes.
                       </p>
                     </div>
                   ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                      {data.tips.map((t) => (
-                        <div key={t.id} style={tipCardDetailedStyle}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                              <img 
-                                src={resolveAvatar(t.sender_avatar, t.sender_username, t.sender_user_id || t.sender_username)} 
-                                alt="" 
-                                style={{ width: "38px", height: "38px", borderRadius: "50%", objectFit: "cover" }}
-                                onError={(e) => handleAvatarError(e, t.sender_username, t.sender_user_id || t.sender_username)}
-                              />
-                              <div>
-                                <span style={{ fontWeight: "700", color: "#d4d4d8", fontSize: "14px" }}>
-                                  @{t.sender_username || "Anonymous Fan"}
-                                </span>
-                                <span style={{ display: "block", fontSize: "11px", color: "#8e8e93" }}>
-                                  {new Date(t.created_at).toLocaleString()}
-                                </span>
-                              </div>
+                    tipsList.map((t) => (
+                      <div key={t.id} style={{ ...listCardStyle, flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                          <img
+                            src={resolveAvatar(
+                              t.sender_avatar,
+                              t.sender_username,
+                              t.sender_user_id || t.sender_username
+                            )}
+                            onError={(e) =>
+                              handleAvatarError(
+                                e,
+                                t.sender_username,
+                                t.sender_user_id || t.sender_username
+                              )
+                            }
+                            alt=""
+                            style={rowAvatarStyle}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                              @{t.sender_username || "Anonymous"}
                             </div>
-                            <div style={{ fontSize: "16px", fontWeight: "900", color: "#f43f5e" }}>
-                              +${Number(t.amount).toLocaleString()}
+                            <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "2px" }}>
+                              {new Date(t.created_at).toLocaleString()}
                             </div>
                           </div>
-                          {t.message && (
-                            <div style={tipMessageBubbleStyle}>
-                              "{t.message}"
-                            </div>
-                          )}
+                          <div style={{ fontSize: "16px", fontWeight: "800", color: "#f43f5e", flexShrink: 0 }}>
+                            +${Number(t.amount || 0).toLocaleString()}
+                          </div>
                         </div>
-                      ))}
-                    </div>
+                        {t.message && (
+                          <div style={tipMessageBubbleStyle}>"{t.message}"</div>
+                        )}
+                      </div>
+                    ))
                   )}
                 </div>
               )}
 
-              {/* TAB 4: VIDEOS PERFORMANCE */}
-              {activeTab === "videos" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#d4d4d8" }}>
-                        Video Performance Analytics
-                      </h3>
-                      <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#8e8e93" }}>
-                        Posts ordered by engagement & view count
-                      </p>
-                    </div>
+              {/* SUB-VIEW 3: CONTENT PERFORMANCE (Mobile & Desktop Native List Cards) */}
+              {activeSubView === "videos" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: "13px", color: "#a1a1aa", fontWeight: "600" }}>
+                      {videosList.length} {videosList.length === 1 ? "post" : "posts"} ranked by engagement
+                    </span>
                     <button
+                      type="button"
                       onClick={() => {
                         setUploadDefaultCategory("community");
                         setShowUploadModal(true);
                       }}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        background: "linear-gradient(135deg, #00aff0, #0088cc)",
-                        color: "#d4d4d8",
-                        border: "none",
-                        padding: "8px 14px",
-                        borderRadius: "10px",
-                        fontSize: "13px",
-                        fontWeight: "700",
-                        cursor: "pointer"
-                      }}
+                      style={inlineActionPillStyle}
                     >
-                      <Plus size={15} />
-                      <span>Upload New Video</span>
+                      + Upload
                     </button>
                   </div>
 
-                  {(data?.top_videos || []).length === 0 ? (
-                    <div style={emptyBoxStyle}>
-                      <Eye size={36} color="#555" />
-                      <h4 style={{ margin: "10px 0 4px 0", color: "#d4d4d8" }}>No Uploaded Content Yet</h4>
-                      <p style={{ margin: "0 0 14px 0", fontSize: "12px", color: "#8e8e93", maxWidth: "340px", textAlign: "center" }}>
-                        Upload videos directly from your browser to your public feed or VIP exclusive channel.
+                  {videosList.length === 0 ? (
+                    <div style={emptyCardStyle}>
+                      <Film size={30} strokeWidth={2} color="#71717a" />
+                      <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginTop: "12px" }}>
+                        No posts yet
+                      </div>
+                      <p style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "6px", marginBottom: "16px", maxWidth: "280px", lineHeight: "1.45" }}>
+                        Publish your first public reel or VIP exclusive drop directly from Studio.
                       </p>
                       <button
+                        type="button"
                         onClick={() => {
                           setUploadDefaultCategory("community");
                           setShowUploadModal(true);
                         }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          background: "linear-gradient(135deg, #00aff0, #0088cc)",
-                          color: "#d4d4d8",
-                          border: "none",
-                          padding: "10px 20px",
-                          borderRadius: "10px",
-                          fontSize: "13.5px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
+                        style={primaryLightBtnStyle}
                       >
-                        <Plus size={15} />
-                        <span>Upload First Video</span>
+                        Upload video
                       </button>
                     </div>
                   ) : (
-                    <div style={tableContainerStyle}>
-                      <table style={tableStyle}>
-                        <thead>
-                          <tr>
-                            <th style={thStyle}>Post</th>
-                            <th style={thStyle}>Category</th>
-                            <th style={thStyle}>Views</th>
-                            <th style={thStyle}>Likes</th>
-                            <th style={thStyle}>Uploaded</th>
-                            <th style={{ ...thStyle, textAlign: "right" }}>Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {data.top_videos.map((vid) => (
-                            <tr key={vid.id} style={trStyle}>
-                              <td style={tdStyle}>
-                                <div style={{ fontSize: "13px", fontWeight: "600", color: "#d4d4d8", maxWidth: "260px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {vid.caption || "Untitled Post"}
-                                </div>
-                              </td>
-                              <td style={tdStyle}>
-                                <span style={{
-                                  ...categoryBadgeStyle,
-                                  backgroundColor: vid.category === "premium" ? "rgba(255, 215, 0, 0.15)" : categoryBadgeStyle.backgroundColor,
-                                  color: vid.category === "premium" ? "#FFD700" : categoryBadgeStyle.color,
-                                  borderColor: vid.category === "premium" ? "rgba(255, 215, 0, 0.4)" : "transparent"
-                                }}>
-                                  {vid.category === "premium" ? "VIP Exclusive" : (vid.category || "General")}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                      {videosList.map((vid) => {
+                        const isVipPost = vid.category === "premium" || Boolean(vid.is_premium);
+                        return (
+                          <div key={vid.id} style={listCardStyle}>
+                            <div style={videoBadgeBoxStyle(isVipPost)}>
+                              <Film size={20} strokeWidth={2.2} color={isVipPost ? "#f43f5e" : "#f4f4f5"} />
+                            </div>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div
+                                style={{
+                                  fontSize: "14.5px",
+                                  fontWeight: "600",
+                                  color: "#f4f4f5",
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis"
+                                }}
+                              >
+                                {vid.caption || "Untitled Post"}
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "5px" }}>
+                                <span style={postCategoryTagStyle(isVipPost)}>
+                                  {isVipPost ? "VIP" : (vid.category || "Public")}
                                 </span>
-                              </td>
-                              <td style={{ ...tdStyle, fontWeight: "700", color: "#00aff0" }}>
-                                {(vid.views || 0).toLocaleString()}
-                              </td>
-                              <td style={{ ...tdStyle, color: "#f91880", fontWeight: "700" }}>
-                                {(vid.likes_count || 0).toLocaleString()}
-                              </td>
-                              <td style={{ ...tdStyle, color: "#8e8e93", fontSize: "12px" }}>
-                                {new Date(vid.created_at).toLocaleDateString()}
-                              </td>
-                              <td style={{ ...tdStyle, textAlign: "right" }}>
-                                <button
-                                  onClick={() => handleDeleteVideo(vid.message_id)}
-                                  disabled={deletingMessageId === vid.message_id}
-                                  style={{
-                                    background: "none",
-                                    border: "none",
-                                    color: "#ff3b30",
-                                    cursor: "pointer",
-                                    padding: "4px 8px",
-                                    borderRadius: "6px",
-                                    opacity: deletingMessageId === vid.message_id ? 0.5 : 1
-                                  }}
-                                  title="Delete video"
-                                >
-                                  {deletingMessageId === vid.message_id ? (
-                                    <Loader2 size={14} className="animate-spin" />
-                                  ) : (
-                                    <Trash2 size={14} />
-                                  )}
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "#a1a1aa", fontWeight: "600" }}>
+                                  <Eye size={13} strokeWidth={2.2} />
+                                  {formatCompact(vid.views || 0)}
+                                </span>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "#a1a1aa", fontWeight: "600" }}>
+                                  <Heart size={13} strokeWidth={2.2} />
+                                  {formatCompact(vid.likes_count || 0)}
+                                </span>
+                                <span style={{ fontSize: "12px", color: "#71717a" }}>
+                                  {new Date(vid.created_at).toLocaleDateString()}
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteVideo(vid)}
+                              disabled={deletingMessageId === vid.message_id}
+                              style={{
+                                background: "#27272a",
+                                border: "none",
+                                color: "#a1a1aa",
+                                width: "34px",
+                                height: "34px",
+                                borderRadius: "50%",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                                flexShrink: 0
+                              }}
+                              title="Delete post"
+                              aria-label="Delete post"
+                            >
+                              {deletingMessageId === vid.message_id ? (
+                                <Loader2 size={15} className="animate-spin" />
+                              ) : (
+                                <Trash2 size={15} strokeWidth={2.2} />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* TAB 5: PRICING & SETTINGS */}
-              {activeTab === "settings" && (
-                <form onSubmit={handleSaveSettings} style={settingsFormStyle}>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#d4d4d8" }}>
-                      Monetization & Creator Profile Settings
-                    </h3>
-                    <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#8e8e93" }}>
-                      Control your monthly fan subscription price and profile identity
-                    </p>
-                  </div>
-
+              {/* SUB-VIEW 4: MONETIZATION & PRICING SETTINGS */}
+              {activeSubView === "pricing" && (
+                <form onSubmit={handleSaveSettings} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                   {settingsSuccess && (
                     <div style={successBannerStyle}>
-                      <CheckCircle2 size={16} />
-                      <span>Settings updated successfully!</span>
+                      <CheckCircle2 size={17} color="#10b981" />
+                      <span>Creator settings updated!</span>
                     </div>
                   )}
 
                   {error && <div style={errorBannerStyle}>{error}</div>}
 
-                  <div style={formRowStyle}>
-                    <label style={fieldLabelStyle}>Monthly VIP Subscription Price ($ USD)</label>
-                    <div style={{ position: "relative" }}>
+                  <div style={formCardStyle}>
+                    <label style={fieldLabelStyle}>Monthly VIP price (USD)</label>
+                    <div style={{ position: "relative", marginTop: "8px" }}>
                       <span style={priceSymbolStyle}>$</span>
-                      <input 
-                        type="number" 
+                      <input
+                        type="number"
                         min={0}
                         step={1}
                         value={editPrice}
                         onChange={(e) => setEditPrice(e.target.value)}
-                        style={{ ...inputStyle, paddingLeft: "36px" }}
-                        placeholder="0 for free subscription"
+                        style={{ ...inputStyle, paddingLeft: "34px" }}
+                        placeholder="0"
                       />
                     </div>
-                    <span style={fieldHintStyle}>
-                      Set to 0 for free followers. Set an amount (e.g. $15) to require crypto checkout.
-                    </span>
+                    <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "6px", lineHeight: "1.4" }}>
+                      Set to 0 for free access, or set a monthly USD rate for crypto VIP unlock.
+                    </div>
                   </div>
 
-                  <div style={formRowStyle}>
-                    <label style={fieldLabelStyle}>Display Name</label>
-                    <input 
+                  <div style={formCardStyle}>
+                    <label style={fieldLabelStyle}>Display name</label>
+                    <input
                       type="text"
                       maxLength={60}
                       value={editDisplayName}
                       onChange={(e) => setEditDisplayName(e.target.value)}
-                      style={inputStyle}
-                      placeholder="e.g. Bella Gold"
+                      style={{ ...inputStyle, marginTop: "8px" }}
+                      placeholder="Your creator name"
                     />
                   </div>
 
-                  <div style={formRowStyle}>
-                    <label style={fieldLabelStyle}>Creator Category</label>
-                    <select 
-                      value={editCategory} 
+                  <div style={formCardStyle}>
+                    <label style={fieldLabelStyle}>Category</label>
+                    <select
+                      value={editCategory}
                       onChange={(e) => setEditCategory(e.target.value)}
-                      style={inputStyle}
+                      style={{ ...inputStyle, marginTop: "8px" }}
                     >
                       <option value="Creator">General Creator</option>
                       <option value="Model">Model & Visuals</option>
@@ -768,44 +868,90 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                     </select>
                   </div>
 
-                  <div style={formRowStyle}>
-                    <label style={fieldLabelStyle}>Bio / Channel Description</label>
-                    <textarea 
+                  <div style={formCardStyle}>
+                    <label style={fieldLabelStyle}>Bio</label>
+                    <textarea
                       rows={3}
                       maxLength={300}
                       value={editBio}
                       onChange={(e) => setEditBio(e.target.value)}
-                      style={textareaStyle}
-                      placeholder="Tell fans what exclusive drops they get by subscribing..."
+                      style={{ ...textareaStyle, marginTop: "8px" }}
+                      placeholder="Describe what VIP subscribers receive..."
                     />
                   </div>
 
-                  <button 
-                    type="submit" 
-                    disabled={savingSettings}
-                    style={saveBtnStyle}
-                  >
-                    {savingSettings ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", justifyContent: "center" }}>
-                        <Loader2 size={16} className="animate-spin" />
-                        <span>Saving...</span>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", justifyContent: "center" }}>
-                        <Save size={16} />
-                        <span>Save Studio Settings</span>
-                      </div>
-                    )}
+                  <button type="submit" disabled={savingSettings} style={primarySaveBtnStyle}>
+                    {savingSettings ? "Saving..." : "Save changes"}
                   </button>
                 </form>
               )}
-            </>
+            </div>
           )}
         </div>
+      </div>
+
+      {/* DELETE CONFIRMATION BOTTOM SHEET (Calm Dark Zinc Modal) */}
+      {confirmDeleteVideo && (
+        <div
+          style={sheetOverlayStyle}
+          onClick={() => !deletingMessageId && setConfirmDeleteVideo(null)}
+        >
+          <div style={sheetCardStyle} onClick={(e) => e.stopPropagation()}>
+            <div style={dragHandleWrapper}>
+              <div style={dragHandlePill} />
+            </div>
+            <h3 style={{ margin: "0 0 8px 0", fontSize: "18px", fontWeight: "800", color: "#f4f4f5" }}>
+              Delete this post?
+            </h3>
+            <p style={{ margin: "0 0 20px 0", fontSize: "13.5px", color: "#a1a1aa", lineHeight: "1.45" }}>
+              "{confirmDeleteVideo.caption || "Untitled Post"}" will be permanently removed from your profile and feed.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <button
+                type="button"
+                disabled={Boolean(deletingMessageId)}
+                onClick={handleConfirmDeleteVideo}
+                style={{
+                  width: "100%",
+                  padding: "13px",
+                  borderRadius: "9999px",
+                  border: "none",
+                  backgroundColor: "#e11d48",
+                  color: "#ffffff",
+                  fontWeight: "800",
+                  fontSize: "15px",
+                  cursor: "pointer",
+                  opacity: deletingMessageId ? 0.6 : 1
+                }}
+              >
+                {deletingMessageId ? "Deleting..." : "Delete post"}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingMessageId)}
+                onClick={() => setConfirmDeleteVideo(null)}
+                style={{
+                  width: "100%",
+                  padding: "13px",
+                  borderRadius: "9999px",
+                  border: "none",
+                  backgroundColor: "#27272a",
+                  color: "#f4f4f5",
+                  fontWeight: "700",
+                  fontSize: "15px",
+                  cursor: "pointer"
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Creator Video Upload Modal */}
       {showUploadModal && (
-        <CreatorUploadModal 
+        <CreatorUploadModal
           isOpen={showUploadModal}
           onClose={() => setShowUploadModal(false)}
           onSuccess={(newVideo) => {
@@ -818,20 +964,76 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
           user={user}
         />
       )}
+
+      <style>{`
+        @keyframes studioFadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes studioPushIn {
+          from { opacity: 0; transform: translateX(18px); }
+          to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes studioSheetUp {
+          from { transform: translateY(100%); }
+          to { transform: translateY(0); }
+        }
+      `}</style>
     </div>
   );
 }
 
-// 🖌 Styles
+// SUB-COMPONENT: Bold Instagram Menu Row
+const StudioMenuRow = ({
+  icon: Icon,
+  label,
+  value = "",
+  valueColor = "#a1a1aa",
+  onClick
+}) => (
+  <div
+    style={menuRowStyle}
+    onClick={onClick}
+    role="button"
+    tabIndex={0}
+    onMouseEnter={(e) =>
+      (e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.04)")
+    }
+    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+  >
+    <Icon size={22} strokeWidth={2.25} color="#f4f4f5" />
+    <span style={menuRowLabelStyle}>{label}</span>
+    {value ? (
+      <span style={{ fontSize: "13.5px", fontWeight: "600", color: valueColor, marginRight: "8px" }}>
+        {value}
+      </span>
+    ) : null}
+    <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+  </div>
+);
+
+// STYLES (Calm Black #09090b / Elevated #18181b / Surface #27272a / Accent #e11d48)
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
   zIndex: 100003,
   backgroundColor: "#09090b",
+  color: "#f4f4f5",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "fadeIn 0.2s ease-out"
+  animation: "studioFadeIn 0.16s ease-out"
+};
+
+const navBarStyle = {
+  height: "54px",
+  padding: "0 16px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  backgroundColor: "#09090b",
+  flexShrink: 0,
+  gap: "10px"
 };
 
 const navBackBtnStyle = {
@@ -839,307 +1041,280 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "48px",
-  minHeight: "48px",
-  width: "48px",
-  height: "48px",
+  minWidth: "42px",
+  minHeight: "42px",
+  width: "42px",
+  height: "42px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "0",
-  margin: "0 0 0 -10px",
+  padding: 0,
+  marginLeft: "-10px",
   outline: "none",
-  touchAction: "manipulation",
-  WebkitTapHighlightColor: "transparent"
+  touchAction: "manipulation"
 };
 
-const topNavStyle = {
-  padding: "12px 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  backgroundColor: "#09090b",
-  flexShrink: 0
+const headerTitleStyle = {
+  margin: 0,
+  fontSize: "19.5px",
+  fontWeight: "800",
+  letterSpacing: "-0.35px",
+  color: "#f4f4f5",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis"
 };
 
-const studioLogoBadgeStyle = {
-  width: "38px",
-  height: "38px",
-  borderRadius: "12px",
-  background: "linear-gradient(135deg, rgba(255, 215, 0, 0.2), rgba(249, 24, 128, 0.2))",
-  border: "1px solid rgba(255, 215, 0, 0.3)",
+const headerActionPillStyle = {
   display: "flex",
   alignItems: "center",
-  justifyContent: "center"
-};
-
-const studioTitleStyle = { margin: 0, fontSize: "16px", fontWeight: "800", color: "#d4d4d8" };
-const studioSubtitleStyle = { fontSize: "11px", color: "#8e8e93", display: "block" };
-
-const previewBtnStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
-  background: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.15)",
-  borderRadius: "14px",
-  padding: "6px 12px",
-  color: "#d4d4d8",
-  fontSize: "12px",
-  fontWeight: "600",
+  gap: "5px",
+  backgroundColor: "#e4e4e7",
+  color: "#09090b",
+  border: "none",
+  borderRadius: "18px",
+  padding: "7px 13px",
+  fontSize: "13px",
+  fontWeight: "800",
   cursor: "pointer"
 };
 
-const closeBtnStyle = { background: "none", border: "none", cursor: "pointer", padding: "6px" };
-
-const tabsBarStyle = {
-  display: "flex",
-  overflowX: "auto",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  padding: "0 16px",
-  gap: "10px",
-  background: "#09090b",
-  flexShrink: 0
-};
-
-const tabBtnStyle = {
+const headerIconCircleStyle = {
+  width: "36px",
+  height: "36px",
+  borderRadius: "50%",
+  backgroundColor: "#27272a",
+  border: "none",
   display: "flex",
   alignItems: "center",
-  gap: "8px",
-  padding: "14px 12px",
-  background: "none",
-  border: "none",
-  borderBottom: "2px solid transparent",
-  fontSize: "13px",
-  fontWeight: "700",
-  cursor: "pointer",
-  whiteSpace: "nowrap"
+  justifyContent: "center",
+  cursor: "pointer"
 };
 
-const contentAreaStyle = {
+const scrollAreaStyle = {
   flex: 1,
   overflowY: "auto",
-  padding: "24px 16px 60px",
-  maxWidth: "960px",
-  margin: "0 auto",
-  width: "100%",
-  boxSizing: "border-box"
-};
-
-const loaderCenterStyle = {
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  minHeight: "260px"
-};
-
-const errorCenterStyle = {
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  minHeight: "220px",
-  textAlign: "center"
-};
-
-const kpiGridStyle = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-  gap: "14px"
-};
-
-const kpiCardStyle = {
-  background: "#18181c",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "16px",
-  padding: "16px",
+  WebkitOverflowScrolling: "touch",
   display: "flex",
   flexDirection: "column"
 };
 
-const kpiIconBox = (bg, color) => ({
-  width: "40px",
-  height: "40px",
-  borderRadius: "12px",
-  background: bg,
-  color: color,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  marginBottom: "12px"
-});
-
-const kpiLabelStyle = { fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#8e8e93", fontWeight: "700" };
-const kpiValueStyle = { fontSize: "22px", fontWeight: "900", color: "#d4d4d8", marginTop: "4px" };
-const kpiSubtextStyle = { fontSize: "11px", color: "#71717a", marginTop: "4px" };
-
-const runRateCardStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  background: "linear-gradient(135deg, rgba(225, 29, 72, 0.08), rgba(244, 63, 94, 0.04))",
-  border: "1px solid rgba(225, 29, 72, 0.2)",
-  borderRadius: "16px",
-  padding: "20px 24px",
-  flexWrap: "wrap",
-  gap: "14px"
+const innerWrapperStyle = {
+  width: "100%",
+  maxWidth: "600px",
+  margin: "0 auto",
+  boxSizing: "border-box",
+  paddingBottom: "48px"
 };
 
-const adjustRatesBtnStyle = {
+const creatorIdentityRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "8px",
-  background: "#e11d48",
-  color: "#d4d4d8",
-  border: "none",
-  borderRadius: "14px",
-  padding: "10px 18px",
-  fontSize: "13px",
-  fontWeight: "800",
+  padding: "10px 18px 14px 18px",
   cursor: "pointer"
 };
 
-const splitViewGridStyle = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-  gap: "16px"
+const identityAvatarStyle = {
+  width: "46px",
+  height: "46px",
+  borderRadius: "50%",
+  objectFit: "cover",
+  backgroundColor: "#27272a",
+  flexShrink: 0
 };
 
-const subBoxStyle = {
-  background: "#18181c",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "16px",
+const rateChipStyle = {
+  padding: "5px 12px",
+  borderRadius: "14px",
+  backgroundColor: "#27272a",
+  color: "#f4f4f5",
+  fontSize: "12.5px",
+  fontWeight: "700",
+  flexShrink: 0
+};
+
+const insightsCardStyle = {
+  backgroundColor: "#18181b",
+  borderRadius: "18px",
   padding: "16px"
 };
 
-const subBoxHeaderStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  marginBottom: "14px"
-};
-
-const seeAllBtnStyle = {
-  background: "none",
+const inlineActionPillStyle = {
+  padding: "6px 12px",
+  borderRadius: "14px",
+  backgroundColor: "#27272a",
   border: "none",
-  color: "#00aff0",
-  fontSize: "12px",
+  color: "#f4f4f5",
+  fontSize: "12.5px",
   fontWeight: "700",
   cursor: "pointer"
 };
 
-const emptyBoxStyle = {
+const insightsGridStyle = {
+  display: "grid",
+  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+  gap: "10px"
+};
+
+const insightCellStyle = {
+  backgroundColor: "#27272a",
+  borderRadius: "14px",
+  padding: "13px 14px",
+  display: "flex",
+  flexDirection: "column",
+  cursor: "pointer"
+};
+
+const insightLabelStyle = {
+  fontSize: "12.5px",
+  fontWeight: "600",
+  color: "#a1a1aa"
+};
+
+const insightNumberStyle = {
+  fontSize: "21px",
+  fontWeight: "800",
+  color: "#f4f4f5",
+  marginTop: "4px",
+  letterSpacing: "-0.3px"
+};
+
+const insightMetaStyle = {
+  fontSize: "11.5px",
+  color: "#71717a",
+  marginTop: "3px",
+  fontWeight: "500"
+};
+
+const sectionSpacerStyle = {
+  height: "6px",
+  backgroundColor: "#141417",
+  marginTop: "6px"
+};
+
+const sectionHeaderStyle = {
+  padding: "14px 18px 6px 18px",
+  fontSize: "13.5px",
+  fontWeight: "700",
+  color: "#a1a1aa"
+};
+
+const menuRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  padding: "14px 18px",
+  cursor: "pointer",
+  transition: "background-color 0.15s ease"
+};
+
+const menuRowLabelStyle = {
+  flex: 1,
+  marginLeft: "16px",
+  fontSize: "15.5px",
+  fontWeight: "600",
+  color: "#f4f4f5"
+};
+
+const activityRowCardStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "12px",
+  padding: "12px 14px",
+  backgroundColor: "#18181b",
+  borderRadius: "14px"
+};
+
+const listCardStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "12px",
+  padding: "13px 14px",
+  backgroundColor: "#18181b",
+  borderRadius: "16px"
+};
+
+const rowAvatarStyle = {
+  width: "42px",
+  height: "42px",
+  borderRadius: "50%",
+  objectFit: "cover",
+  backgroundColor: "#27272a",
+  flexShrink: 0
+};
+
+const activeStatusPillStyle = {
+  backgroundColor: "rgba(225, 29, 72, 0.14)",
+  color: "#f43f5e",
+  borderRadius: "12px",
+  padding: "4px 10px",
+  fontSize: "12px",
+  fontWeight: "700",
+  flexShrink: 0
+};
+
+const tipMessageBubbleStyle = {
+  backgroundColor: "#27272a",
+  borderRadius: "12px",
+  padding: "10px 12px",
+  fontSize: "13px",
+  color: "#e4e4e7",
+  lineHeight: "1.4"
+};
+
+const videoBadgeBoxStyle = (isVip) => ({
+  width: "44px",
+  height: "44px",
+  borderRadius: "12px",
+  backgroundColor: isVip ? "rgba(225, 29, 72, 0.14)" : "#27272a",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0
+});
+
+const postCategoryTagStyle = (isVip) => ({
+  backgroundColor: isVip ? "rgba(225, 29, 72, 0.14)" : "#27272a",
+  color: isVip ? "#f43f5e" : "#d4d4d8",
+  borderRadius: "8px",
+  padding: "2px 8px",
+  fontSize: "11px",
+  fontWeight: "700",
+  textTransform: isVip ? "uppercase" : "capitalize"
+});
+
+const emptyCardStyle = {
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   justifyContent: "center",
-  padding: "36px 16px",
-  textAlign: "center"
+  textAlign: "center",
+  padding: "44px 20px",
+  backgroundColor: "#18181b",
+  borderRadius: "18px"
 };
 
-const tipRowStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  padding: "8px 10px",
-  background: "#131316",
-  borderRadius: "12px"
+const primaryLightBtnStyle = {
+  backgroundColor: "#e4e4e7",
+  color: "#09090b",
+  border: "none",
+  borderRadius: "18px",
+  padding: "10px 20px",
+  fontSize: "14px",
+  fontWeight: "800",
+  cursor: "pointer"
 };
 
-const activeBadgeStyle = {
-  background: "rgba(225, 29, 72, 0.14)",
-  color: "#f43f5e",
-  border: "1px solid rgba(225, 29, 72, 0.3)",
-  borderRadius: "10px",
-  padding: "3px 10px",
-  fontSize: "11px",
-  fontWeight: "800"
-};
-
-const tableContainerStyle = {
-  background: "#18181c",
+const formCardStyle = {
+  backgroundColor: "#18181b",
   borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  overflowX: "auto"
-};
-
-const tableStyle = {
-  width: "100%",
-  borderCollapse: "collapse",
-  textAlign: "left"
-};
-
-const thStyle = {
-  padding: "12px 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  fontSize: "11px",
-  color: "#8e8e93",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px"
-};
-
-const trStyle = {
-  borderBottom: "1px solid rgba(255, 255, 255, 0.04)"
-};
-
-const tdStyle = {
-  padding: "12px 16px",
-  fontSize: "13px"
-};
-
-const tipCardDetailedStyle = {
-  background: "#18181c",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "14px",
-  padding: "14px 16px",
-  display: "flex",
-  flexDirection: "column",
-  gap: "8px"
-};
-
-const tipMessageBubbleStyle = {
-  background: "#121214",
-  borderRadius: "10px",
-  padding: "8px 12px",
-  fontSize: "12px",
-  color: "#ddd",
-  fontStyle: "italic",
-  borderLeft: "3px solid #f91880"
-};
-
-const categoryBadgeStyle = {
-  background: "rgba(0, 175, 240, 0.1)",
-  color: "#00aff0",
-  borderRadius: "8px",
-  padding: "2px 8px",
-  fontSize: "11px",
-  fontWeight: "700"
-};
-
-const settingsFormStyle = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "18px",
-  maxWidth: "520px"
-};
-
-const formRowStyle = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "6px"
+  padding: "14px 16px"
 };
 
 const fieldLabelStyle = {
-  fontSize: "13px",
-  fontWeight: "800",
-  color: "#d4d4d8"
-};
-
-const fieldHintStyle = {
-  fontSize: "11px",
-  color: "#8e8e93"
+  fontSize: "13.5px",
+  fontWeight: "700",
+  color: "#f4f4f5",
+  display: "block"
 };
 
 const priceSymbolStyle = {
@@ -1147,65 +1322,138 @@ const priceSymbolStyle = {
   left: "14px",
   top: "50%",
   transform: "translateY(-50%)",
-  color: "#888",
-  fontWeight: "700"
+  color: "#a1a1aa",
+  fontWeight: "700",
+  fontSize: "15px"
 };
 
 const inputStyle = {
   width: "100%",
-  background: "#1c1c1f",
-  border: "1px solid #333",
+  backgroundColor: "#27272a",
+  border: "1px solid rgba(255, 255, 255, 0.06)",
   borderRadius: "12px",
-  padding: "12px 14px",
-  color: "#d4d4d8",
-  fontSize: "14px",
+  padding: "11px 14px",
+  color: "#f4f4f5",
+  fontSize: "14.5px",
   outline: "none",
   boxSizing: "border-box"
 };
 
 const textareaStyle = {
   width: "100%",
-  background: "#1c1c1f",
-  border: "1px solid #333",
+  backgroundColor: "#27272a",
+  border: "1px solid rgba(255, 255, 255, 0.06)",
   borderRadius: "12px",
-  padding: "12px 14px",
-  color: "#d4d4d8",
-  fontSize: "13px",
+  padding: "11px 14px",
+  color: "#f4f4f5",
+  fontSize: "14px",
   outline: "none",
   boxSizing: "border-box",
-  resize: "none"
+  resize: "none",
+  fontFamily: "inherit"
 };
 
-const saveBtnStyle = {
-  background: "linear-gradient(135deg, #00aff0, #0088cc)",
-  color: "#d4d4d8",
+const primarySaveBtnStyle = {
+  width: "100%",
+  backgroundColor: "#e4e4e7",
+  color: "#09090b",
   border: "none",
-  borderRadius: "14px",
-  padding: "14px",
+  borderRadius: "18px",
+  padding: "13px",
   fontWeight: "800",
-  fontSize: "14px",
+  fontSize: "15px",
   cursor: "pointer",
-  boxShadow: "0 6px 18px rgba(0, 175, 240, 0.35)",
-  marginTop: "10px"
+  marginTop: "4px"
 };
 
 const successBannerStyle = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  padding: "10px 14px",
-  background: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.2)",
-  borderRadius: "12px",
+  padding: "12px 14px",
+  backgroundColor: "rgba(16, 185, 129, 0.14)",
+  borderRadius: "14px",
   color: "#f4f4f5",
-  fontSize: "13px"
+  fontSize: "13.5px",
+  fontWeight: "600"
 };
 
 const errorBannerStyle = {
-  padding: "10px 14px",
-  background: "rgba(255, 59, 48, 0.15)",
-  border: "1px solid rgba(255, 59, 48, 0.3)",
-  borderRadius: "12px",
-  color: "#ff3b30",
-  fontSize: "13px"
+  padding: "12px 14px",
+  backgroundColor: "rgba(225, 29, 72, 0.14)",
+  borderRadius: "14px",
+  color: "#f43f5e",
+  fontSize: "13.5px",
+  fontWeight: "600"
+};
+
+const loaderCenterStyle = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  minHeight: "280px"
+};
+
+const errorCenterStyle = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  minHeight: "240px",
+  textAlign: "center",
+  padding: "24px"
+};
+
+const retryBtnStyle = {
+  marginTop: "14px",
+  padding: "9px 18px",
+  borderRadius: "16px",
+  border: "none",
+  backgroundColor: "#27272a",
+  color: "#f4f4f5",
+  fontSize: "13.5px",
+  fontWeight: "700",
+  cursor: "pointer"
+};
+
+const sheetOverlayStyle = {
+  position: "fixed",
+  inset: 0,
+  backgroundColor: "rgba(0, 0, 0, 0.72)",
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  display: "flex",
+  flexDirection: "column",
+  justifyContent: "flex-end",
+  alignItems: "center",
+  zIndex: 100005,
+  animation: "studioFadeIn 0.18s ease"
+};
+
+const sheetCardStyle = {
+  width: "100%",
+  maxWidth: "460px",
+  backgroundColor: "#18181b",
+  borderRadius: "24px 24px 0 0",
+  padding: "10px 18px max(24px, env(safe-area-inset-bottom, 24px))",
+  textAlign: "center",
+  boxSizing: "border-box",
+  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)",
+  animation: "studioSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+};
+
+const dragHandleWrapper = {
+  width: "100%",
+  display: "flex",
+  justifyContent: "center",
+  paddingTop: "2px",
+  paddingBottom: "10px"
+};
+
+const dragHandlePill = {
+  width: "36px",
+  height: "4px",
+  borderRadius: "2px",
+  backgroundColor: "#3e4144"
 };
