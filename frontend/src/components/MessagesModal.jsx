@@ -1,13 +1,22 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Send, Search, Lock, Loader2, X, Trash2 } from "lucide-react";
+import { ArrowLeft, Send, Search, Lock, Loader2, X, Trash2, Smile, ImagePlus } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DirectMessageIcon from "./DirectMessageIcon";
+import MediaPickerSheet from "./MediaPickerSheet";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
+
+const DM_QUICK_EMOJIS = ["❤️", "🔥", "😂", "😍", "🥵", "😘", "💯", "🙌"];
+const DM_STICKERS = [
+  "🔥", "❤️‍🔥", "💋", "😍",
+  "🥵", "😈", "💦", "🍑",
+  "👀", "👑", "💯", "🎉",
+  "🥂", "💸", "💅", "🌹"
+];
 
 // Intricate dense WhatsApp-inspired dark monochrome doodle wallpaper (varied scales + micro gap-fillers)
 const WHATSAPP_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="380" viewBox="0 0 380 380" fill="none" stroke="rgba(255,255,255,0.055)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
@@ -270,6 +279,10 @@ export default function MessagesModal({
   const [blockReason, setBlockReason] = useState("");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [showStickerTray, setShowStickerTray] = useState(false);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState(null);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
@@ -529,22 +542,22 @@ export default function MessagesModal({
     return () => clearTimeout(timer);
   }, [searchQuery, isOpen, activePartner?.username]);
 
-  const handleSend = async () => {
-    const text = draft.trim();
+  const sendMessagePayload = async ({ body = "", media_url = null, media_type = null } = {}) => {
+    const cleanBody = String(body || "").trim();
     const targetUname = threadPartner?.username || activePartner?.username;
-    if (!text || !targetUname || sending) return;
+    if ((!cleanBody && !media_url && media_type !== "sticker") || !targetUname || sending) return false;
     const token = localStorage.getItem("token");
-    if (!token) return;
+    if (!token) return false;
 
     setSending(true);
-    setDraft("");
-
     const tempId = -Date.now();
     const optimistic = {
       id: tempId,
       sender_id: currentUser?.id,
       is_from_me: true,
-      body: text,
+      body: cleanBody,
+      media_url: media_url || null,
+      media_type: media_type || null,
       created_at: new Date().toISOString(),
       _optimistic: true
     };
@@ -559,7 +572,11 @@ export default function MessagesModal({
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`
           },
-          body: JSON.stringify({ body: text })
+          body: JSON.stringify({
+            body: cleanBody,
+            media_url: media_url || null,
+            media_type: media_type || null
+          })
         }
       );
       const data = await res.json().catch(() => ({}));
@@ -568,21 +585,72 @@ export default function MessagesModal({
           prev.map((m) => (m.id === tempId ? data.message : m))
         );
         latestMsgIdRef.current = Math.max(latestMsgIdRef.current, Number(data.message.id || 0));
+        return true;
       } else {
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
-        setDraft(text);
         showToast(data.error || "Failed to send message", "error");
         if (data.requires_subscription) {
           setCanMessage(false);
           setRequiresSub(true);
         }
+        return false;
       }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      setDraft(text);
       showToast("Connection error while sending message", "error");
+      return false;
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSend = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setDraft("");
+    setShowStickerTray(false);
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    const ok = await sendMessagePayload({ body: text });
+    if (!ok) setDraft(text);
+  };
+
+  const handleSendSticker = async (sticker) => {
+    setShowStickerTray(false);
+    await sendMessagePayload({ body: sticker, media_type: "sticker" });
+  };
+
+  const handleImagePicked = async (file) => {
+    if (!file || uploadingMedia) return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    setUploadingMedia(true);
+    setShowStickerTray(false);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const upRes = await fetch(`${APP_CONFIG.apiUrl}/api/messages/upload-media`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData
+      });
+      const upData = await upRes.json().catch(() => ({}));
+      if (!upRes.ok || !upData.media_url) {
+        throw new Error(upData.error || "Failed to upload picture");
+      }
+
+      const captionText = draft.trim();
+      setDraft("");
+      if (inputRef.current) inputRef.current.style.height = "auto";
+      await sendMessagePayload({
+        body: captionText,
+        media_url: upData.media_url,
+        media_type: "image"
+      });
+    } catch (err) {
+      showToast(err.message || "Could not send picture", "error");
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
@@ -680,7 +748,10 @@ export default function MessagesModal({
           maxWidth: isDesktop ? "94vw" : "100%",
           height: isDesktop ? "min(740px, 88vh)" : "100dvh",
           minHeight: isDesktop ? undefined : "100%",
-          backgroundColor: isDesktop ? "#18181b" : "#09090b",
+          backgroundColor: partner ? "#0b0c10" : (isDesktop ? "#18181b" : "#09090b"),
+          backgroundImage: partner ? WHATSAPP_CHAT_WALLPAPER : "none",
+          backgroundRepeat: partner ? "repeat" : undefined,
+          backgroundSize: partner ? "380px 380px" : undefined,
           borderRadius: isDesktop ? "20px" : "0",
           boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.85)" : "none",
           display: "flex",
@@ -695,17 +766,25 @@ export default function MessagesModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* TOP HEADER */}
+        {/* TOP HEADER (blends translucently into chat wallpaper with zero hard line) */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             padding: isDesktop ? "14px 18px" : "12px 14px",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-            backgroundColor: isDesktop ? "#18181b" : "#09090b",
+            borderBottom: "none",
+            backgroundColor: partner
+              ? "rgba(11, 12, 16, 0.72)"
+              : isDesktop
+                ? "#18181b"
+                : "#09090b",
+            backdropFilter: partner ? "blur(18px)" : "none",
+            WebkitBackdropFilter: partner ? "blur(18px)" : "none",
+            boxShadow: partner ? "0 6px 20px rgba(0, 0, 0, 0.24)" : "none",
             flexShrink: 0,
-            gap: "10px"
+            gap: "10px",
+            zIndex: 4
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
@@ -1107,10 +1186,6 @@ export default function MessagesModal({
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
-              backgroundColor: "#0b0c10",
-              backgroundImage: WHATSAPP_CHAT_WALLPAPER,
-              backgroundRepeat: "repeat",
-              backgroundSize: "380px 380px",
               animation: viewDirection === "forward" ? "dmThreadSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)" : "none"
             }}
           >
@@ -1214,6 +1289,8 @@ export default function MessagesModal({
               ) : (
                 messages.map((m) => {
                   const isMine = Boolean(m.is_from_me);
+                  const isSticker = m.media_type === "sticker";
+                  const isImage = m.media_type === "image" && Boolean(m.media_url);
                   return (
                     <div
                       key={m.id}
@@ -1241,22 +1318,78 @@ export default function MessagesModal({
                             <Trash2 size={12} />
                           </button>
                         )}
-                        <div
-                          style={{
-                            padding: "10px 14px",
-                            borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                            backgroundColor: isMine ? "#e11d48" : "#202126",
-                            color: "#f4f4f5",
-                            fontSize: "14px",
-                            lineHeight: "1.45",
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-word",
-                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
-                            opacity: m._optimistic ? 0.72 : 1
-                          }}
-                        >
-                          {m.body}
-                        </div>
+                        {isSticker ? (
+                          <div
+                            style={{
+                              fontSize: "58px",
+                              lineHeight: 1.08,
+                              padding: "2px 4px",
+                              filter: "drop-shadow(0 3px 10px rgba(0,0,0,0.45))",
+                              opacity: m._optimistic ? 0.72 : 1,
+                              userSelect: "none"
+                            }}
+                          >
+                            {m.body}
+                          </div>
+                        ) : isImage ? (
+                          <div
+                            style={{
+                              padding: "4px",
+                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+                              backgroundColor: isMine ? "#e11d48" : "#202126",
+                              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.38)",
+                              opacity: m._optimistic ? 0.72 : 1,
+                              overflow: "hidden"
+                            }}
+                          >
+                            <img
+                              src={m.media_url}
+                              alt="Attachment"
+                              onClick={() => setLightboxImageUrl(m.media_url)}
+                              style={{
+                                display: "block",
+                                width: "100%",
+                                maxWidth: "240px",
+                                maxHeight: "300px",
+                                borderRadius: "14px",
+                                objectFit: "cover",
+                                cursor: "pointer",
+                                backgroundColor: "#09090b"
+                              }}
+                            />
+                            {m.body && (
+                              <div
+                                style={{
+                                  padding: "7px 10px 5px 10px",
+                                  color: "#f4f4f5",
+                                  fontSize: "14px",
+                                  lineHeight: "1.4",
+                                  whiteSpace: "pre-wrap",
+                                  wordBreak: "break-word"
+                                }}
+                              >
+                                {m.body}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              padding: "10px 14px",
+                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+                              backgroundColor: isMine ? "#e11d48" : "#202126",
+                              color: "#f4f4f5",
+                              fontSize: "14px",
+                              lineHeight: "1.45",
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
+                              opacity: m._optimistic ? 0.72 : 1
+                            }}
+                          >
+                            {m.body}
+                          </div>
+                        )}
                       </div>
                       <span style={{ fontSize: "10.5px", color: "#a1a1aa", marginTop: "3px", padding: "0 4px" }}>
                         {formatShortTime(m.created_at)}
@@ -1326,74 +1459,330 @@ export default function MessagesModal({
             ) : (
               <div
                 style={{
-                  padding: "8px 14px",
                   backgroundColor: "transparent",
-                  display: "flex",
-                  alignItems: "flex-end",
-                  gap: "8px",
                   paddingBottom: isDesktop ? "12px" : "calc(12px + env(safe-area-inset-bottom))"
                 }}
               >
-                <textarea
-                  ref={inputRef}
-                  rows={1}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSend();
-                    }
-                  }}
-                  placeholder={`Message ${partner.display_name || `@${partner.username}`}...`}
+                {/* STICKERS & REACTIONS TRAY */}
+                {showStickerTray && (
+                  <div
+                    style={{
+                      margin: "0 12px 8px 12px",
+                      padding: "12px",
+                      borderRadius: "20px",
+                      backgroundColor: "rgba(24, 24, 27, 0.96)",
+                      backdropFilter: "blur(16px)",
+                      WebkitBackdropFilter: "blur(16px)",
+                      border: "1px solid rgba(255, 255, 255, 0.09)",
+                      boxShadow: "0 10px 32px rgba(0, 0, 0, 0.65)"
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        marginBottom: "8px",
+                        padding: "0 2px"
+                      }}
+                    >
+                      <span style={{ fontSize: "12px", fontWeight: "700", color: "#a1a1aa", letterSpacing: "0.04em" }}>
+                        STICKERS & REACTIONS
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowStickerTray(false)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "#71717a",
+                          cursor: "pointer",
+                          padding: "2px"
+                        }}
+                        aria-label="Close stickers"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    {/* Quick inline emojis (append to draft) */}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "4px",
+                        paddingBottom: "10px",
+                        marginBottom: "10px",
+                        borderBottom: "1px solid rgba(255, 255, 255, 0.08)"
+                      }}
+                    >
+                      {DM_QUICK_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => {
+                            setDraft((prev) => `${prev}${em}`);
+                          }}
+                          style={{
+                            flex: 1,
+                            height: "34px",
+                            borderRadius: "10px",
+                            border: "none",
+                            backgroundColor: "rgba(255, 255, 255, 0.05)",
+                            fontSize: "19px",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center"
+                          }}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Big WhatsApp-style Sticker Grid (tap sends sticker immediately) */}
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(4, 1fr)",
+                        gap: "8px",
+                        maxHeight: "170px",
+                        overflowY: "auto"
+                      }}
+                    >
+                      {DM_STICKERS.map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => handleSendSticker(st)}
+                          style={{
+                            height: "52px",
+                            borderRadius: "14px",
+                            border: "none",
+                            backgroundColor: "rgba(255, 255, 255, 0.04)",
+                            fontSize: "30px",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center"
+                          }}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* FAT WHATSAPP-STYLE COMPOSER CAPSULE + SEND CIRCLE */}
+                <div
                   style={{
-                    flex: 1,
-                    backgroundColor: "rgba(32, 33, 38, 0.92)",
-                    backdropFilter: "blur(12px)",
-                    WebkitBackdropFilter: "blur(12px)",
-                    color: "#f4f4f5",
-                    border: "1px solid rgba(255, 255, 255, 0.1)",
-                    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.4)",
-                    borderRadius: "22px",
-                    padding: "10px 15px",
-                    fontSize: "14px",
-                    outline: "none",
-                    resize: "none",
-                    maxHeight: "110px",
-                    lineHeight: "1.35",
-                    fontFamily: "inherit"
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={handleSend}
-                  disabled={!draft.trim() || sending}
-                  style={{
-                    width: "40px",
-                    height: "40px",
-                    borderRadius: "50%",
-                    border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
-                    backgroundColor: draft.trim() ? "#e11d48" : "rgba(32, 33, 38, 0.92)",
-                    backdropFilter: "blur(12px)",
-                    WebkitBackdropFilter: "blur(12px)",
-                    boxShadow: "0 4px 14px rgba(0, 0, 0, 0.4)",
-                    color: draft.trim() ? "#f4f4f5" : "#71717a",
+                    padding: "6px 12px 0 12px",
                     display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: draft.trim() ? "pointer" : "default",
-                    flexShrink: 0,
-                    transition: "all 0.15s ease"
+                    alignItems: "flex-end",
+                    gap: "8px"
                   }}
-                  aria-label="Send message"
                 >
-                  <Send size={17} />
-                </button>
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: "52px",
+                      borderRadius: "26px",
+                      backgroundColor: "rgba(32, 33, 38, 0.94)",
+                      backdropFilter: "blur(14px)",
+                      WebkitBackdropFilter: "blur(14px)",
+                      border: "1px solid rgba(255, 255, 255, 0.09)",
+                      boxShadow: "0 4px 18px rgba(0, 0, 0, 0.42)",
+                      display: "flex",
+                      alignItems: "flex-end",
+                      padding: "4px 6px",
+                      gap: "2px",
+                      boxSizing: "border-box"
+                    }}
+                  >
+                    {/* Stickers / Emoji Toggle Icon Inside Left */}
+                    <button
+                      type="button"
+                      onClick={() => setShowStickerTray((v) => !v)}
+                      aria-label="Stickers and emojis"
+                      style={{
+                        width: "42px",
+                        height: "42px",
+                        borderRadius: "50%",
+                        border: "none",
+                        background: "none",
+                        color: showStickerTray ? "#f43f5e" : "#a1a1aa",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                        touchAction: "manipulation"
+                      }}
+                    >
+                      <Smile size={22} strokeWidth={2} />
+                    </button>
+
+                    {/* Fat Auto-Expanding Textarea */}
+                    <textarea
+                      ref={inputRef}
+                      rows={1}
+                      value={draft}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        e.target.style.height = "auto";
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSend();
+                        }
+                      }}
+                      placeholder="Message"
+                      style={{
+                        flex: 1,
+                        minHeight: "42px",
+                        maxHeight: "120px",
+                        backgroundColor: "transparent",
+                        color: "#f4f4f5",
+                        border: "none",
+                        padding: "10px 4px",
+                        fontSize: "15.5px",
+                        outline: "none",
+                        resize: "none",
+                        lineHeight: "1.4",
+                        fontFamily: "inherit",
+                        boxSizing: "border-box"
+                      }}
+                    />
+
+                    {/* Picture Picker Icon Inside Right */}
+                    <button
+                      type="button"
+                      disabled={uploadingMedia || sending}
+                      onClick={() => setShowMediaPicker(true)}
+                      aria-label="Add picture"
+                      title="Add picture"
+                      style={{
+                        width: "42px",
+                        height: "42px",
+                        borderRadius: "50%",
+                        border: "none",
+                        background: "none",
+                        color: uploadingMedia ? "#f43f5e" : "#a1a1aa",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: uploadingMedia ? "wait" : "pointer",
+                        flexShrink: 0,
+                        touchAction: "manipulation"
+                      }}
+                    >
+                      {uploadingMedia ? (
+                        <Loader2 size={20} className="animate-spin" color="#f43f5e" />
+                      ) : (
+                        <ImagePlus size={21} strokeWidth={2} />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Matched Chunky Send Button */}
+                  <button
+                    type="button"
+                    onClick={handleSend}
+                    disabled={!draft.trim() || sending}
+                    style={{
+                      width: "50px",
+                      height: "50px",
+                      borderRadius: "50%",
+                      border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
+                      backgroundColor: draft.trim() ? "#e11d48" : "rgba(32, 33, 38, 0.94)",
+                      backdropFilter: "blur(14px)",
+                      WebkitBackdropFilter: "blur(14px)",
+                      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.42)",
+                      color: draft.trim() ? "#f4f4f5" : "#71717a",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: draft.trim() ? "pointer" : "default",
+                      flexShrink: 0,
+                      transition: "all 0.15s ease"
+                    }}
+                    aria-label="Send message"
+                  >
+                    <Send size={19} />
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
       </div>
+
+      {/* App-Native Picture Picker Sheet */}
+      <MediaPickerSheet
+        isOpen={showMediaPicker}
+        onClose={() => setShowMediaPicker(false)}
+        mediaType="image"
+        title="Send picture"
+        subtitle="Choose a photo from your library, camera, or files"
+        onSelectFile={handleImagePicked}
+      />
+
+      {/* Full-Screen Photo Preview Lightbox */}
+      {lightboxImageUrl && (
+        <div
+          onClick={() => setLightboxImageUrl(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: (zIndex || 1000250) + 10,
+            backgroundColor: "rgba(0, 0, 0, 0.92)",
+            backdropFilter: "blur(12px)",
+            WebkitBackdropFilter: "blur(12px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px"
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            aria-label="Close image preview"
+            style={{
+              position: "absolute",
+              top: "18px",
+              right: "18px",
+              width: "40px",
+              height: "40px",
+              borderRadius: "50%",
+              backgroundColor: "rgba(39, 39, 42, 0.88)",
+              border: "none",
+              color: "#f4f4f5",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer"
+            }}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Full view"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: "100%",
+              maxHeight: "88dvh",
+              borderRadius: "14px",
+              objectFit: "contain"
+            }}
+          />
+        </div>
+      )}
       <style>{`
         @keyframes dmBackdropFadeIn {
           from { opacity: 0; }

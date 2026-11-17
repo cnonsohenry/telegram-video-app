@@ -3,10 +3,36 @@
    File: backend/messages.js
 ======================================================= */
 import express from "express";
+import fs from "fs";
+import multer from "multer";
 import pool from "./db.js";
 import { authenticateToken } from "./auth.js";
+import { uploadImageToR2 } from "./r2.js";
 
 const router = express.Router();
+
+const dmUploadDir = fs.existsSync("/var/tmp") ? "/var/tmp/dm_uploads" : "/tmp/dm_uploads";
+try { fs.mkdirSync(dmUploadDir, { recursive: true }); } catch (_) {}
+
+const uploadDmImage = multer({
+  dest: dmUploadDir,
+  limits: { fileSize: 15 * 1024 * 1024 }
+});
+
+let mediaColumnsReady = false;
+async function ensureMediaColumns() {
+  if (mediaColumnsReady) return;
+  try {
+    await pool.query(`
+      ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS media_url TEXT;
+      ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS media_type VARCHAR(24);
+    `);
+    mediaColumnsReady = true;
+  } catch (err) {
+    console.warn("[DM MIGRATION NOTICE]", err.message);
+  }
+}
+ensureMediaColumns();
 
 const OFFICIAL_HANDLES = new Set(["naijaxxx", "naijahomemade"]);
 
@@ -211,6 +237,7 @@ router.get("/search", authenticateToken, async (req, res) => {
 router.get("/conversations", authenticateToken, async (req, res) => {
   const userId = Number(req.user.id);
   try {
+    await ensureMediaColumns();
     const convRes = await pool.query(
       `WITH ranked AS (
          SELECT DISTINCT ON (LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id))
@@ -218,6 +245,7 @@ router.get("/conversations", authenticateToken, async (req, res) => {
            sender_id,
            recipient_id,
            body,
+           media_type,
            is_read,
            created_at,
            CASE WHEN sender_id = $1 THEN recipient_id ELSE sender_id END AS partner_id
@@ -235,6 +263,7 @@ router.get("/conversations", authenticateToken, async (req, res) => {
          r.id AS last_message_id,
          r.sender_id AS last_sender_id,
          r.body AS last_message,
+         r.media_type AS last_media_type,
          r.is_read AS last_message_read,
          r.created_at AS last_message_at,
          COALESCE(uc.unread_count, 0) AS unread_count,
@@ -264,7 +293,13 @@ router.get("/conversations", authenticateToken, async (req, res) => {
         subscription_price: row.subscription_price
       }),
       last_message_id: row.last_message_id,
-      last_message: row.last_message,
+      last_message:
+        row.last_message ||
+        (row.last_media_type === "image"
+          ? "📷 Photo"
+          : row.last_media_type === "sticker"
+            ? "Sticker"
+            : ""),
       last_sender_id: Number(row.last_sender_id),
       is_from_me: Number(row.last_sender_id) === userId,
       last_message_at: row.last_message_at,
@@ -288,6 +323,7 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
   const shouldMarkRead = req.query.mark_read !== "0";
 
   try {
+    await ensureMediaColumns();
     const target = await resolveTargetUser(req.params.username);
     if (!target) {
       return res.status(404).json({ error: "User not found" });
@@ -310,7 +346,7 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
     let messagesRes;
     if (afterId > 0) {
       messagesRes = await pool.query(
-        `SELECT id, sender_id, recipient_id, body, is_read, created_at
+        `SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
          FROM direct_messages
          WHERE ((sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1))
            AND id > $3
@@ -321,7 +357,7 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
     } else {
       messagesRes = await pool.query(
         `SELECT * FROM (
-           SELECT id, sender_id, recipient_id, body, is_read, created_at
+           SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
            FROM direct_messages
            WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
            ORDER BY id DESC
@@ -343,6 +379,8 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
         recipient_id: Number(m.recipient_id),
         is_from_me: Number(m.sender_id) === userId,
         body: m.body,
+        media_url: m.media_url || null,
+        media_type: m.media_type || null,
         is_read: Boolean(m.is_read),
         created_at: m.created_at
       }))
@@ -354,6 +392,32 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
 });
 
 /* =======================================================
+   3B. UPLOAD DIRECT MESSAGE IMAGE TO R2
+   POST /api/messages/upload-media
+======================================================= */
+router.post("/upload-media", authenticateToken, uploadDmImage.single("file"), async (req, res) => {
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({ error: "No image file provided" });
+  }
+  try {
+    const uploaded = await uploadImageToR2(file.path, "dm_media", file.originalname || "photo.jpg");
+    return res.json({
+      success: true,
+      media_url: uploaded.staticUrl,
+      media_type: "image"
+    });
+  } catch (err) {
+    console.error("[DM UPLOAD MEDIA ERROR]", err.message);
+    return res.status(400).json({ error: err.message || "Failed to upload image" });
+  } finally {
+    if (file?.path && fs.existsSync(file.path)) {
+      try { fs.unlinkSync(file.path); } catch (_) {}
+    }
+  }
+});
+
+/* =======================================================
    4. SEND DIRECT MESSAGE
    POST /api/messages/thread/:username
 ======================================================= */
@@ -361,15 +425,21 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
   const userId = Number(req.user.id);
   const rawBody = typeof req.body?.body === "string" ? req.body.body : "";
   const body = rawBody.replace(/\r\n/g, "\n").trim();
+  const rawMediaUrl = typeof req.body?.media_url === "string" ? req.body.media_url.trim() : null;
+  const rawMediaType = typeof req.body?.media_type === "string" ? req.body.media_type.trim().toLowerCase() : null;
+  const allowedTypes = new Set(["image", "sticker"]);
+  const mediaType = rawMediaType && allowedTypes.has(rawMediaType) ? rawMediaType : null;
+  const mediaUrl = mediaType === "image" && rawMediaUrl ? rawMediaUrl : null;
 
-  if (!body) {
-    return res.status(400).json({ error: "Message text cannot be empty" });
+  if (!body && !mediaUrl && mediaType !== "sticker") {
+    return res.status(400).json({ error: "Message text or media cannot be empty" });
   }
   if (body.length > 2000) {
     return res.status(400).json({ error: "Message is too long (max 2000 characters)" });
   }
 
   try {
+    await ensureMediaColumns();
     const target = await resolveTargetUser(req.params.username);
     const perm = await evaluateMessagingPermission(userId, target);
     if (!perm.canMessage) {
@@ -380,10 +450,10 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
     }
 
     const insertRes = await pool.query(
-      `INSERT INTO direct_messages (sender_id, recipient_id, body, is_read)
-       VALUES ($1, $2, $3, FALSE)
-       RETURNING id, sender_id, recipient_id, body, is_read, created_at`,
-      [userId, target.id, body]
+      `INSERT INTO direct_messages (sender_id, recipient_id, body, is_read, media_url, media_type)
+       VALUES ($1, $2, $3, FALSE, $4, $5)
+       RETURNING id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at`,
+      [userId, target.id, body, mediaUrl, mediaType]
     );
 
     const m = insertRes.rows[0];
@@ -395,6 +465,8 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
         recipient_id: Number(m.recipient_id),
         is_from_me: true,
         body: m.body,
+        media_url: m.media_url || null,
+        media_type: m.media_type || null,
         is_read: Boolean(m.is_read),
         created_at: m.created_at
       }
