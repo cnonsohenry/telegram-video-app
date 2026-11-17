@@ -439,14 +439,23 @@ export default function App() {
         setViewingCreator(null);
         setCreatorAutoSubscribe(false);
       } else if (state.creatorProfile) {
-        if (state.creatorProfile !== viewingCreatorRef.current) {
+        const wasDifferentCreator = state.creatorProfile !== viewingCreatorRef.current;
+        if (wasDifferentCreator) {
           viewingCreatorRef.current = state.creatorProfile;
           lastOpenCreatorTargetRef.current = state.creatorProfile ? state.creatorProfile.toLowerCase() : null;
           lastOpenCreatorTimeRef.current = Date.now();
           setViewingCreator(state.creatorProfile);
           setCreatorAutoSubscribe(false);
         }
-        if (!state.discoverCreators) {
+        const coveredByTopOverlay = Boolean(
+          state.discoverCreators ||
+          state.messagesModal ||
+          state.videoPlayer ||
+          state.commentModal ||
+          state.paywall ||
+          state.storyPlayer
+        );
+        if (!coveredByTopOverlay && (wasDifferentCreator || showDiscoverCreatorsRef.current)) {
           setCreatorZIndex(getNextZIndex());
         }
       }
@@ -456,10 +465,13 @@ export default function App() {
         showDiscoverCreatorsRef.current = false;
         setShowDiscoverCreators(false);
       } else if (state.discoverCreators) {
+        const wasClosed = !showDiscoverCreatorsRef.current;
         showDiscoverCreatorsRef.current = true;
         setShowDiscoverCreators(true);
-        // Discover Creators must strictly sit on top of any underlying creator profile in this state
-        setDiscoverZIndex(getNextZIndex());
+        // Only bring Discover Creators forward if not covered by an active top overlay
+        if (wasClosed && !state.messagesModal && !state.videoPlayer && !state.paywall) {
+          setDiscoverZIndex(getNextZIndex());
+        }
       }
 
       // 6. If search overlay or profile follow list was open, their popstate listeners handle it
@@ -716,6 +728,52 @@ export default function App() {
       setMessagesModalState({ isOpen: true, partner });
     };
 
+    const handleOpenSharedVideoEvent = async (e) => {
+      const msgId = e?.detail?.message_id;
+      if (!msgId) return;
+      try {
+        setVideoZIndex(getNextZIndex());
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/video/details?message_id=${encodeURIComponent(msgId)}`);
+        if (!res.ok) {
+          showToast("Video is no longer available", "error");
+          return;
+        }
+        const videoData = await res.json();
+        let storedUser = null;
+        try {
+          storedUser = JSON.parse(localStorage.getItem("user") || "null");
+        } catch (_) {}
+        const isPremium = videoData.category === "premium" || videoData.is_premium === true;
+        if (isPremium && !isUserSubscribedToCreator(storedUser, videoData)) {
+          const tkn = localStorage.getItem("token");
+          if (!tkn) {
+            promptLogin("subscribe");
+            return;
+          }
+          const creatorHandle = getVideoCreatorHandle(videoData);
+          window.dispatchEvent(new CustomEvent("openCreatorProfile", {
+            detail: { username: creatorHandle, autoSubscribe: true }
+          }));
+          return;
+        }
+        const tkn = localStorage.getItem("token");
+        const headers = tkn ? { Authorization: `Bearer ${tkn}` } : {};
+        const playRes = await fetch(
+          `${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(videoData.chat_id)}&message_id=${encodeURIComponent(videoData.message_id)}`,
+          { headers }
+        );
+        if (!playRes.ok) throw new Error("Unable to load video");
+        const playData = await playRes.json();
+        if (playData.video_url) {
+          setVideoZIndex(getNextZIndex());
+          activeVideoRef.current = { ...videoData, video_url: playData.video_url };
+          setActiveVideo({ ...videoData, video_url: playData.video_url });
+        }
+      } catch (err) {
+        showToast(err.message || "Could not open shared post", "error");
+      }
+    };
+
     window.addEventListener("openCreatorProfile", handleOpenCreatorEvent);
     window.addEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
     window.addEventListener("openDiscoverCreatorsModal", handleOpenDiscoverCreators);
@@ -725,6 +783,7 @@ export default function App() {
     window.addEventListener("openEmailVerification", handleOpenEmailVerification);
     window.addEventListener("openAuthModal", handleOpenAuthModal);
     window.addEventListener("openMessages", handleOpenMessagesEvent);
+    window.addEventListener("openSharedVideo", handleOpenSharedVideoEvent);
     return () => {
       window.removeEventListener("openCreatorProfile", handleOpenCreatorEvent);
       window.removeEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
@@ -733,6 +792,7 @@ export default function App() {
       window.removeEventListener("openLoginPrompt", handleOpenLoginPrompt);
       window.removeEventListener("promptLogin", handleOpenLoginPrompt);
       window.removeEventListener("openEmailVerification", handleOpenEmailVerification);
+      window.removeEventListener("openSharedVideo", handleOpenSharedVideoEvent);
       window.removeEventListener("openAuthModal", handleOpenAuthModal);
       window.removeEventListener("openMessages", handleOpenMessagesEvent);
     };

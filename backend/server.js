@@ -2610,19 +2610,25 @@ app.get("/api/video/details", async (req, res) => {
     if (!message_id) return res.status(400).json({ error: "Missing message_id" });
 
     const result = await pool.query(`
-      SELECT v.chat_id, v.message_id, v.caption, v.views, v.uploader_id, v.category,
+      SELECT v.chat_id, v.message_id, v.caption, v.views, v.uploader_id, v.category, v.cloudflare_id,
              COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
              COALESCE(au.username, u.username, 'creator') as uploader_handle,
+             COALESCE(au.avatar_url, '') as avatar_url,
+             COALESCE(au.is_verified, TRUE) as is_verified,
              COALESCE(au.subscription_price, 0) as subscription_price
       FROM videos v 
       LEFT JOIN users u ON v.uploader_id = u.user_id 
-      LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
+      LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
       WHERE v.message_id = $1 LIMIT 1
     `, [message_id]);
 
     if (!result.rows.length) return res.status(404).json({ error: "Video not found" });
 
-    res.json(result.rows[0]);
+    const row = result.rows[0];
+    res.json({
+      ...row,
+      thumbnail_url: getDirectThumbnailUrl(row, process.env.API_BASE_URL || "https://naijahomemade.com"),
+    });
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }

@@ -159,9 +159,24 @@ export default function ShareSheetModal() {
 
     setSendingTo((prev) => ({ ...prev, [uname]: true }));
     try {
-      const msgBody = payload.title && payload.title !== shareUrl
-        ? `${payload.title}\n${shareUrl}`
-        : shareUrl;
+      const postMatch = String(shareUrl || "").match(/\/v\/([A-Za-z0-9_-]+)/);
+      const isSharedPost = Boolean(payload.messageId || (postMatch && postMatch[1]));
+      const cleanNote =
+        payload.title &&
+        payload.title !== shareUrl &&
+        !String(payload.title).startsWith("http")
+          ? String(payload.title).trim()
+          : "";
+
+      const payloadBody = isSharedPost
+        ? {
+            body: cleanNote,
+            media_url: shareUrl,
+            media_type: "post"
+          }
+        : {
+            body: cleanNote ? `${cleanNote}\n${shareUrl}` : shareUrl
+          };
 
       const res = await fetch(
         `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(uname)}`,
@@ -171,7 +186,7 @@ export default function ShareSheetModal() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`
           },
-          body: JSON.stringify({ body: msgBody })
+          body: JSON.stringify(payloadBody)
         }
       );
       const data = await res.json().catch(() => ({}));

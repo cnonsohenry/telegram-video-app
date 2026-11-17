@@ -160,6 +160,86 @@ function formatPartnerPayload(row) {
   };
 }
 
+function extractSharedPostId(row) {
+  if (!row) return null;
+  if (row.media_type === "post" && row.media_url) {
+    const m = String(row.media_url).match(/\/v\/([A-Za-z0-9_-]+)/);
+    if (m && m[1]) return m[1];
+    if (/^[A-Za-z0-9_-]+$/.test(String(row.media_url).trim())) {
+      return String(row.media_url).trim();
+    }
+  }
+  if (typeof row.body === "string" && row.body.includes("/v/")) {
+    const m = row.body.match(/https?:\/\/[^\s]*\/v\/([A-Za-z0-9_-]+)|(?:^|\s)\/v\/([A-Za-z0-9_-]+)/);
+    if (m) return m[1] || m[2] || null;
+  }
+  return null;
+}
+
+function buildThumbUrl(v) {
+  if (!v) return null;
+  if (v.cloudflare_id && v.cloudflare_id !== "none" && !String(v.cloudflare_id).startsWith("r2:")) {
+    const cleanId = String(v.cloudflare_id).split("?")[0];
+    return `https://videodelivery.net/${cleanId}/thumbnails/thumbnail.jpg?time=1s&height=600`;
+  }
+  if (v.chat_id === "internal") {
+    return `https://bucket.naijahomemade.com/thumbs/internal_${v.message_id}.jpg`;
+  }
+  return `/og-thumb/${encodeURIComponent(v.message_id)}.jpg`;
+}
+
+async function fetchSharedPostsMap(messageRows = []) {
+  const idsSet = new Set();
+  for (const r of messageRows) {
+    const pid = extractSharedPostId(r);
+    if (pid) idsSet.add(String(pid));
+  }
+  const ids = Array.from(idsSet);
+  const map = new Map();
+  if (ids.length === 0) return map;
+
+  try {
+    const vRes = await pool.query(
+      `SELECT v.message_id, v.chat_id, v.caption, v.category, v.views, v.cloudflare_id, v.uploader_id,
+              COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
+              COALESCE(au.username, u.username, 'creator') AS uploader_handle,
+              COALESCE(au.avatar_url, '') AS uploader_avatar,
+              COALESCE(au.is_verified, TRUE) AS uploader_verified
+       FROM videos v
+       LEFT JOIN users u ON v.uploader_id = u.user_id
+       LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+       WHERE v.message_id::text = ANY($1::text[])`,
+      [ids]
+    );
+    for (const v of vRes.rows) {
+      const handle =
+        String(v.uploader_id) === "458" || String(v.uploader_id) === "-1004344719694"
+          ? v.uploader_handle || "naijaxxx"
+          : v.uploader_handle || "creator";
+      const avatar =
+        handle.toLowerCase() === "naijaxxx"
+          ? "/api/avatar?user_id=-1004344719694&v=canonical_v1"
+          : v.uploader_avatar || null;
+      map.set(String(v.message_id), {
+        message_id: String(v.message_id),
+        chat_id: v.chat_id,
+        caption: v.caption || "",
+        category: v.category || "",
+        views: Number(v.views || 0),
+        is_premium: v.category === "premium",
+        thumbnail_url: buildThumbUrl(v),
+        creator_username: handle,
+        creator_name: v.uploader_name || handle,
+        creator_avatar: avatar,
+        creator_verified: Boolean(v.uploader_verified)
+      });
+    }
+  } catch (err) {
+    console.warn("[DM SHARED POST ENRICH NOTICE]", err.message);
+  }
+  return map;
+}
+
 /* =======================================================
    1. UNREAD MESSAGE COUNT
    GET /api/messages/unread-count
@@ -294,12 +374,14 @@ router.get("/conversations", authenticateToken, async (req, res) => {
       }),
       last_message_id: row.last_message_id,
       last_message:
-        row.last_message ||
-        (row.last_media_type === "image"
-          ? "📷 Photo"
-          : row.last_media_type === "sticker"
-            ? "Sticker"
-            : ""),
+        row.last_media_type === "post"
+          ? "🎬 Shared a video"
+          : row.last_message ||
+            (row.last_media_type === "image"
+              ? "📷 Photo"
+              : row.last_media_type === "sticker"
+                ? "Sticker"
+                : ""),
       last_sender_id: Number(row.last_sender_id),
       is_from_me: Number(row.last_sender_id) === userId,
       last_message_at: row.last_message_at,
@@ -367,23 +449,29 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
       ).catch(() => {});
     }
 
+    const sharedPostsMap = await fetchSharedPostsMap(messagesRes.rows);
+
     return res.json({
       partner: formatPartnerPayload(target),
       can_message: perm.canMessage,
       requires_subscription: Boolean(perm.requiresSubscription),
       is_subscribed: Boolean(perm.isSubscribed),
       reason: perm.reason,
-      messages: messagesRes.rows.map((m) => ({
-        id: Number(m.id),
-        sender_id: Number(m.sender_id),
-        recipient_id: Number(m.recipient_id),
-        is_from_me: Number(m.sender_id) === userId,
-        body: m.body,
-        media_url: m.media_url || null,
-        media_type: m.media_type || null,
-        is_read: Boolean(m.is_read),
-        created_at: m.created_at
-      }))
+      messages: messagesRes.rows.map((m) => {
+        const postId = extractSharedPostId(m);
+        return {
+          id: Number(m.id),
+          sender_id: Number(m.sender_id),
+          recipient_id: Number(m.recipient_id),
+          is_from_me: Number(m.sender_id) === userId,
+          body: m.body,
+          media_url: m.media_url || null,
+          media_type: m.media_type || (postId ? "post" : null),
+          shared_post: postId ? sharedPostsMap.get(String(postId)) || null : null,
+          is_read: Boolean(m.is_read),
+          created_at: m.created_at
+        };
+      })
     });
   } catch (err) {
     console.error("[DM THREAD ERROR]", err.message);
@@ -427,9 +515,9 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
   const body = rawBody.replace(/\r\n/g, "\n").trim();
   const rawMediaUrl = typeof req.body?.media_url === "string" ? req.body.media_url.trim() : null;
   const rawMediaType = typeof req.body?.media_type === "string" ? req.body.media_type.trim().toLowerCase() : null;
-  const allowedTypes = new Set(["image", "sticker"]);
+  const allowedTypes = new Set(["image", "sticker", "post"]);
   const mediaType = rawMediaType && allowedTypes.has(rawMediaType) ? rawMediaType : null;
-  const mediaUrl = mediaType === "image" && rawMediaUrl ? rawMediaUrl : null;
+  const mediaUrl = (mediaType === "image" || mediaType === "post") && rawMediaUrl ? rawMediaUrl : null;
 
   if (!body && !mediaUrl && mediaType !== "sticker") {
     return res.status(400).json({ error: "Message text or media cannot be empty" });
@@ -457,6 +545,9 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
     );
 
     const m = insertRes.rows[0];
+    const sharedPostsMap = await fetchSharedPostsMap([m]);
+    const postId = extractSharedPostId(m);
+
     return res.status(201).json({
       success: true,
       message: {
@@ -466,7 +557,8 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
         is_from_me: true,
         body: m.body,
         media_url: m.media_url || null,
-        media_type: m.media_type || null,
+        media_type: m.media_type || (postId ? "post" : null),
+        shared_post: postId ? sharedPostsMap.get(String(postId)) || null : null,
         is_read: Boolean(m.is_read),
         created_at: m.created_at
       }

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Send, Search, Lock, Loader2, X, Trash2, Smile, ImagePlus } from "lucide-react";
+import { ArrowLeft, Send, Search, Lock, Loader2, X, Trash2, Smile, ImagePlus, Play } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DirectMessageIcon from "./DirectMessageIcon";
@@ -377,6 +377,40 @@ function preloadImageUrl(url, timeoutMs = 2400) {
     };
     img.src = url;
   });
+}
+
+function resolveSharedPostData(msg) {
+  if (!msg) return null;
+  if (msg.shared_post && msg.shared_post.message_id) {
+    return msg.shared_post;
+  }
+  const urlMatch =
+    (msg.media_type === "post" && msg.media_url
+      ? String(msg.media_url).match(/\/v\/([A-Za-z0-9_-]+)/)
+      : null) ||
+    String(msg.body || "").match(/https?:\/\/[^\s]*\/v\/([A-Za-z0-9_-]+)|(?:^|\s)\/v\/([A-Za-z0-9_-]+)/);
+  if (!urlMatch) return null;
+  const pid = urlMatch[1] || urlMatch[2];
+  if (!pid) return null;
+  return {
+    message_id: pid,
+    caption: "",
+    thumbnail_url: `${APP_CONFIG.apiUrl}/og-thumb/${encodeURIComponent(pid)}.jpg`,
+    creator_username: null,
+    creator_name: "Watch Post",
+    creator_avatar: null,
+    creator_verified: false
+  };
+}
+
+function stripSharedPostUrlFromBody(body = "", messageId = "") {
+  if (!body || !messageId) return String(body || "").trim();
+  const escId = String(messageId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(body)
+    .replace(new RegExp(`https?:\\/\\/[^\\s]*\\/v\\/${escId}(?:\\?[^\\s]*)?`, "gi"), "")
+    .replace(new RegExp(`(?:^|\\s)\\/v\\/${escId}(?:\\?[^\\s]*)?`, "gi"), "")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
 }
 
 function formatShortTime(ts) {
@@ -1268,22 +1302,26 @@ export default function MessagesModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* TOP HEADER (blends translucently into chat wallpaper with zero hard line) */}
+        {/* TOP HEADER (distinct elevated obsidian bar that stands out cleanly over wallpaper) */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             padding: isDesktop ? "14px 18px" : "12px 14px",
-            borderBottom: "none",
+            borderBottom: partner
+              ? "1px solid rgba(255, 255, 255, 0.1)"
+              : "1px solid rgba(255, 255, 255, 0.08)",
             backgroundColor: partner
-              ? "rgba(11, 12, 16, 0.72)"
+              ? "rgba(22, 24, 29, 0.92)"
               : isDesktop
-                ? "#18181b"
-                : "#09090b",
-            backdropFilter: partner ? "blur(18px)" : "none",
-            WebkitBackdropFilter: partner ? "blur(18px)" : "none",
-            boxShadow: partner ? "0 6px 20px rgba(0, 0, 0, 0.24)" : "none",
+                ? "#1d1e24"
+                : "#141418",
+            backdropFilter: partner ? "blur(20px)" : "none",
+            WebkitBackdropFilter: partner ? "blur(20px)" : "none",
+            boxShadow: partner
+              ? "0 6px 24px rgba(0, 0, 0, 0.52)"
+              : "0 4px 16px rgba(0, 0, 0, 0.35)",
             flexShrink: 0,
             gap: "10px",
             zIndex: 4
@@ -1294,12 +1332,13 @@ export default function MessagesModal({
               type="button"
               onClick={handleBack}
               style={{
-                background: "none",
+                background: "rgba(255, 255, 255, 0.06)",
                 border: "none",
                 color: "#f4f4f5",
                 cursor: "pointer",
-                padding: "6px",
-                marginLeft: "-6px",
+                width: "34px",
+                height: "34px",
+                marginLeft: "-2px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -1307,7 +1346,7 @@ export default function MessagesModal({
               }}
               aria-label="Back"
             >
-              <ArrowLeft size={22} />
+              <ArrowLeft size={20} />
             </button>
 
             {partner ? (
@@ -1330,11 +1369,12 @@ export default function MessagesModal({
                   onError={(e) => handleAvatarError(e, partner.username)}
                   alt={partner.display_name || partner.username}
                   style={{
-                    width: "36px",
-                    height: "36px",
+                    width: "38px",
+                    height: "38px",
                     borderRadius: "50%",
                     objectFit: "cover",
                     backgroundColor: "#27272a",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
                     flexShrink: 0
                   }}
                 />
@@ -1359,7 +1399,7 @@ export default function MessagesModal({
                     </span>
                     {partner.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
                   </div>
-                  <span style={{ fontSize: "12px", lineHeight: "1.2", color: "#a1a1aa" }}>
+                  <span style={{ fontSize: "12px", lineHeight: "1.2", color: "#b4b4bd" }}>
                     @{partner.username}
                   </span>
                 </div>
@@ -1793,6 +1833,10 @@ export default function MessagesModal({
                   const isMine = Boolean(m.is_from_me);
                   const isSticker = m.media_type === "sticker";
                   const isImage = m.media_type === "image" && Boolean(m.media_url);
+                  const sharedPost = !isSticker && !isImage ? resolveSharedPostData(m) : null;
+                  const cleanSharedNote = sharedPost
+                    ? stripSharedPostUrlFromBody(m.body, sharedPost.message_id)
+                    : "";
                   return (
                     <div
                       key={m.id}
@@ -1802,7 +1846,7 @@ export default function MessagesModal({
                         alignItems: isMine ? "flex-end" : "flex-start"
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "flex-end", gap: "6px", maxWidth: "80%" }}>
+                      <div style={{ display: "flex", alignItems: "flex-end", gap: "6px", maxWidth: "82%" }}>
                         {isMine && !m._optimistic && (
                           <button
                             type="button"
@@ -1832,6 +1876,193 @@ export default function MessagesModal({
                             }}
                           >
                             {m.body}
+                          </div>
+                        ) : sharedPost ? (
+                          <div
+                            onClick={() => {
+                              window.dispatchEvent(
+                                new CustomEvent("openSharedVideo", {
+                                  detail: { message_id: sharedPost.message_id }
+                                })
+                              );
+                            }}
+                            style={{
+                              width: "242px",
+                              maxWidth: "100%",
+                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+                              backgroundColor: isMine ? "#0b3f36" : "#18181b",
+                              border: "1px solid rgba(255, 255, 255, 0.11)",
+                              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.48)",
+                              overflow: "hidden",
+                              cursor: "pointer",
+                              opacity: m._optimistic ? 0.8 : 1
+                            }}
+                          >
+                            {/* Instagram-style Creator Attribution Header */}
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px",
+                                padding: "9px 11px",
+                                backgroundColor: "rgba(255, 255, 255, 0.03)",
+                                borderBottom: "1px solid rgba(255, 255, 255, 0.06)"
+                              }}
+                            >
+                              {sharedPost.creator_username ? (
+                                <img
+                                  src={resolveAvatar(sharedPost.creator_avatar, sharedPost.creator_username)}
+                                  onError={(e) => handleAvatarError(e, sharedPost.creator_username)}
+                                  alt={sharedPost.creator_name || sharedPost.creator_username}
+                                  style={{
+                                    width: "24px",
+                                    height: "24px",
+                                    borderRadius: "50%",
+                                    objectFit: "cover",
+                                    backgroundColor: "#27272a",
+                                    flexShrink: 0
+                                  }}
+                                />
+                              ) : (
+                                <div
+                                  style={{
+                                    width: "24px",
+                                    height: "24px",
+                                    borderRadius: "50%",
+                                    backgroundColor: "#27272a",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    flexShrink: 0
+                                  }}
+                                >
+                                  <Play size={11} fill="#e4e4e7" color="#e4e4e7" style={{ marginLeft: "1px" }} />
+                                </div>
+                              )}
+                              <div style={{ minWidth: 0, flex: 1, display: "flex", alignItems: "center", gap: "4px" }}>
+                                <span
+                                  style={{
+                                    fontSize: "12.5px",
+                                    fontWeight: "700",
+                                    color: "#f4f4f5",
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis"
+                                  }}
+                                >
+                                  {sharedPost.creator_name ||
+                                    (sharedPost.creator_username ? `@${sharedPost.creator_username}` : "Shared Post")}
+                                </span>
+                                {sharedPost.creator_verified && (
+                                  <TwitterVerifiedBadge size={12} style={{ flexShrink: 0 }} />
+                                )}
+                              </div>
+                              {sharedPost.is_premium && (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    fontWeight: "800",
+                                    padding: "2px 6px",
+                                    borderRadius: "6px",
+                                    backgroundColor: "rgba(255, 255, 255, 0.12)",
+                                    color: "#f4f4f5",
+                                    flexShrink: 0
+                                  }}
+                                >
+                                  VIP
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Video Thumbnail Area */}
+                            <div
+                              style={{
+                                position: "relative",
+                                width: "100%",
+                                aspectRatio: "4 / 4.4",
+                                maxHeight: "265px",
+                                backgroundColor: "#0f1014",
+                                overflow: "hidden"
+                              }}
+                            >
+                              <img
+                                src={
+                                  sharedPost.thumbnail_url ||
+                                  `${APP_CONFIG.apiUrl}/og-thumb/${encodeURIComponent(sharedPost.message_id)}.jpg`
+                                }
+                                alt={sharedPost.caption || "Shared post"}
+                                referrerPolicy="origin"
+                                decoding="async"
+                                loading="eager"
+                                onError={(e) => {
+                                  if (!e.currentTarget.dataset.fb) {
+                                    e.currentTarget.dataset.fb = "1";
+                                    e.currentTarget.src = `${APP_CONFIG.apiUrl}/og-thumb/${encodeURIComponent(sharedPost.message_id)}.jpg`;
+                                  }
+                                }}
+                                style={{
+                                  display: "block",
+                                  width: "100%",
+                                  height: "100%",
+                                  objectFit: "cover"
+                                }}
+                              />
+
+                              {/* Centered Frosted Play Badge */}
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  inset: 0,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  background:
+                                    "linear-gradient(180deg, rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.06) 55%, rgba(0,0,0,0.74) 100%)"
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    width: "46px",
+                                    height: "46px",
+                                    borderRadius: "50%",
+                                    backgroundColor: "rgba(9, 9, 11, 0.62)",
+                                    backdropFilter: "blur(8px)",
+                                    WebkitBackdropFilter: "blur(8px)",
+                                    border: "1px solid rgba(255, 255, 255, 0.22)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)"
+                                  }}
+                                >
+                                  <Play size={20} fill="#ffffff" color="#ffffff" style={{ marginLeft: "2px" }} />
+                                </div>
+                              </div>
+
+                              {/* Bottom Caption Overlay on Thumbnail */}
+                              {(sharedPost.caption || cleanSharedNote) && (
+                                <div
+                                  style={{
+                                    position: "absolute",
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    padding: "10px 11px 9px 11px",
+                                    fontSize: "12.5px",
+                                    fontWeight: "600",
+                                    lineHeight: "1.35",
+                                    color: "#f4f4f5",
+                                    display: "-webkit-box",
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: "vertical",
+                                    overflow: "hidden",
+                                    textShadow: "0 1px 4px rgba(0,0,0,0.85)"
+                                  }}
+                                >
+                                  {sharedPost.caption || cleanSharedNote}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         ) : isImage ? (
                           <div

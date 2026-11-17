@@ -100,7 +100,10 @@ export default function MediaPickerSheet({
           </div>
           <button
             type="button"
-            onClick={handleSafeClose}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSafeClose();
+            }}
             aria-label="Close"
             style={{
               background: "#27272a",
@@ -203,7 +206,10 @@ export default function MediaPickerSheet({
 
         <button
           type="button"
-          onClick={handleSafeClose}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleSafeClose();
+          }}
           style={{
             width: "100%",
             height: "44px",
