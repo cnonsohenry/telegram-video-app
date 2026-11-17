@@ -4106,10 +4106,21 @@ app.use(prerender);
 /* =======================================================
    SERVE THE COMPILED FRONTEND
 ======================================================= */
-app.use(express.static(path.join(__dirname, '../frontend/dist')));
+app.use(express.static(path.join(__dirname, '../frontend/dist'), {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    }
+  }
+}));
 
 // 🟢 SSR for Google OAuth verification, Trust & Safety reviewers, and legal crawlers
 app.get(['/privacy', '/privacy-policy', '/terms', '/terms-of-service', '/tos', '/about'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   try {
     let html = getTemplate();
     if (req.path === '/privacy' || req.path === '/privacy-policy') {
@@ -4132,6 +4143,9 @@ app.get(/\.php$/i, (req, res) => {
 });
 
 app.get('*', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.sendFile(path.join(__dirname, '../frontend/dist', 'index.html'));
 });
 

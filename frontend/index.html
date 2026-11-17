@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#09090b" />
     <meta name="referrer" content="no-referrer-when-downgrade">
@@ -368,6 +370,52 @@
     <h1 style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;">Naija Homemade Videos - African Creator Community &amp; Video Platform</h1>
 
     <div id="root"></div>
+
+    <script>
+      (function () {
+        function recoverStaleHtml(reason) {
+          if (window.__appMounted) return;
+          try {
+            var now = Date.now();
+            var last = parseInt(sessionStorage.getItem('nh_boot_recover') || '0', 10);
+            if (!last || now - last > 15000) {
+              sessionStorage.setItem('nh_boot_recover', String(now));
+              var url = new URL(window.location.href);
+              url.searchParams.set('_r', String(now));
+              window.location.replace(url.toString());
+              return;
+            }
+          } catch (_) {}
+
+          var root = document.getElementById('root');
+          if (root && root.children.length === 0) {
+            root.innerHTML =
+              '<div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#09090b;color:#f4f4f5;">' +
+              '<p style="font-size:16px;font-weight:700;margin:0 0 8px 0;">New Update Available</p>' +
+              '<p style="font-size:13px;color:#a1a1aa;margin:0 0 18px 0;max-width:280px;">Tap reload to load the latest version (' + String(reason || 'refresh') + ').</p>' +
+              '<button onclick="location.reload()" style="padding:11px 24px;border-radius:999px;border:none;background:#e4e4e7;color:#09090b;font-weight:700;font-size:14px;cursor:pointer;">Tap to Reload</button>' +
+              '</div>';
+          }
+        }
+
+        window.addEventListener('error', function (e) {
+          var t = e && e.target;
+          if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+            var src = t.src || t.href || '';
+            if (src.indexOf('/assets/') !== -1) {
+              recoverStaleHtml('asset');
+            }
+          }
+        }, true);
+
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!window.__appMounted && root && root.children.length === 0) {
+            recoverStaleHtml('timeout');
+          }
+        }, 6500);
+      })();
+    </script>
 
     <script type="module" src="/src/main.jsx"></script>
 

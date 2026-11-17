@@ -5,6 +5,7 @@ import { StoryProvider } from "./context/StoryContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import "./index.css";
 
+window.__appMounted = true;
 ReactDOM.createRoot(document.getElementById("root")).render(
   <ErrorBoundary>
     <StoryProvider>
