@@ -332,39 +332,39 @@ router.get("/thread/:username", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Cannot open message thread with yourself" });
     }
 
-    const perm = await evaluateMessagingPermission(userId, target);
+    const messagesPromise = afterId > 0
+      ? pool.query(
+          `SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
+           FROM direct_messages
+           WHERE ((sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1))
+             AND id > $3
+           ORDER BY id ASC
+           LIMIT 100`,
+          [userId, target.id, afterId]
+        )
+      : pool.query(
+          `SELECT * FROM (
+             SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
+             FROM direct_messages
+             WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
+             ORDER BY id DESC
+             LIMIT 100
+           ) sub ORDER BY id ASC`,
+          [userId, target.id]
+        );
+
+    const [perm, messagesRes] = await Promise.all([
+      evaluateMessagingPermission(userId, target),
+      messagesPromise,
+    ]);
 
     if (shouldMarkRead) {
-      await pool.query(
+      pool.query(
         `UPDATE direct_messages
          SET is_read = TRUE, read_at = NOW()
          WHERE sender_id = $1 AND recipient_id = $2 AND is_read = FALSE`,
         [target.id, userId]
-      );
-    }
-
-    let messagesRes;
-    if (afterId > 0) {
-      messagesRes = await pool.query(
-        `SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
-         FROM direct_messages
-         WHERE ((sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1))
-           AND id > $3
-         ORDER BY id ASC
-         LIMIT 100`,
-        [userId, target.id, afterId]
-      );
-    } else {
-      messagesRes = await pool.query(
-        `SELECT * FROM (
-           SELECT id, sender_id, recipient_id, body, media_url, media_type, is_read, created_at
-           FROM direct_messages
-           WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
-           ORDER BY id DESC
-           LIMIT 100
-         ) sub ORDER BY id ASC`,
-        [userId, target.id]
-      );
+      ).catch(() => {});
     }
 
     return res.json({

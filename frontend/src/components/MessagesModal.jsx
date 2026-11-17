@@ -223,6 +223,162 @@ const WHATSAPP_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380"
 </svg>`;
 const WHATSAPP_CHAT_WALLPAPER = `url("data:image/svg+xml,${encodeURIComponent(WHATSAPP_DOODLE_SVG)}")`;
 
+// Fast stale-while-revalidate caches (memory + sessionStorage) for instant open
+const dmInboxCache = new Map();
+const dmThreadCache = new Map();
+
+function getStorageKey(uid, suffix) {
+  return `dm_v2_${uid || "anon"}_${suffix}`;
+}
+
+function getCachedInbox(uid) {
+  const key = String(uid || "anon");
+  if (dmInboxCache.has(key)) return dmInboxCache.get(key);
+  try {
+    const raw = sessionStorage.getItem(getStorageKey(key, "inbox"));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        dmInboxCache.set(key, parsed);
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setCachedInbox(uid, list) {
+  const key = String(uid || "anon");
+  const safeList = Array.isArray(list) ? list : [];
+  dmInboxCache.set(key, safeList);
+  try {
+    sessionStorage.setItem(getStorageKey(key, "inbox"), JSON.stringify(safeList.slice(0, 40)));
+  } catch (_) {}
+}
+
+function getCachedThread(uid, username) {
+  if (!username) return null;
+  const cacheKey = `${uid || "anon"}:${String(username).toLowerCase()}`;
+  if (dmThreadCache.has(cacheKey)) return dmThreadCache.get(cacheKey);
+  try {
+    const raw = sessionStorage.getItem(getStorageKey(uid, `thread_${String(username).toLowerCase()}`));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.messages)) {
+        dmThreadCache.set(cacheKey, parsed);
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setCachedThread(uid, username, payload) {
+  if (!username || !payload) return;
+  const cacheKey = `${uid || "anon"}:${String(username).toLowerCase()}`;
+  const cleanMsgs = (Array.isArray(payload.messages) ? payload.messages : [])
+    .filter((m) => !m._optimistic && Number(m.id) > 0)
+    .slice(-60);
+  const snapshot = {
+    partner: payload.partner || null,
+    can_message: payload.can_message !== false,
+    requires_subscription: Boolean(payload.requires_subscription),
+    is_subscribed: Boolean(payload.is_subscribed),
+    reason: payload.reason || "",
+    messages: cleanMsgs
+  };
+  dmThreadCache.set(cacheKey, snapshot);
+  try {
+    sessionStorage.setItem(
+      getStorageKey(uid, `thread_${String(username).toLowerCase()}`),
+      JSON.stringify(snapshot)
+    );
+  } catch (_) {}
+}
+
+async function compressImageForDm(file, maxDim = 1280, quality = 0.82) {
+  if (!file || !String(file.type || "").startsWith("image/") || file.type === "image/gif") {
+    return file;
+  }
+  try {
+    let source = null;
+    let width = 0;
+    let height = 0;
+    if (typeof createImageBitmap === "function") {
+      source = await createImageBitmap(file);
+      width = source.width;
+      height = source.height;
+    } else {
+      const objUrl = URL.createObjectURL(file);
+      try {
+        source = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = objUrl;
+        });
+        width = source.naturalWidth || source.width;
+        height = source.naturalHeight || source.height;
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    }
+
+    if (!width || !height) return file;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    if (scale === 1 && file.size <= 220 * 1024) {
+      if (typeof source.close === "function") source.close();
+      return file;
+    }
+
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    if (typeof source.close === "function") source.close();
+
+    const outType = file.type === "image/webp" ? "image/webp" : "image/jpeg";
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, outType, quality));
+    if (!blob || (blob.size >= file.size && scale === 1)) return file;
+    const baseName = String(file.name || "photo").replace(/\.[^.]+$/, "");
+    const ext = outType === "image/webp" ? "webp" : "jpg";
+    return new File([blob], `${baseName}.${ext}`, { type: outType });
+  } catch (_) {
+    return file;
+  }
+}
+
+function preloadImageUrl(url, timeoutMs = 2400) {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const img = new Image();
+    img.referrerPolicy = "origin";
+    img.onload = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    img.src = url;
+  });
+}
+
 function formatShortTime(ts) {
   if (!ts) return "";
   const d = new Date(ts);
@@ -251,6 +407,7 @@ export default function MessagesModal({
   onOpenCreator,
   zIndex = 1000250
 }) {
+  const userId = currentUser?.id ? String(currentUser.id) : "anon";
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -264,7 +421,7 @@ export default function MessagesModal({
   const [viewDirection, setViewDirection] = useState("initial"); // "initial" | "forward" | "back"
 
   // Inbox state
-  const [conversations, setConversations] = useState([]);
+  const [conversations, setConversations] = useState(() => getCachedInbox(userId) || []);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchUsers, setSearchUsers] = useState([]);
@@ -287,6 +444,24 @@ export default function MessagesModal({
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const latestMsgIdRef = useRef(0);
+  const prewarmedThreadsRef = useRef(new Set());
+  const localObjectUrlsRef = useRef(new Set());
+
+  // Navigation & history refs (avoids stale closures and listener thrashing)
+  const wasOpenRef = useRef(false);
+  const activePartnerRef = useRef(activePartner);
+  activePartnerRef.current = activePartner;
+  const openedDirectlyRef = useRef(openedDirectly);
+  openedDirectlyRef.current = openedDirectly;
+  const lightboxImageUrlRef = useRef(lightboxImageUrl);
+  lightboxImageUrlRef.current = lightboxImageUrl;
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+
+  const pushedModalRef = useRef(false);
+  const pushedThreadRef = useRef(null);
+  const pushedLightboxRef = useRef(false);
+  const closeFallbackTimerRef = useRef(null);
 
   useEffect(() => {
     const onResize = () => setIsDesktop(window.innerWidth >= 768);
@@ -294,95 +469,227 @@ export default function MessagesModal({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Sync incoming partner when modal opens or closes cleanly
+  // Cleanup any leftover object URLs when modal unmounts
   useEffect(() => {
-    if (!isOpen) {
-      setActivePartner(null);
-      setThreadPartner(null);
-      setOpenedDirectly(false);
-      setMessages([]);
-      setSearchQuery("");
-      setSearchUsers([]);
-      setDraft("");
-      latestMsgIdRef.current = 0;
-      return;
-    }
-
-    setViewDirection("initial");
-    if (initialPartner?.username) {
-      setActivePartner(initialPartner);
-      setThreadPartner(initialPartner);
-      setOpenedDirectly(true);
-    } else {
-      setActivePartner(null);
-      setThreadPartner(null);
-      setOpenedDirectly(false);
-      setMessages([]);
-      if (window.history.state?.messagesThread) {
-        const cleanedState = { ...(window.history.state || {}) };
-        delete cleanedState.messagesThread;
-        window.history.replaceState(cleanedState, document.title);
+    return () => {
+      if (closeFallbackTimerRef.current) {
+        clearTimeout(closeFallbackTimerRef.current);
       }
-    }
-    setSearchQuery("");
-    setSearchUsers([]);
-    setDraft("");
-    latestMsgIdRef.current = 0;
-  }, [isOpen, initialPartner]);
+      localObjectUrlsRef.current.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch (_) {}
+      });
+      localObjectUrlsRef.current.clear();
+    };
+  }, []);
 
-  const handleCloseWholeModal = useCallback(() => {
+  const hydrateThreadFromCache = useCallback(
+    (partnerObj) => {
+      if (!partnerObj?.username) return false;
+      const cached = getCachedThread(userId, partnerObj.username);
+      if (cached) {
+        setThreadPartner(cached.partner || partnerObj);
+        setCanMessage(cached.can_message !== false);
+        setRequiresSub(Boolean(cached.requires_subscription));
+        setBlockReason(cached.reason || "");
+        setMessages(cached.messages);
+        latestMsgIdRef.current = cached.messages.reduce(
+          (mx, m) => Math.max(mx, Number(m.id || 0)),
+          0
+        );
+        setLoadingThread(false);
+        return true;
+      }
+      setThreadPartner(partnerObj);
+      setMessages([]);
+      latestMsgIdRef.current = 0;
+      setLoadingThread(true);
+      return false;
+    },
+    [userId]
+  );
+
+  const resetInternalState = useCallback(() => {
     setActivePartner(null);
     setThreadPartner(null);
     setOpenedDirectly(false);
+    openedDirectlyRef.current = false;
     setMessages([]);
-    const st = window.history.state || {};
-    const stepsBack = (st.messagesThread ? 1 : 0) + (st.messagesModal ? 1 : 0);
-    if (stepsBack > 0) {
-      window.history.go(-stepsBack);
-    }
-    if (onCloseRef.current) onCloseRef.current();
+    setSearchQuery("");
+    setSearchUsers([]);
+    setDraft("");
+    setShowStickerTray(false);
+    setShowMediaPicker(false);
+    setLightboxImageUrl(null);
+    latestMsgIdRef.current = 0;
+    pushedModalRef.current = false;
+    pushedThreadRef.current = null;
+    pushedLightboxRef.current = false;
   }, []);
 
-  // Synchronize browser/hardware back navigation across Inbox <-> Thread and modal dismissal
-  useEffect(() => {
-    if (!isOpen) return;
+  const handleCloseWholeModal = useCallback(() => {
+    if (closeFallbackTimerRef.current) {
+      clearTimeout(closeFallbackTimerRef.current);
+      closeFallbackTimerRef.current = null;
+    }
 
-    const currentState = window.history.state || {};
-    if (!currentState.messagesModal || (!initialPartner?.username && currentState.messagesThread)) {
-      const nextState = { ...currentState, messagesModal: true };
-      if (!initialPartner?.username) {
-        delete nextState.messagesThread;
+    const st = window.history.state || {};
+    let stepsBack =
+      (pushedLightboxRef.current ? 1 : 0) +
+      (pushedThreadRef.current ? 1 : 0) +
+      (pushedModalRef.current ? 1 : 0);
+
+    if (stepsBack === 0) {
+      stepsBack =
+        (st.messagesLightbox ? 1 : 0) +
+        (st.messagesThread ? 1 : 0) +
+        (st.messagesModal ? 1 : 0);
+    }
+
+    if (stepsBack > 0) {
+      // Wait for popstate to fire after history rewinds so we never leak a stray popstate to App.jsx
+      window.history.go(-stepsBack);
+      closeFallbackTimerRef.current = setTimeout(() => {
+        closeFallbackTimerRef.current = null;
+        resetInternalState();
+        if (onCloseRef.current) onCloseRef.current();
+      }, 180);
+      return;
+    }
+
+    resetInternalState();
+    if (onCloseRef.current) onCloseRef.current();
+  }, [resetInternalState]);
+
+  const openLightbox = useCallback((url) => {
+    if (!url) return;
+    setLightboxImageUrl(url);
+    const st = window.history.state || {};
+    if (!st.messagesLightbox) {
+      window.history.pushState({ ...st, messagesLightbox: true }, document.title);
+      pushedLightboxRef.current = true;
+    }
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    if (pushedLightboxRef.current && window.history.state?.messagesLightbox) {
+      window.history.back();
+      return;
+    }
+    pushedLightboxRef.current = false;
+    setLightboxImageUrl(null);
+  }, []);
+
+  // Deterministic history + modal lifecycle (runs on isOpen transitions only, no state churn)
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      if (closeFallbackTimerRef.current) {
+        clearTimeout(closeFallbackTimerRef.current);
+        closeFallbackTimerRef.current = null;
       }
-      if (!currentState.messagesModal) {
+      resetInternalState();
+      return;
+    }
+
+    const newlyOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    if (newlyOpened) {
+      setViewDirection("initial");
+      setSearchQuery("");
+      setSearchUsers([]);
+      setDraft("");
+      setShowStickerTray(false);
+      setShowMediaPicker(false);
+      setLightboxImageUrl(null);
+      pushedLightboxRef.current = false;
+
+      const currentState = window.history.state || {};
+      if (initialPartner?.username) {
+        setActivePartner(initialPartner);
+        setOpenedDirectly(true);
+        openedDirectlyRef.current = true;
+        hydrateThreadFromCache(initialPartner);
+        const nextState = {
+          ...currentState,
+          messagesModal: true,
+          messagesDirect: initialPartner.username
+        };
+        delete nextState.messagesThread;
+        delete nextState.messagesLightbox;
         window.history.pushState(nextState, document.title);
+        pushedModalRef.current = true;
+        pushedThreadRef.current = null;
       } else {
-        window.history.replaceState(nextState, document.title);
+        setActivePartner(null);
+        setThreadPartner(null);
+        setOpenedDirectly(false);
+        openedDirectlyRef.current = false;
+        setMessages([]);
+        latestMsgIdRef.current = 0;
+        const cachedInbox = getCachedInbox(userId);
+        if (cachedInbox) {
+          setConversations(cachedInbox);
+          setLoadingInbox(false);
+        } else {
+          setLoadingInbox(true);
+        }
+        const nextState = { ...currentState, messagesModal: true };
+        delete nextState.messagesThread;
+        delete nextState.messagesDirect;
+        delete nextState.messagesLightbox;
+        window.history.pushState(nextState, document.title);
+        pushedModalRef.current = true;
+        pushedThreadRef.current = null;
       }
     }
 
     const handlePopState = (e) => {
       const st = e.state || {};
+
+      // Closing Lightbox via Back
+      if (lightboxImageUrlRef.current && !st.messagesLightbox) {
+        pushedLightboxRef.current = false;
+        setLightboxImageUrl(null);
+        if (st.messagesModal) return;
+      }
+
+      // Whole modal exited
       if (!st.messagesModal) {
-        setActivePartner(null);
-        setThreadPartner(null);
-        setOpenedDirectly(false);
-        setMessages([]);
+        if (closeFallbackTimerRef.current) {
+          clearTimeout(closeFallbackTimerRef.current);
+          closeFallbackTimerRef.current = null;
+        }
+        resetInternalState();
         if (onCloseRef.current) onCloseRef.current();
         return;
       }
-      if (!openedDirectly) {
-        if (!st.messagesThread) {
+
+      // Inside Inbox <-> Thread stack (when opened via Inbox tab)
+      if (!openedDirectlyRef.current) {
+        if (!st.messagesThread && activePartnerRef.current) {
+          pushedThreadRef.current = null;
+          setShowStickerTray(false);
+          setShowMediaPicker(false);
           setViewDirection("back");
           setActivePartner(null);
           setThreadPartner(null);
           setMessages([]);
-        } else {
-          setViewDirection("forward");
-          setActivePartner((prev) =>
-            prev?.username?.toLowerCase() === String(st.messagesThread).toLowerCase()
-              ? prev
-              : { username: st.messagesThread }
-          );
+          latestMsgIdRef.current = 0;
+        } else if (st.messagesThread) {
+          const uname = String(st.messagesThread);
+          pushedThreadRef.current = uname;
+          if (activePartnerRef.current?.username?.toLowerCase() !== uname.toLowerCase()) {
+            const matchedConv = conversationsRef.current.find(
+              (c) => c.partner?.username?.toLowerCase() === uname.toLowerCase()
+            );
+            const targetObj = matchedConv?.partner || { username: uname };
+            setViewDirection("forward");
+            setActivePartner(targetObj);
+            hydrateThreadFromCache(targetObj);
+          }
         }
       }
     };
@@ -393,7 +700,11 @@ export default function MessagesModal({
 
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
-        handleCloseWholeModal();
+        if (lightboxImageUrlRef.current) {
+          closeLightbox();
+        } else {
+          handleCloseWholeModal();
+        }
       }
     };
 
@@ -405,76 +716,142 @@ export default function MessagesModal({
       window.removeEventListener("closeMessagesModal", handleExternalClose);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, initialPartner?.username, openedDirectly, handleCloseWholeModal]);
+    // Intentionally depend ONLY on isOpen so internal state transitions never churn listeners or re-push history
+  }, [isOpen]);
 
-  const fetchInbox = useCallback(async (silent = false) => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    if (!silent) setLoadingInbox(true);
-    try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/messages/conversations`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setConversations(Array.isArray(data.conversations) ? data.conversations : []);
-      }
-    } catch (err) {
-      console.error("Failed to fetch inbox:", err);
-    } finally {
-      if (!silent) setLoadingInbox(false);
+  // Handle direct-partner switch while modal is already open (e.g. Thread -> CreatorProfile -> Message button)
+  useEffect(() => {
+    if (!isOpen || !wasOpenRef.current) return;
+    if (
+      initialPartner?.username &&
+      activePartnerRef.current?.username?.toLowerCase() !== initialPartner.username.toLowerCase()
+    ) {
+      setViewDirection("forward");
+      setActivePartner(initialPartner);
+      setOpenedDirectly(true);
+      openedDirectlyRef.current = true;
+      hydrateThreadFromCache(initialPartner);
     }
-  }, []);
+  }, [isOpen, initialPartner, hydrateThreadFromCache]);
 
-  const fetchThread = useCallback(async (partnerUname, incremental = false) => {
-    const token = localStorage.getItem("token");
-    if (!token || !partnerUname) return;
-    if (!incremental) setLoadingThread(true);
-    try {
-      const afterParam = incremental && latestMsgIdRef.current > 0 ? `?after_id=${latestMsgIdRef.current}` : "";
-      const res = await fetch(
-        `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(partnerUname)}${afterParam}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (data.partner) setThreadPartner(data.partner);
-        setCanMessage(Boolean(data.can_message));
-        setRequiresSub(Boolean(data.requires_subscription));
-        setBlockReason(data.reason || "");
+  const fetchInbox = useCallback(
+    async (silent = false) => {
+      const token = localStorage.getItem("token");
+      if (!token) return;
+      const hasCached = Boolean(getCachedInbox(userId));
+      if (!silent && !hasCached) setLoadingInbox(true);
+      try {
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/messages/conversations`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const convList = Array.isArray(data.conversations) ? data.conversations : [];
+          setConversations(convList);
+          setCachedInbox(userId, convList);
 
-        const incoming = Array.isArray(data.messages) ? data.messages : [];
-        if (incremental) {
-          if (incoming.length > 0) {
+          // Prewarm top 3 conversations cleanly in background (mark_read=0 keeps unread badges intact!)
+          convList.slice(0, 3).forEach((conv) => {
+            const uname = conv?.partner?.username;
+            if (!uname) return;
+            const key = `${userId}:${uname.toLowerCase()}`;
+            if (prewarmedThreadsRef.current.has(key) || getCachedThread(userId, uname)) return;
+            prewarmedThreadsRef.current.add(key);
+            fetch(
+              `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(uname)}?mark_read=0`,
+              { headers: { Authorization: `Bearer ${token}` } }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .then((tData) => {
+                if (tData && Array.isArray(tData.messages)) {
+                  setCachedThread(userId, uname, tData);
+                }
+              })
+              .catch(() => {});
+          });
+        }
+      } catch (err) {
+        console.error("Failed to fetch inbox:", err);
+      } finally {
+        setLoadingInbox(false);
+      }
+    },
+    [userId]
+  );
+
+  const fetchThread = useCallback(
+    async (partnerUname, incremental = false) => {
+      const token = localStorage.getItem("token");
+      if (!token || !partnerUname) return;
+      const hasCached = Boolean(getCachedThread(userId, partnerUname));
+      if (!incremental && !hasCached) setLoadingThread(true);
+      try {
+        const afterParam =
+          incremental && latestMsgIdRef.current > 0 ? `?after_id=${latestMsgIdRef.current}` : "";
+        const res = await fetch(
+          `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(partnerUname)}${afterParam}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data.partner) setThreadPartner(data.partner);
+          setCanMessage(Boolean(data.can_message));
+          setRequiresSub(Boolean(data.requires_subscription));
+          setBlockReason(data.reason || "");
+
+          const incoming = Array.isArray(data.messages) ? data.messages : [];
+          if (incremental) {
+            if (incoming.length > 0) {
+              setMessages((prev) => {
+                const seen = new Set(prev.map((m) => m.id));
+                const added = incoming.filter((m) => !seen.has(m.id));
+                if (added.length === 0) return prev;
+                const next = [...prev, ...added];
+                setCachedThread(userId, partnerUname, { ...data, messages: next });
+                return next;
+              });
+              window.dispatchEvent(new CustomEvent("messagesUnreadUpdated"));
+            }
+          } else {
             setMessages((prev) => {
-              const seen = new Set(prev.map((m) => m.id));
-              const added = incoming.filter((m) => !seen.has(m.id));
-              if (added.length === 0) return prev;
-              return [...prev, ...added];
+              // Keep any in-flight optimistic messages so background sync never erases them
+              const inFlight = prev.filter((m) => m._optimistic);
+              const next = inFlight.length > 0 ? [...incoming, ...inFlight] : incoming;
+              setCachedThread(userId, partnerUname, { ...data, messages: incoming });
+              return next;
+            });
+            // Optimistically clear unread badge for this partner in inbox cache
+            setConversations((prev) => {
+              const idx = prev.findIndex(
+                (c) => c.partner?.username?.toLowerCase() === partnerUname.toLowerCase()
+              );
+              if (idx === -1 || !prev[idx].unread_count) return prev;
+              const next = prev.map((c, i) => (i === idx ? { ...c, unread_count: 0 } : c));
+              setCachedInbox(userId, next);
+              return next;
             });
             window.dispatchEvent(new CustomEvent("messagesUnreadUpdated"));
           }
-        } else {
-          setMessages(incoming);
-          window.dispatchEvent(new CustomEvent("messagesUnreadUpdated"));
+
+          const maxId = incoming.reduce(
+            (mx, m) => Math.max(mx, Number(m.id || 0)),
+            latestMsgIdRef.current
+          );
+          latestMsgIdRef.current = maxId;
         }
-
-        const maxId = incoming.reduce((mx, m) => Math.max(mx, Number(m.id || 0)), latestMsgIdRef.current);
-        latestMsgIdRef.current = maxId;
+      } catch (err) {
+        console.error("Failed to fetch thread:", err);
+      } finally {
+        setLoadingThread(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch thread:", err);
-    } finally {
-      if (!incremental) setLoadingThread(false);
-    }
-  }, []);
+    },
+    [userId]
+  );
 
-  // Load Inbox or Thread when active state changes
+  // Load Inbox or Thread when active state changes (uses cache first for 0ms visual swap)
   useEffect(() => {
     if (!isOpen) return;
     if (activePartner?.username) {
-      latestMsgIdRef.current = 0;
-      setMessages([]);
       fetchThread(activePartner.username, false);
     } else {
       fetchInbox(false);
@@ -505,11 +882,18 @@ export default function MessagesModal({
     return () => window.removeEventListener("userSubscribed", onSubscribed);
   }, [isOpen, activePartner?.username, fetchThread]);
 
-  // Auto-scroll thread to newest message
+  // Auto-scroll thread to newest message (instant on initial open/cached hydration, smooth for live arrivals)
+  const prevMsgCountRef = useRef(0);
   useEffect(() => {
-    if (activePartner?.username && messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+    if (!activePartner?.username) {
+      prevMsgCountRef.current = 0;
+      return;
     }
+    if (messagesEndRef.current) {
+      const behavior = prevMsgCountRef.current === 0 ? "auto" : "smooth";
+      messagesEndRef.current.scrollIntoView({ behavior });
+    }
+    prevMsgCountRef.current = messages.length;
   }, [messages.length, activePartner?.username]);
 
   // Inbox user search debounce
@@ -538,9 +922,41 @@ export default function MessagesModal({
       } finally {
         setSearchingUsers(false);
       }
-    }, 220);
+    }, 200);
     return () => clearTimeout(timer);
   }, [searchQuery, isOpen, activePartner?.username]);
+
+  const updateInboxSummaryAfterSend = useCallback(
+    (targetUname, msg) => {
+      if (!targetUname || !msg) return;
+      const snippet =
+        msg.media_type === "image"
+          ? msg.body
+            ? `📷 ${msg.body}`
+            : "📷 Photo"
+          : msg.media_type === "sticker"
+            ? msg.body || "Sticker"
+            : msg.body || "";
+
+      setConversations((prev) => {
+        const idx = prev.findIndex(
+          (c) => c.partner?.username?.toLowerCase() === targetUname.toLowerCase()
+        );
+        if (idx === -1) return prev;
+        const updated = {
+          ...prev[idx],
+          last_message: snippet,
+          last_message_at: msg.created_at || new Date().toISOString(),
+          is_from_me: true,
+          unread_count: 0
+        };
+        const next = [updated, ...prev.filter((_, i) => i !== idx)];
+        setCachedInbox(userId, next);
+        return next;
+      });
+    },
+    [userId]
+  );
 
   const sendMessagePayload = async ({ body = "", media_url = null, media_type = null } = {}) => {
     const cleanBody = String(body || "").trim();
@@ -581,10 +997,21 @@ export default function MessagesModal({
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.message) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === tempId ? data.message : m))
-        );
+        setMessages((prev) => {
+          const next = prev.map((m) => (m.id === tempId ? data.message : m));
+          const existingCache = getCachedThread(userId, targetUname) || {};
+          setCachedThread(userId, targetUname, {
+            ...existingCache,
+            partner: threadPartner || activePartner,
+            can_message: canMessage,
+            requires_subscription: requiresSub,
+            reason: blockReason,
+            messages: next
+          });
+          return next;
+        });
         latestMsgIdRef.current = Math.max(latestMsgIdRef.current, Number(data.message.id || 0));
+        updateInboxSummaryAfterSend(targetUname, data.message);
         return true;
       } else {
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
@@ -620,15 +1047,39 @@ export default function MessagesModal({
   };
 
   const handleImagePicked = async (file) => {
-    if (!file || uploadingMedia) return;
+    if (!file || uploadingMedia || sending) return;
     const token = localStorage.getItem("token");
-    if (!token) return;
+    const targetUname = threadPartner?.username || activePartner?.username;
+    if (!token || !targetUname) return;
 
-    setUploadingMedia(true);
+    const captionText = draft.trim();
+    setDraft("");
     setShowStickerTray(false);
+    if (inputRef.current) inputRef.current.style.height = "auto";
+
+    // Compress first (~20-50ms) or generate local preview immediately
+    setUploadingMedia(true);
+    const localUrl = URL.createObjectURL(file);
+    localObjectUrlsRef.current.add(localUrl);
+    const tempId = -Date.now();
+    const optimistic = {
+      id: tempId,
+      sender_id: currentUser?.id,
+      is_from_me: true,
+      body: captionText,
+      media_url: localUrl,
+      media_type: "image",
+      created_at: new Date().toISOString(),
+      _optimistic: true,
+      _uploading: true
+    };
+    setMessages((prev) => [...prev, optimistic]);
+
     try {
+      const processedFile = await compressImageForDm(file, 1280, 0.82);
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", processedFile);
+
       const upRes = await fetch(`${APP_CONFIG.apiUrl}/api/messages/upload-media`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
@@ -639,18 +1090,54 @@ export default function MessagesModal({
         throw new Error(upData.error || "Failed to upload picture");
       }
 
-      const captionText = draft.trim();
-      setDraft("");
-      if (inputRef.current) inputRef.current.style.height = "auto";
-      await sendMessagePayload({
-        body: captionText,
-        media_url: upData.media_url,
-        media_type: "image"
+      const sendRes = await fetch(
+        `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(targetUname)}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            body: captionText,
+            media_url: upData.media_url,
+            media_type: "image"
+          })
+        }
+      );
+      const sendData = await sendRes.json().catch(() => ({}));
+      if (!sendRes.ok || !sendData.message) {
+        throw new Error(sendData.error || "Failed to send picture");
+      }
+
+      // Pre-decode remote CDN URL so swapping off the local blob has zero flicker
+      await preloadImageUrl(sendData.message.media_url, 2200);
+
+      setMessages((prev) => {
+        const next = prev.map((m) => (m.id === tempId ? sendData.message : m));
+        const existingCache = getCachedThread(userId, targetUname) || {};
+        setCachedThread(userId, targetUname, {
+          ...existingCache,
+          partner: threadPartner || activePartner,
+          can_message: canMessage,
+          requires_subscription: requiresSub,
+          reason: blockReason,
+          messages: next
+        });
+        return next;
       });
+      latestMsgIdRef.current = Math.max(latestMsgIdRef.current, Number(sendData.message.id || 0));
+      updateInboxSummaryAfterSend(targetUname, sendData.message);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      if (captionText) setDraft(captionText);
       showToast(err.message || "Could not send picture", "error");
     } finally {
       setUploadingMedia(false);
+      localObjectUrlsRef.current.delete(localUrl);
+      try {
+        URL.revokeObjectURL(localUrl);
+      } catch (_) {}
     }
   };
 
@@ -658,7 +1145,15 @@ export default function MessagesModal({
     if (!msgId || msgId < 0) return;
     const token = localStorage.getItem("token");
     if (!token) return;
-    setMessages((prev) => prev.filter((m) => m.id !== msgId));
+    const targetUname = threadPartner?.username || activePartner?.username;
+    setMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msgId);
+      if (targetUname) {
+        const existingCache = getCachedThread(userId, targetUname) || {};
+        setCachedThread(userId, targetUname, { ...existingCache, messages: next });
+      }
+      return next;
+    });
     try {
       await fetch(`${APP_CONFIG.apiUrl}/api/messages/${msgId}`, {
         method: "DELETE",
@@ -669,23 +1164,30 @@ export default function MessagesModal({
 
   const handleSelectPartnerFromInbox = (targetUser) => {
     if (!targetUser?.username) return;
+    setShowStickerTray(false);
+    setShowMediaPicker(false);
     setViewDirection("forward");
     setActivePartner(targetUser);
-    setThreadPartner(targetUser);
-    if (!openedDirectly) {
+    hydrateThreadFromCache(targetUser);
+    if (!openedDirectlyRef.current) {
       const current = window.history.state || {};
       if (current.messagesThread !== targetUser.username) {
         window.history.pushState(
           { ...current, messagesModal: true, messagesThread: targetUser.username },
           document.title
         );
+        pushedThreadRef.current = targetUser.username;
       }
     }
   };
 
   const handleBack = () => {
-    if (activePartner && !openedDirectly) {
-      if (window.history.state?.messagesThread) {
+    if (lightboxImageUrl) {
+      closeLightbox();
+      return;
+    }
+    if (activePartner && !openedDirectlyRef.current) {
+      if (pushedThreadRef.current || window.history.state?.messagesThread) {
         window.history.back();
         return;
       }
@@ -960,9 +1462,9 @@ export default function MessagesModal({
                 padding: "4px 8px 16px 8px"
               }}
             >
-              {loadingInbox ? (
+              {loadingInbox && conversations.length === 0 ? (
                 <div style={{ display: "flex", justifyContent: "center", padding: "48px 0" }}>
-                  <Loader2 size={24} className="animate-spin" color="#e11d48" />
+                  <Loader2 size={24} className="animate-spin" color="#a1a1aa" />
                 </div>
               ) : filteredConvs.length === 0 && newSearchPeople.length === 0 && !searchingUsers ? (
                 <div
@@ -1059,7 +1561,7 @@ export default function MessagesModal({
                               </span>
                               {p.is_verified && <TwitterVerifiedBadge size={13} />}
                             </div>
-                            <span style={{ fontSize: "11.5px", color: c.unread_count > 0 ? "#f43f5e" : "#71717a", flexShrink: 0 }}>
+                            <span style={{ fontSize: "11.5px", color: c.unread_count > 0 ? "#2dd4bf" : "#71717a", flexShrink: 0 }}>
                               {formatShortTime(c.last_message_at)}
                             </span>
                           </div>
@@ -1083,8 +1585,8 @@ export default function MessagesModal({
                                   height: "20px",
                                   padding: "0 6px",
                                   borderRadius: "10px",
-                                  backgroundColor: "#e11d48",
-                                  color: "#f4f4f5",
+                                  backgroundColor: "#14b8a6",
+                                  color: "#09090b",
                                   fontSize: "11px",
                                   fontWeight: "800",
                                   display: "flex",
@@ -1205,9 +1707,9 @@ export default function MessagesModal({
                 gap: "8px"
               }}
             >
-              {loadingThread ? (
+              {loadingThread && messages.length === 0 ? (
                 <div style={{ display: "flex", justifyContent: "center", padding: "48px 0" }}>
-                  <Loader2 size={24} className="animate-spin" color="#e11d48" />
+                  <Loader2 size={24} className="animate-spin" color="#a1a1aa" />
                 </div>
               ) : messages.length === 0 ? (
                 <div
@@ -1334,18 +1836,25 @@ export default function MessagesModal({
                         ) : isImage ? (
                           <div
                             style={{
+                              position: "relative",
                               padding: "4px",
                               borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                              backgroundColor: isMine ? "#e11d48" : "#202126",
+                              backgroundColor: isMine ? "#0d4f43" : "#202126",
+                              border: isMine
+                                ? "1px solid rgba(255, 255, 255, 0.06)"
+                                : "1px solid rgba(255, 255, 255, 0.05)",
                               boxShadow: "0 2px 8px rgba(0, 0, 0, 0.38)",
-                              opacity: m._optimistic ? 0.72 : 1,
+                              opacity: m._optimistic && !m._uploading ? 0.78 : 1,
                               overflow: "hidden"
                             }}
                           >
                             <img
                               src={m.media_url}
                               alt="Attachment"
-                              onClick={() => setLightboxImageUrl(m.media_url)}
+                              referrerPolicy="origin"
+                              decoding="async"
+                              loading="eager"
+                              onClick={() => openLightbox(m.media_url)}
                               style={{
                                 display: "block",
                                 width: "100%",
@@ -1354,9 +1863,32 @@ export default function MessagesModal({
                                 borderRadius: "14px",
                                 objectFit: "cover",
                                 cursor: "pointer",
-                                backgroundColor: "#09090b"
+                                backgroundColor: "#111216"
                               }}
                             />
+                            {m._uploading && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  bottom: m.body ? "42px" : "12px",
+                                  right: "12px",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 9px",
+                                  borderRadius: "999px",
+                                  backgroundColor: "rgba(9, 9, 11, 0.72)",
+                                  backdropFilter: "blur(6px)",
+                                  WebkitBackdropFilter: "blur(6px)",
+                                  fontSize: "11px",
+                                  fontWeight: "600",
+                                  color: "#e4e4e7"
+                                }}
+                              >
+                                <Loader2 size={11} className="animate-spin" color="#2dd4bf" />
+                                <span>Sending</span>
+                              </div>
+                            )}
                             {m.body && (
                               <div
                                 style={{
@@ -1377,14 +1909,17 @@ export default function MessagesModal({
                             style={{
                               padding: "10px 14px",
                               borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                              backgroundColor: isMine ? "#e11d48" : "#202126",
+                              backgroundColor: isMine ? "#0d4f43" : "#202126",
+                              border: isMine
+                                ? "1px solid rgba(255, 255, 255, 0.06)"
+                                : "1px solid rgba(255, 255, 255, 0.05)",
                               color: "#f4f4f5",
                               fontSize: "14px",
                               lineHeight: "1.45",
                               whiteSpace: "pre-wrap",
                               wordBreak: "break-word",
                               boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
-                              opacity: m._optimistic ? 0.72 : 1
+                              opacity: m._optimistic ? 0.78 : 1
                             }}
                           >
                             {m.body}
@@ -1426,7 +1961,7 @@ export default function MessagesModal({
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-                    <Lock size={16} color="#f43f5e" style={{ flexShrink: 0 }} />
+                    <Lock size={16} color="#a1a1aa" style={{ flexShrink: 0 }} />
                     <span style={{ fontSize: "13px", color: "#d4d4d8" }}>
                       {requiresSub
                         ? `Subscribe to @${partner.username} to send messages`
@@ -1442,8 +1977,8 @@ export default function MessagesModal({
                       style={{
                         padding: "8px 16px",
                         borderRadius: "18px",
-                        backgroundColor: "#e11d48",
-                        color: "#f4f4f5",
+                        backgroundColor: "#e4e4e7",
+                        color: "#09090b",
                         border: "none",
                         fontSize: "13px",
                         fontWeight: "700",
@@ -1612,7 +2147,7 @@ export default function MessagesModal({
                         borderRadius: "50%",
                         border: "none",
                         background: "none",
-                        color: showStickerTray ? "#f43f5e" : "#a1a1aa",
+                        color: showStickerTray ? "#2dd4bf" : "#a1a1aa",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -1671,7 +2206,7 @@ export default function MessagesModal({
                         borderRadius: "50%",
                         border: "none",
                         background: "none",
-                        color: uploadingMedia ? "#f43f5e" : "#a1a1aa",
+                        color: uploadingMedia ? "#2dd4bf" : "#a1a1aa",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -1681,7 +2216,7 @@ export default function MessagesModal({
                       }}
                     >
                       {uploadingMedia ? (
-                        <Loader2 size={20} className="animate-spin" color="#f43f5e" />
+                        <Loader2 size={20} className="animate-spin" color="#2dd4bf" />
                       ) : (
                         <ImagePlus size={21} strokeWidth={2} />
                       )}
@@ -1698,11 +2233,11 @@ export default function MessagesModal({
                       height: "50px",
                       borderRadius: "50%",
                       border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
-                      backgroundColor: draft.trim() ? "#e11d48" : "rgba(32, 33, 38, 0.94)",
+                      backgroundColor: draft.trim() ? "#e4e4e7" : "rgba(32, 33, 38, 0.94)",
                       backdropFilter: "blur(14px)",
                       WebkitBackdropFilter: "blur(14px)",
                       boxShadow: "0 4px 16px rgba(0, 0, 0, 0.42)",
-                      color: draft.trim() ? "#f4f4f5" : "#71717a",
+                      color: draft.trim() ? "#09090b" : "#71717a",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1734,7 +2269,7 @@ export default function MessagesModal({
       {/* Full-Screen Photo Preview Lightbox */}
       {lightboxImageUrl && (
         <div
-          onClick={() => setLightboxImageUrl(null)}
+          onClick={closeLightbox}
           style={{
             position: "fixed",
             inset: 0,
@@ -1750,7 +2285,7 @@ export default function MessagesModal({
         >
           <button
             type="button"
-            onClick={() => setLightboxImageUrl(null)}
+            onClick={closeLightbox}
             aria-label="Close image preview"
             style={{
               position: "absolute",
@@ -1773,6 +2308,8 @@ export default function MessagesModal({
           <img
             src={lightboxImageUrl}
             alt="Full view"
+            referrerPolicy="origin"
+            decoding="async"
             onClick={(e) => e.stopPropagation()}
             style={{
               maxWidth: "100%",
@@ -1791,41 +2328,41 @@ export default function MessagesModal({
         @keyframes dmDesktopModalIn {
           from {
             opacity: 0;
-            transform: scale(0.96) translateY(10px);
+            transform: scale(0.96) translate3d(0, 10px, 0);
           }
           to {
             opacity: 1;
-            transform: scale(1) translateY(0);
+            transform: scale(1) translate3d(0, 0, 0);
           }
         }
         @keyframes dmMobileModalIn {
           from {
             opacity: 0;
-            transform: translateY(22px);
+            transform: translate3d(0, 18px, 0);
           }
           to {
             opacity: 1;
-            transform: translateY(0);
+            transform: translate3d(0, 0, 0);
           }
         }
         @keyframes dmThreadSlideIn {
           from {
             opacity: 0;
-            transform: translateX(20px);
+            transform: translate3d(20px, 0, 0);
           }
           to {
             opacity: 1;
-            transform: translateX(0);
+            transform: translate3d(0, 0, 0);
           }
         }
         @keyframes dmInboxSlideIn {
           from {
             opacity: 0;
-            transform: translateX(-16px);
+            transform: translate3d(-16px, 0, 0);
           }
           to {
             opacity: 1;
-            transform: translateX(0);
+            transform: translate3d(0, 0, 0);
           }
         }
       `}</style>

@@ -79,6 +79,7 @@ export async function uploadImageToR2(filePath, folder = "profiles", originalNam
     Key: r2Key,
     Body: fileBuffer,
     ContentType: mimeType,
+    CacheControl: "public, max-age=31536000, immutable",
   }));
 
   const apiBaseUrl = (process.env.API_BASE_URL || "https://naijahomemade.com").replace(/\/+$/, "");
