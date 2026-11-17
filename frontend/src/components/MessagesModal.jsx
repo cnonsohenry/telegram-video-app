@@ -480,6 +480,7 @@ export default function MessagesModal({
   const latestMsgIdRef = useRef(0);
   const prewarmedThreadsRef = useRef(new Set());
   const localObjectUrlsRef = useRef(new Set());
+  const threadAbortRef = useRef(null);
 
   // Navigation & history refs (avoids stale closures and listener thrashing)
   const wasOpenRef = useRef(false);
@@ -515,6 +516,10 @@ export default function MessagesModal({
         } catch (_) {}
       });
       localObjectUrlsRef.current.clear();
+      if (threadAbortRef.current) {
+        try { threadAbortRef.current.abort(); } catch (_) {}
+        threadAbortRef.current = null;
+      }
     };
   }, []);
 
@@ -545,6 +550,11 @@ export default function MessagesModal({
   );
 
   const resetInternalState = useCallback(() => {
+    if (threadAbortRef.current) {
+      try { threadAbortRef.current.abort(); } catch (_) {}
+      threadAbortRef.current = null;
+    }
+    activePartnerRef.current = null;
     setActivePartner(null);
     setThreadPartner(null);
     setOpenedDirectly(false);
@@ -705,12 +715,18 @@ export default function MessagesModal({
       if (!openedDirectlyRef.current) {
         if (!st.messagesThread && activePartnerRef.current) {
           pushedThreadRef.current = null;
+          activePartnerRef.current = null;
+          if (threadAbortRef.current) {
+            try { threadAbortRef.current.abort(); } catch (_) {}
+            threadAbortRef.current = null;
+          }
           setShowStickerTray(false);
           setShowMediaPicker(false);
           setViewDirection("back");
           setActivePartner(null);
           setThreadPartner(null);
           setMessages([]);
+          setLoadingThread(false);
           latestMsgIdRef.current = 0;
         } else if (st.messagesThread) {
           const uname = String(st.messagesThread);
@@ -720,6 +736,7 @@ export default function MessagesModal({
               (c) => c.partner?.username?.toLowerCase() === uname.toLowerCase()
             );
             const targetObj = matchedConv?.partner || { username: uname };
+            activePartnerRef.current = targetObj;
             setViewDirection("forward");
             setActivePartner(targetObj);
             hydrateThreadFromCache(targetObj);
@@ -817,6 +834,18 @@ export default function MessagesModal({
     async (partnerUname, incremental = false) => {
       const token = localStorage.getItem("token");
       if (!token || !partnerUname) return;
+      if (
+        activePartnerRef.current?.username?.toLowerCase() !== String(partnerUname).toLowerCase()
+      ) {
+        return;
+      }
+
+      if (!incremental && threadAbortRef.current) {
+        try { threadAbortRef.current.abort(); } catch (_) {}
+      }
+      const controller = new AbortController();
+      threadAbortRef.current = controller;
+
       const hasCached = Boolean(getCachedThread(userId, partnerUname));
       if (!incremental && !hasCached) setLoadingThread(true);
       try {
@@ -824,10 +853,21 @@ export default function MessagesModal({
           incremental && latestMsgIdRef.current > 0 ? `?after_id=${latestMsgIdRef.current}` : "";
         const res = await fetch(
           `${APP_CONFIG.apiUrl}/api/messages/thread/${encodeURIComponent(partnerUname)}${afterParam}`,
-          { headers: { Authorization: `Bearer ${token}` } }
+          { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }
         );
+        if (controller.signal.aborted) return;
+        const stillViewing =
+          activePartnerRef.current?.username?.toLowerCase() === String(partnerUname).toLowerCase();
+        if (!stillViewing) return;
+
         if (res.ok) {
           const data = await res.json();
+          if (
+            controller.signal.aborted ||
+            activePartnerRef.current?.username?.toLowerCase() !== String(partnerUname).toLowerCase()
+          ) {
+            return;
+          }
           if (data.partner) setThreadPartner(data.partner);
           setCanMessage(Boolean(data.can_message));
           setRequiresSub(Boolean(data.requires_subscription));
@@ -874,9 +914,15 @@ export default function MessagesModal({
           latestMsgIdRef.current = maxId;
         }
       } catch (err) {
-        console.error("Failed to fetch thread:", err);
+        if (err?.name !== "AbortError") {
+          console.error("Failed to fetch thread:", err);
+        }
       } finally {
-        setLoadingThread(false);
+        if (
+          activePartnerRef.current?.username?.toLowerCase() === String(partnerUname).toLowerCase()
+        ) {
+          setLoadingThread(false);
+        }
       }
     },
     [userId]
@@ -1198,9 +1244,16 @@ export default function MessagesModal({
 
   const handleSelectPartnerFromInbox = (targetUser) => {
     if (!targetUser?.username) return;
+    if (
+      activePartnerRef.current?.username?.toLowerCase() ===
+      String(targetUser.username).toLowerCase()
+    ) {
+      return;
+    }
     setShowStickerTray(false);
     setShowMediaPicker(false);
     setViewDirection("forward");
+    activePartnerRef.current = targetUser;
     setActivePartner(targetUser);
     hydrateThreadFromCache(targetUser);
     if (!openedDirectlyRef.current) {
@@ -1221,14 +1274,20 @@ export default function MessagesModal({
       return;
     }
     if (activePartner && !openedDirectlyRef.current) {
+      if (threadAbortRef.current) {
+        try { threadAbortRef.current.abort(); } catch (_) {}
+        threadAbortRef.current = null;
+      }
       if (pushedThreadRef.current || window.history.state?.messagesThread) {
         window.history.back();
         return;
       }
+      activePartnerRef.current = null;
       setViewDirection("back");
       setActivePartner(null);
       setThreadPartner(null);
       setMessages([]);
+      setLoadingThread(false);
       fetchInbox(false);
     } else {
       handleCloseWholeModal();
@@ -1237,7 +1296,7 @@ export default function MessagesModal({
 
   if (!isOpen) return null;
 
-  const partner = threadPartner || activePartner;
+  const partner = activePartner ? (threadPartner || activePartner) : null;
   const filteredConvs = searchQuery.trim()
     ? conversations.filter((c) => {
         const q = searchQuery.trim().toLowerCase();
