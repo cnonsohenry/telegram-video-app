@@ -116,6 +116,7 @@ export default function CreatorProfileModal({
   const mobileScrollRef = useRef(null);
   const desktopScrollRef = useRef(null);
   const loaderSentinelRef = useRef(null);
+  const [showScrolledHeader, setShowScrolledHeader] = useState(() => getCreatorScroll(normalizedTarget) > 105);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
   const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview);
   const [tabVideos, setTabVideos] = useState(() => initialCache?.tabVideos || {
@@ -291,7 +292,11 @@ export default function CreatorProfileModal({
 
   // Scroll restoration helper
   const restoreScroll = useCallback((scrollY) => {
-    if (typeof scrollY !== "number" || scrollY <= 0) return;
+    if (typeof scrollY !== "number" || scrollY <= 0) {
+      setShowScrolledHeader(false);
+      return;
+    }
+    setShowScrolledHeader(scrollY > 105);
     requestAnimationFrame(() => {
       if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = scrollY;
       if (desktopScrollRef.current) desktopScrollRef.current.scrollTop = scrollY;
@@ -306,13 +311,20 @@ export default function CreatorProfileModal({
     });
   }, []);
 
-  // Passive scroll position tracker for instant back restoration
+  // Passive scroll position tracker for instant back restoration + TikTok-style top header reveal
   const handleProfileScroll = useCallback(() => {
     const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
     if (el) {
       saveCreatorScroll(normalizedTarget, el.scrollTop);
+      const shouldShow = el.scrollTop > 105;
+      setShowScrolledHeader(prev => (prev !== shouldShow ? shouldShow : prev));
     }
   }, [isDesktop, normalizedTarget]);
+
+  const scrollToProfileTop = useCallback(() => {
+    const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
+    if (el) el.scrollTo({ top: 0, behavior: "smooth" });
+  }, [isDesktop]);
 
   // Instant Suggested Creators toggle with cache persistence
   const handleToggleDiscoverCreators = useCallback(() => {
@@ -948,19 +960,26 @@ export default function CreatorProfileModal({
                       })}>
                         {creatorData?.display_name || creatorUsername}
                       </h1>
-                      {creatorData?.is_verified && <TwitterVerifiedBadge size={16} style={{ flexShrink: 0 }} />}
                     </div>
 
-                    {/* Line 2: Username below Display Name */}
-                    <span style={{
-                      fontSize: "13.5px",
-                      color: "#a1a1aa",
-                      fontWeight: "500",
+                    {/* Line 2: Username + Verified badge below Display Name */}
+                    <div style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
                       marginTop: "2px",
-                      marginBottom: "10px"
+                      marginBottom: "10px",
+                      minWidth: 0
                     }}>
-                      @{cleanUname}
-                    </span>
+                      <span style={{
+                        fontSize: "13.5px",
+                        color: "#a1a1aa",
+                        fontWeight: "500"
+                      }}>
+                        @{cleanUname}
+                      </span>
+                      {creatorData?.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
+                    </div>
 
                     {/* Line 3: 3-Column Stats (Stops around half subscribe button, does NOT go below Avatar) */}
                     <div style={{
@@ -1145,19 +1164,24 @@ export default function CreatorProfileModal({
                     })}>
                       {creatorData?.display_name || creatorUsername}
                     </h1>
-                    {creatorData?.is_verified && <TwitterVerifiedBadge size={18} style={{ flexShrink: 0 }} />}
                   </div>
 
-                  {/* Line 2: Username below Display Name */}
-                  <span style={{
-                    fontSize: "15px",
-                    color: "#a1a1aa",
-                    fontWeight: "500",
-                    display: "block",
+                  {/* Line 2: Username + Verified badge below Display Name */}
+                  <div style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
                     marginBottom: "14px"
                   }}>
-                    @{cleanUname}
-                  </span>
+                    <span style={{
+                      fontSize: "15px",
+                      color: "#a1a1aa",
+                      fontWeight: "500"
+                    }}>
+                      @{cleanUname}
+                    </span>
+                    {creatorData?.is_verified && <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />}
+                  </div>
 
                   {/* Line 3: Followers, following, likes count (TikTok style with labels below) */}
                   <div style={{
@@ -1597,9 +1621,9 @@ export default function CreatorProfileModal({
               style={desktopCenterProfileRailStyle}
               onScroll={handleProfileScroll}
             >
-              {/* Desktop Sticky Header with Back Button */}
+              {/* Desktop Sticky Header with Back Button & Scroll-Revealed Creator Identity */}
               <div style={desktopProfileStickyHeaderStyle}>
-                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
                   <button 
                     onClick={onClose} 
                     style={desktopBackBtnStyle} 
@@ -1608,9 +1632,53 @@ export default function CreatorProfileModal({
                   >
                     <ArrowLeft size={24} strokeWidth={2.6} color="#f4f4f5" />
                   </button>
+
+                  {!loading && !error && creatorData && (
+                    <div
+                      onClick={scrollToProfileTop}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "9px",
+                        minWidth: 0,
+                        cursor: "pointer",
+                        opacity: showScrolledHeader ? 1 : 0,
+                        transform: showScrolledHeader ? "translate3d(0, 0, 0)" : "translate3d(0, 6px, 0)",
+                        pointerEvents: showScrolledHeader ? "auto" : "none",
+                        transition: "opacity 0.18s ease, transform 0.18s ease"
+                      }}
+                    >
+                      <img
+                        src={avatar}
+                        onError={(e) => handleAvatarError(e, creatorData?.display_name || cleanUname, creatorData?.id || cleanUname)}
+                        alt={creatorData?.display_name || creatorUsername}
+                        style={{
+                          width: "30px",
+                          height: "30px",
+                          borderRadius: "50%",
+                          objectFit: "cover",
+                          backgroundColor: "#27272a",
+                          border: "1px solid rgba(255, 255, 255, 0.14)",
+                          flexShrink: 0
+                        }}
+                      />
+                      <span
+                        style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
+                          fontSize: "16px",
+                          fontWeight: "800",
+                          color: "#f4f4f5",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis"
+                        })}
+                      >
+                        {creatorData?.display_name || creatorUsername}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
                   {!creatorData?.is_owner && isMonetizedCreator && creatorData?.allow_tips !== false && (
                     <button 
                       onClick={handleOpenTipModal} 
@@ -1689,12 +1757,58 @@ export default function CreatorProfileModal({
         </div>
       ) : (
         <>
-          {/* Top Navbar */}
+          {/* Top Navbar with TikTok-style Scroll-Revealed Avatar & Display Name */}
           <div style={topNavStyle}>
-            <button onClick={onClose} style={navBackBtnTapArea} title="Back" aria-label="Back">
-              <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
-            </button>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
+              <button onClick={onClose} style={navBackBtnTapArea} title="Back" aria-label="Back">
+                <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+              </button>
+
+              {!loading && !error && creatorData && (
+                <div
+                  onClick={scrollToProfileTop}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    minWidth: 0,
+                    cursor: "pointer",
+                    opacity: showScrolledHeader ? 1 : 0,
+                    transform: showScrolledHeader ? "translate3d(0, 0, 0)" : "translate3d(0, 6px, 0)",
+                    pointerEvents: showScrolledHeader ? "auto" : "none",
+                    transition: "opacity 0.18s ease, transform 0.18s ease"
+                  }}
+                >
+                  <img
+                    src={avatar}
+                    onError={(e) => handleAvatarError(e, creatorData?.display_name || cleanUname, creatorData?.id || cleanUname)}
+                    alt={creatorData?.display_name || creatorUsername}
+                    style={{
+                      width: "28px",
+                      height: "28px",
+                      borderRadius: "50%",
+                      objectFit: "cover",
+                      backgroundColor: "#27272a",
+                      border: "1px solid rgba(255, 255, 255, 0.14)",
+                      flexShrink: 0
+                    }}
+                  />
+                  <span
+                    style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
+                      fontSize: "15px",
+                      fontWeight: "800",
+                      color: "#f4f4f5",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis"
+                    })}
+                  >
+                    {creatorData?.display_name || creatorUsername}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
               {!creatorData?.is_owner && isMonetizedCreator && creatorData?.allow_tips !== false && (
                 <button 
                   onClick={handleOpenTipModal} 

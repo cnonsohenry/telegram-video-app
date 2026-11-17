@@ -118,7 +118,6 @@ export default function StoryAvatar({
         }}
         loading="lazy"
         decoding="async"
-        crossOrigin="anonymous"
         referrerPolicy="no-referrer-when-downgrade"
         onError={(e) => handleAvatarError(e, displayName || cleanUsername, cleanUsername)}
         style={finalImgStyle}

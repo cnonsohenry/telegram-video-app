@@ -38,7 +38,7 @@ export function getAvatarInitial(nameOrUser) {
   }
 
   const clean = raw.replace(/^[@#\s"'`]+/, "").trim();
-  if (!clean) return "";
+  if (!clean || /^-?\d+$/.test(clean)) return "";
 
   // Prioritize first letter or digit across all Unicode alphabets
   const match = clean.match(/[\p{L}\p{N}]/u);
@@ -128,6 +128,8 @@ export function normalizeAvatarUrl(url) {
   // Canonical normalization for official VIP creator @naijaxxx (ID: 458)
   if (clean.includes("user_id=naijaxxx") || clean.includes("username=naijaxxx") || clean.includes("user_id=458") || clean.includes("user_id=%40naijaxxx") || clean.includes("user_id=@naijaxxx")) {
     clean = clean.replace(/user_id=[^&]+/, "user_id=-1004344719694&v=canonical_v1").replace(/username=[^&]+/, "user_id=-1004344719694&v=canonical_v1");
+  } else if ((clean.includes("/api/avatar") || clean.includes("/avatar.jpg")) && !clean.includes("av=3") && !clean.includes("canonical_v1")) {
+    clean += (clean.includes("?") ? "&" : "?") + "av=3";
   }
   return clean;
 }

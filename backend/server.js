@@ -3460,7 +3460,7 @@ function getBackendAvatarInitial(nameOrUser) {
     raw = String(nameOrUser);
   }
   const clean = raw.replace(/^[@#\s"'`]+/, "").trim();
-  if (!clean) return "";
+  if (!clean || /^-?\d+$/.test(clean)) return "";
   const match = clean.match(/[\p{L}\p{N}]/u);
   if (match) return match[0].toUpperCase();
   const graphemes = Array.from(clean);
@@ -3516,6 +3516,8 @@ const handleAvatarRequest = async (req, res) => {
   });
 
   let cleanStr = "";
+  let userRow = null;
+  let cacheKey = "";
   try {
     const rawId = req.query.user_id || req.query.username || req.query.channel;
     
@@ -3524,7 +3526,7 @@ const handleAvatarRequest = async (req, res) => {
       const fallbackSvg = generateBackendAvatarSvg("", "unknown");
       res.set({
         "Content-Type": "image/svg+xml",
-        "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
+        "Cache-Control": "public, max-age=300",
         "Access-Control-Allow-Origin": "*"
       });
       return res.send(fallbackSvg);
@@ -3545,13 +3547,13 @@ const handleAvatarRequest = async (req, res) => {
     }
 
     const versionParam = req.query.v || req.query.t || req.query._;
-    const cacheKey = versionParam ? `${cleanStr.toLowerCase()}_v${versionParam}` : cleanStr.toLowerCase();
+    cacheKey = versionParam ? `${cleanStr.toLowerCase()}_v${versionParam}` : cleanStr.toLowerCase();
 
     // 🟢 0. Ultra Fast-Path: In-memory image buffer cache hit (< 1ms instant delivery)
     const cachedBuf = avatarBufferCache.get(cacheKey);
     if (cachedBuf && cachedBuf.expiresAt > Date.now()) {
       res.set({
-        "Content-Type": "image/jpeg",
+        "Content-Type": cachedBuf.contentType || "image/jpeg",
         "Cache-Control": "public, max-age=604800, s-maxage=2592000, immutable", 
         "Access-Control-Allow-Origin": "*"
       });
@@ -3568,7 +3570,6 @@ const handleAvatarRequest = async (req, res) => {
     const numericId = /^-?\d+$/.test(cleanStr) ? Number(cleanStr) : null;
 
     // Check if user exists in app_users and has a custom avatar_url
-    let userRow = null;
     try {
       const userRes = await pool.query(
         `SELECT id, username, telegram_user_id, source_channel, avatar_url, creator_bio, display_name 
@@ -3624,7 +3625,40 @@ const handleAvatarRequest = async (req, res) => {
         }
       }
     } catch (dbErr) {
-      // Ignore DB error and proceed to Telegram photo lookup
+      // Ignore DB error and proceed to R2 / Telegram lookup
+    }
+
+    // 🟢 2. R2 Durable Cache Lookup FIRST (prevents Telegram flood/timeouts after PM2 restarts!)
+    const r2KeyCandidates = [];
+    for (const alias of [userRow?.source_channel, userRow?.telegram_user_id, userRow?.username, cleanStr]) {
+      if (!alias) continue;
+      const safeKey = String(alias).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const candidateKey = `avatars/creator_${safeKey}.jpg`;
+      if (!r2KeyCandidates.includes(candidateKey)) r2KeyCandidates.push(candidateKey);
+    }
+
+    for (const r2Key of r2KeyCandidates) {
+      try {
+        const getObj = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME || "videos-bucket", Key: r2Key }));
+        if (getObj && getObj.Body) {
+          const chunks = [];
+          for await (const chunk of getObj.Body) chunks.push(chunk);
+          const imgBuf = Buffer.concat(chunks);
+          if (imgBuf.length > 100) {
+            const contentType = getObj.ContentType || "image/jpeg";
+            const entry = { buffer: imgBuf, contentType, expiresAt: Date.now() + 86400000 };
+            avatarBufferCache.set(cacheKey, entry);
+            avatarBufferCache.set(cleanStr.toLowerCase(), entry);
+            if (numericId !== null) avatarBufferCache.set(String(numericId), entry);
+            res.set({
+              "Content-Type": contentType,
+              "Cache-Control": "public, max-age=604800, s-maxage=2592000, immutable",
+              "Access-Control-Allow-Origin": "*"
+            });
+            return res.send(imgBuf);
+          }
+        }
+      } catch (_) {}
     }
 
     // Determine candidate identifiers to query on Telegram
@@ -3678,36 +3712,12 @@ const handleAvatarRequest = async (req, res) => {
     }
 
     if (!fileId) {
-      // Check R2 for cached creator avatar
-      const safeKey = String(userRow?.source_channel || userRow?.telegram_user_id || userRow?.username || cleanStr).replace(/[^a-zA-Z0-9_-]/g, "_");
-      const r2Key = `avatars/creator_${safeKey}.jpg`;
-      try {
-        const getObj = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME || "videos-bucket", Key: r2Key }));
-        if (getObj && getObj.Body) {
-          const chunks = [];
-          for await (const chunk of getObj.Body) chunks.push(chunk);
-          const imgBuf = Buffer.concat(chunks);
-          const contentType = getObj.ContentType || "image/jpeg";
-          const entry = { buffer: imgBuf, contentType, expiresAt: Date.now() + 86400000 };
-          avatarBufferCache.set(cacheKey, entry);
-          avatarBufferCache.set(cleanStr.toLowerCase(), entry);
-          res.set({
-            "Content-Type": contentType,
-            "Cache-Control": "public, max-age=604800, s-maxage=2592000, immutable",
-            "Access-Control-Allow-Origin": "*"
-          });
-          return res.send(imgBuf);
-        }
-      } catch (r2Err) {
-        // Not in R2, proceed to dynamic SVG fallback
-      }
-
-      const displayNameOrUname = userRow?.display_name || userRow?.username || cleanStr;
+      const displayNameOrUname = userRow?.display_name || userRow?.username || (/^-?\d+$/.test(cleanStr) ? "" : cleanStr);
       const targetId = userRow?.id || cleanStr;
       const dynamicSvg = generateBackendAvatarSvg(displayNameOrUname, targetId);
       res.set({
         "Content-Type": "image/svg+xml",
-        "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
         "Access-Control-Allow-Origin": "*"
       });
       return res.send(dynamicSvg);
@@ -3718,7 +3728,7 @@ const handleAvatarRequest = async (req, res) => {
     const imageBuffer = Buffer.from(imageRes.data);
 
     // Cache image buffer in memory for 24 hours under all known aliases
-    const bufferEntry = { buffer: imageBuffer, expiresAt: Date.now() + 86400000 };
+    const bufferEntry = { buffer: imageBuffer, contentType: "image/jpeg", expiresAt: Date.now() + 86400000 };
     avatarBufferCache.set(cacheKey, bufferEntry);
     avatarBufferCache.set(cleanStr.toLowerCase(), bufferEntry);
     if (numericId !== null) avatarBufferCache.set(String(numericId), bufferEntry);
@@ -3732,6 +3742,17 @@ const handleAvatarRequest = async (req, res) => {
       avatarBufferCache.set('-1004344719694', bufferEntry);
     }
 
+    // Persist fetched Telegram avatar to R2 in background so future cold starts never fail
+    if (r2KeyCandidates.length > 0 && imageBuffer.length > 100) {
+      r2.send(new PutObjectCommand({
+        Bucket: process.env.R2_BUCKET_NAME || "videos-bucket",
+        Key: r2KeyCandidates[0],
+        Body: imageBuffer,
+        ContentType: "image/jpeg",
+        CacheControl: "public, max-age=604800"
+      })).catch(() => {});
+    }
+
     res.set({
       "Content-Type": "image/jpeg",
       "Cache-Control": "public, max-age=604800, s-maxage=2592000, immutable", 
@@ -3739,11 +3760,13 @@ const handleAvatarRequest = async (req, res) => {
     });
     return res.send(imageBuffer);
   } catch (err) {
-    // Ultimate Failsafe: Never show a broken image icon
-    const fallbackSvg = generateBackendAvatarSvg(cleanStr || "user", cleanStr || "user");
+    // Never cache transient fallback SVGs on Cloudflare Edge, and never extract "1" from -100... channel IDs
+    const displayNameOrUname = userRow?.display_name || userRow?.username || (/^-?\d+$/.test(cleanStr) ? "" : cleanStr);
+    const targetId = userRow?.id || cleanStr || "user";
+    const fallbackSvg = generateBackendAvatarSvg(displayNameOrUname, targetId);
     res.set({
       "Content-Type": "image/svg+xml",
-      "Cache-Control": "public, max-age=86400, s-maxage=604800, immutable",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
       "Access-Control-Allow-Origin": "*"
     });
     return res.send(fallbackSvg);

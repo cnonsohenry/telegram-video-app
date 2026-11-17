@@ -124,6 +124,69 @@ const formatThumbnailUrl = (v, apiBaseUrl) => {
   return `${apiBaseUrl}/api/thumbnail?chat_id=${encodeURIComponent(v.chat_id)}&message_id=${encodeURIComponent(v.message_id)}`;
 };
 
+const mapCreatorVideoRow = (v, { creatorDisplayName, creatorUsername, creatorAvatarUrl, creatorSubPrice, apiBaseUrl, isGroupOverride = null, groupCountOverride = null }) => ({
+  id: v.id,
+  chat_id: v.chat_id,
+  message_id: v.message_id,
+  media_group_id: v.media_group_id || null,
+  uploader_id: v.uploader_id,
+  uploader_name: creatorDisplayName || v.uploader_name || creatorUsername,
+  display_name: creatorDisplayName || v.uploader_name || creatorUsername,
+  uploader_handle: creatorUsername,
+  avatar_url: creatorAvatarUrl,
+  subscription_price: creatorSubPrice,
+  is_premium: String(v.category || "").toLowerCase().trim() === "premium",
+  category: v.category,
+  caption: v.caption,
+  views: Number(v.views || 0),
+  likes_count: Number(v.likes_count || 0),
+  comments_count: Number(v.comments_count || 0),
+  shares_count: Number(v.shares_count || 0),
+  saves_count: Number(v.saves_count || 0),
+  thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
+  video_url: null,
+  is_group: isGroupOverride !== null ? isGroupOverride : Number(v.group_count || 1) > 1,
+  group_count: groupCountOverride !== null ? groupCountOverride : Number(v.group_count || 1),
+  created_at: v.created_at
+});
+
+async function attachAlbumSiblingsToCreatorVideos(mappedVideos, meta) {
+  const groupIds = Array.from(new Set(
+    mappedVideos
+      .filter((v) => v.is_group && v.media_group_id && v.media_group_id !== "none")
+      .map((v) => v.media_group_id)
+  ));
+  if (groupIds.length === 0) return mappedVideos;
+
+  try {
+    const siblingsRes = await pool.query(
+      `SELECT * FROM videos
+       WHERE media_group_id = ANY($1::text[])
+         AND (status = 'ready' OR status IS NULL)
+         AND (status != 'flagged' AND status != 'deleted')
+         AND (flags_count < 5 OR flags_count IS NULL)
+       ORDER BY created_at ASC`,
+      [groupIds]
+    );
+    const byGroup = new Map();
+    for (const row of siblingsRes.rows) {
+      const gid = row.media_group_id;
+      if (!byGroup.has(gid)) byGroup.set(gid, []);
+      byGroup.get(gid).push(
+        mapCreatorVideoRow(row, { ...meta, isGroupOverride: false, groupCountOverride: 1 })
+      );
+    }
+    return mappedVideos.map((v) =>
+      v.is_group && v.media_group_id && byGroup.has(v.media_group_id)
+        ? { ...v, group_videos: byGroup.get(v.media_group_id) }
+        : v
+    );
+  } catch (err) {
+    console.warn("[CREATOR ALBUM SIBLINGS NOTICE]", err.message);
+    return mappedVideos;
+  }
+}
+
 /* =======================================================
    0A. UPLOAD IMAGE TO R2 (Avatars, Banners, KYC Documents)
    POST /api/creator/upload-image
@@ -1528,30 +1591,20 @@ router.get("/:username", optionalAuth, async (req, res) => {
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const creatorSubPrice = Number(creator.subscription_price || 0);
-    const mappedVideos = videosRes.rows.map(v => ({
-      id: v.id,
-      chat_id: v.chat_id,
-      message_id: v.message_id,
-      uploader_id: v.uploader_id,
-      uploader_name: creator.display_name || v.uploader_name || creator.username,
-      display_name: creator.display_name || v.uploader_name || creator.username,
-      uploader_handle: creator.username || username,
-      avatar_url: (String(creator.id) === "458" || String(creator.username || "").toLowerCase() === "naijaxxx") ? "/api/avatar?user_id=-1004344719694&v=canonical_v1" : (creator.avatar_url || null),
-      subscription_price: creatorSubPrice,
-      is_premium: String(v.category || "").toLowerCase().trim() === "premium",
-      category: v.category,
-      caption: v.caption,
-      views: Number(v.views || 0),
-      likes_count: Number(v.likes_count || 0),
-      comments_count: Number(v.comments_count || 0),
-      shares_count: Number(v.shares_count || 0),
-      saves_count: Number(v.saves_count || 0),
-      thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
-      video_url: null,
-      is_group: Number(v.group_count || 1) > 1,
-      group_count: Number(v.group_count || 1),
-      created_at: v.created_at
-    }));
+    const creatorAvatarUrl = (String(creator.id) === "458" || String(creator.username || "").toLowerCase() === "naijaxxx")
+      ? "/api/avatar?user_id=-1004344719694&v=canonical_v1"
+      : (creator.avatar_url || null);
+    const videoMeta = {
+      creatorDisplayName: creator.display_name,
+      creatorUsername: creator.username || username,
+      creatorAvatarUrl,
+      creatorSubPrice,
+      apiBaseUrl
+    };
+    const mappedVideos = await attachAlbumSiblingsToCreatorVideos(
+      videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
+      videoMeta
+    );
 
     // Fetch Active 24-Hour Status Stories (Multi-story support)
     let activeStory = null;
@@ -2646,30 +2699,17 @@ router.get("/:username/videos", async (req, res) => {
     const totalVideos = Number(countRes.rows[0]?.count || 0);
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
-    const mappedVideos = videosRes.rows.map(v => ({
-      id: v.id,
-      chat_id: v.chat_id,
-      message_id: v.message_id,
-      uploader_id: v.uploader_id,
-      uploader_name: creatorDisplayName || v.uploader_name || username,
-      display_name: creatorDisplayName || v.uploader_name || username,
-      uploader_handle: creatorUsername,
-      avatar_url: appUserRes.rows[0]?.avatar_url || null,
-      subscription_price: creatorSubPrice,
-      is_premium: String(v.category || "").toLowerCase().trim() === "premium",
-      category: v.category,
-      caption: v.caption,
-      views: Number(v.views || 0),
-      likes_count: Number(v.likes_count || 0),
-      comments_count: Number(v.comments_count || 0),
-      shares_count: Number(v.shares_count || 0),
-      saves_count: Number(v.saves_count || 0),
-      thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
-      video_url: null,
-      is_group: Number(v.group_count || 1) > 1,
-      group_count: Number(v.group_count || 1),
-      created_at: v.created_at
-    }));
+    const videoMeta = {
+      creatorDisplayName: creatorDisplayName,
+      creatorUsername: creatorUsername,
+      creatorAvatarUrl: appUserRes.rows[0]?.avatar_url || null,
+      creatorSubPrice: creatorSubPrice,
+      apiBaseUrl
+    };
+    const mappedVideos = await attachAlbumSiblingsToCreatorVideos(
+      videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
+      videoMeta
+    );
 
     res.json({
       page,
