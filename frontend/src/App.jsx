@@ -1578,14 +1578,16 @@ export default function App() {
       )}
 
       {/* 🟢 DIRECT MESSAGES MODAL */}
-      <MessagesModal
-        isOpen={messagesModalState.isOpen && Boolean(isLoggedIn)}
-        initialPartner={messagesModalState.partner}
-        currentUser={user}
-        onClose={handleCloseMessages}
-        onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
-        zIndex={messagesZIndex}
-      />
+      {messagesModalState.isOpen && Boolean(isLoggedIn) && (
+        <MessagesModal
+          isOpen={true}
+          initialPartner={messagesModalState.partner}
+          currentUser={user}
+          onClose={handleCloseMessages}
+          onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
+          zIndex={messagesZIndex}
+        />
+      )}
 
       {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
       <AppToast />

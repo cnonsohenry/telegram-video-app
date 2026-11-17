@@ -9,6 +9,10 @@ import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 
+// Seamless WhatsApp-inspired dark monochrome doodle wallpaper (zero external network request)
+const WHATSAPP_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220" viewBox="0 0 220 220" fill="none" stroke="rgba(255,255,255,0.045)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M18 26c0-5 5-9 11-9h12c6 0 11 4 11 9s-5 9-11 9h-6l-7 5v-5c-6-1-10-4-10-9z"/><path d="M92 22c3-4 9-4 11 0 2-4 8-4 11 0 3 4 1 10-11 17-12-7-14-13-11-17z"/><polygon points="172,18 176,27 186,28 179,35 180,45 172,40 164,45 165,35 158,28 168,27"/><rect x="26" y="76" width="24" height="17" rx="4"/><polygon points="36,81 42,84.5 36,88"/><circle cx="110" cy="84" r="10"/><path d="M106 86c1.5 2 6.5 2 8 0"/><circle cx="106.5" cy="81.5" r="0.8"/><circle cx="113.5" cy="81.5" r="0.8"/><path d="M168 74l13-3v14"/><circle cx="165" cy="88" r="3.5"/><circle cx="178" cy="85" r="3.5"/><path d="M26 144l8-14 4 8 8-3-9 15-4-8z"/><path d="M98 134h18a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5h-5l-5 4v-4h-8a5 5 0 0 1-5-5v-10a5 5 0 0 1 5-5z"/><path d="M174 134v18M165 143h18M168 137l12 12M180 137l-12 12"/><circle cx="38" cy="192" r="9"/><path d="M36 188l6 4-6 4z"/><path d="M106 184l5 9-5 9-5-9z"/><path d="M164 190c3-4 8-4 10 0 2-4 7-4 10 0 2 4 0 9-10 15-10-6-12-11-10-15z"/></svg>`;
+const WHATSAPP_CHAT_WALLPAPER = `url("data:image/svg+xml,${encodeURIComponent(WHATSAPP_DOODLE_SVG)}")`;
+
 function formatShortTime(ts) {
   if (!ts) return "";
   const d = new Date(ts);
@@ -76,9 +80,20 @@ export default function MessagesModal({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Sync incoming partner when modal opens or switches target
+  // Sync incoming partner when modal opens or closes cleanly
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setActivePartner(null);
+      setThreadPartner(null);
+      setOpenedDirectly(false);
+      setMessages([]);
+      setSearchQuery("");
+      setSearchUsers([]);
+      setDraft("");
+      latestMsgIdRef.current = 0;
+      return;
+    }
+
     setViewDirection("initial");
     if (initialPartner?.username) {
       setActivePartner(initialPartner);
@@ -88,6 +103,12 @@ export default function MessagesModal({
       setActivePartner(null);
       setThreadPartner(null);
       setOpenedDirectly(false);
+      setMessages([]);
+      if (window.history.state?.messagesThread) {
+        const cleanedState = { ...(window.history.state || {}) };
+        delete cleanedState.messagesThread;
+        window.history.replaceState(cleanedState, document.title);
+      }
     }
     setSearchQuery("");
     setSearchUsers([]);
@@ -96,6 +117,10 @@ export default function MessagesModal({
   }, [isOpen, initialPartner]);
 
   const handleCloseWholeModal = useCallback(() => {
+    setActivePartner(null);
+    setThreadPartner(null);
+    setOpenedDirectly(false);
+    setMessages([]);
     const st = window.history.state || {};
     const stepsBack = (st.messagesThread ? 1 : 0) + (st.messagesModal ? 1 : 0);
     if (stepsBack > 0) {
@@ -108,16 +133,26 @@ export default function MessagesModal({
   useEffect(() => {
     if (!isOpen) return;
 
-    if (!window.history.state?.messagesModal) {
-      window.history.pushState(
-        { ...(window.history.state || {}), messagesModal: true },
-        document.title
-      );
+    const currentState = window.history.state || {};
+    if (!currentState.messagesModal || (!initialPartner?.username && currentState.messagesThread)) {
+      const nextState = { ...currentState, messagesModal: true };
+      if (!initialPartner?.username) {
+        delete nextState.messagesThread;
+      }
+      if (!currentState.messagesModal) {
+        window.history.pushState(nextState, document.title);
+      } else {
+        window.history.replaceState(nextState, document.title);
+      }
     }
 
     const handlePopState = (e) => {
       const st = e.state || {};
       if (!st.messagesModal) {
+        setActivePartner(null);
+        setThreadPartner(null);
+        setOpenedDirectly(false);
+        setMessages([]);
         if (onCloseRef.current) onCloseRef.current();
         return;
       }
@@ -156,7 +191,7 @@ export default function MessagesModal({
       window.removeEventListener("closeMessagesModal", handleExternalClose);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, openedDirectly, handleCloseWholeModal]);
+  }, [isOpen, initialPartner?.username, openedDirectly, handleCloseWholeModal]);
 
   const fetchInbox = useCallback(async (silent = false) => {
     const token = localStorage.getItem("token");
@@ -887,7 +922,11 @@ export default function MessagesModal({
                 padding: "14px 16px",
                 display: "flex",
                 flexDirection: "column",
-                gap: "8px"
+                gap: "8px",
+                backgroundColor: "#0b0c10",
+                backgroundImage: WHATSAPP_CHAT_WALLPAPER,
+                backgroundRepeat: "repeat",
+                backgroundSize: "220px 220px"
               }}
             >
               {loadingThread ? (
@@ -1005,19 +1044,20 @@ export default function MessagesModal({
                           style={{
                             padding: "10px 14px",
                             borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                            backgroundColor: isMine ? "#e11d48" : "#27272a",
+                            backgroundColor: isMine ? "#e11d48" : "#202126",
                             color: "#f4f4f5",
                             fontSize: "14px",
                             lineHeight: "1.45",
                             whiteSpace: "pre-wrap",
                             wordBreak: "break-word",
+                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
                             opacity: m._optimistic ? 0.72 : 1
                           }}
                         >
                           {m.body}
                         </div>
                       </div>
-                      <span style={{ fontSize: "10.5px", color: "#71717a", marginTop: "3px", padding: "0 4px" }}>
+                      <span style={{ fontSize: "10.5px", color: "#a1a1aa", marginTop: "3px", padding: "0 4px" }}>
                         {formatShortTime(m.created_at)}
                       </span>
                     </div>
