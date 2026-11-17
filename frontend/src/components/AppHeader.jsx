@@ -378,17 +378,17 @@ export default function AppHeader({
                   <div style={{ textAlign: "center", padding: "40px 20px", color: "#888" }}>
                     <Search size={40} color="#333" style={{ marginBottom: "15px" }} />
                     <p style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#ccc" }}>No results found</p>
-                    <p style={{ margin: "5px 0 0 0", fontSize: "13px" }}>Try searching for a different creator, keyword or category.</p>
+                    <p style={{ margin: "5px 0 0 0", fontSize: "13px" }}>Try searching for a different user, creator, keyword or category.</p>
                   </div>
                 ) : (
                   <>
-                    {/* 🌟 MATCHING CREATORS SECTION (Consistent TikTok-Style Creator Cards) */}
+                    {/* 🌟 MATCHING ACCOUNTS SECTION (Creators & Web Users) */}
                     {searchCreators.length > 0 && (
                       <div style={{ marginBottom: "16px" }}>
                         <DiscoverCreatorsSection 
                           creators={searchCreators}
                           onCreatorClick={handleCreatorClick}
-                          title={`Creators (${searchCreators.length})`}
+                          title={`People (${searchCreators.length})`}
                           isSearch={true}
                           hideSeeAll={true}
                           hideDismiss={true}

@@ -1095,8 +1095,8 @@ export default function Explore({
           return (
             <div style={{ padding: "60px 20px", textAlign: "center", color: "#71767b" }}>
               <Users size={40} color="#333" style={{ marginBottom: "12px" }} />
-              <p style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#ccc" }}>No creators found</p>
-              <p style={{ margin: "6px 0 0 0", fontSize: "13px" }}>No creators matched "{searchQuery}". Try searching for another name or handle.</p>
+              <p style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#ccc" }}>No accounts found</p>
+              <p style={{ margin: "6px 0 0 0", fontSize: "13px" }}>No users or creators matched "{searchQuery}". Try searching for another name or handle.</p>
             </div>
           );
         }
@@ -1150,7 +1150,7 @@ export default function Explore({
           <div style={{ padding: "60px 20px", textAlign: "center", color: "#71767b" }}>
             <Search size={40} color="#333" style={{ marginBottom: "12px" }} />
             <p style={{ margin: 0, fontSize: "16px", fontWeight: "600", color: "#ccc" }}>No results found</p>
-            <p style={{ margin: "6px 0 0 0", fontSize: "13px" }}>No creators or videos found for "{searchQuery}". Try a different keyword, handle, or category.</p>
+            <p style={{ margin: "6px 0 0 0", fontSize: "13px" }}>No accounts or videos found for "{searchQuery}". Try a different keyword, handle, or category.</p>
           </div>
         );
       }
@@ -1168,7 +1168,7 @@ export default function Explore({
                 } : null}
                 hideSeeAll={searchCreators.length <= 3}
                 hideDismiss={true}
-                title={`Creators (${searchCreators.length})`}
+                title={`People (${searchCreators.length})`}
                 style={{
                   background: "transparent",
                   borderTop: "none",
@@ -1517,7 +1517,7 @@ export default function Explore({
               }}>
                 {[
                   { key: "all", label: "Top" },
-                  { key: "creators", label: `Creators (${searchCreators.length})` },
+                  { key: "creators", label: `People (${searchCreators.length})` },
                   { key: "videos", label: `Videos (${searchFeed.length})` }
                 ].map(tab => (
                   <button
@@ -1809,7 +1809,7 @@ export default function Explore({
                     <div style={{ display: "flex", gap: "8px" }}>
                       {[
                         { key: "all", label: "Top / All" },
-                        { key: "creators", label: `Creators (${searchCreators.length})` },
+                        { key: "creators", label: `People (${searchCreators.length})` },
                         { key: "videos", label: `Videos (${searchFeed.length})` }
                       ].map(tab => (
                         <button

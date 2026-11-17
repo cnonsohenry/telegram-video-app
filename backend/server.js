@@ -2458,7 +2458,8 @@ app.get("/api/search", async (req, res) => {
                  ELSE '/api/avatar?user_id=' || COALESCE(u.telegram_user_id, u.id) 
                END as avatar_url, 
                u.banner_url, u.creator_category, 
-               u.creator_bio, u.is_verified, u.subscription_price, u.telegram_user_id,
+               u.creator_bio, u.is_verified, u.is_creator, u.is_managed, u.role,
+               u.subscription_price, u.telegram_user_id,
                COALESCE(followers.cnt, 0)::INT as followers_count,
                COALESCE(v_count.cnt, 0)::INT as video_count,
                CASE 
@@ -2480,15 +2481,9 @@ app.get("/api/search", async (req, res) => {
           my_follow.follower_id = $1::INTEGER AND 
           (my_follow.creator_id = u.id OR (u.telegram_user_id IS NOT NULL AND my_follow.creator_id = u.telegram_user_id))
         )
-        WHERE (
-          u.is_creator = TRUE 
-          OR u.is_managed = TRUE
-          OR u.subscription_price > 0
-          OR u.role = 'creator'
-          OR u.email LIKE 'tg_%@internal.naijahomemade.com' 
-          OR (u.telegram_user_id IS NOT NULL AND (u.telegram_user_id > 10000000 OR u.telegram_user_id < 0))
-        )
-        AND (${creatorMatchCondition})
+        WHERE COALESCE(u.is_banned, FALSE) = FALSE
+          AND NULLIF(TRIM(u.username), '') IS NOT NULL
+          AND (${creatorMatchCondition})
         ORDER BY 
           CASE WHEN LOWER(u.username) = LOWER($3) THEN 1
                WHEN LOWER(u.username) LIKE LOWER($3) || '%' THEN 2
@@ -2496,29 +2491,45 @@ app.get("/api/search", async (req, res) => {
                WHEN CONCAT_WS(' ', u.username, u.display_name) ILIKE $2 THEN 4
                ELSE 5
           END,
+          CASE WHEN (
+            u.is_creator = TRUE 
+            OR u.is_managed = TRUE 
+            OR COALESCE(u.subscription_price, 0) > 0 
+            OR u.role = 'creator'
+          ) THEN 0 ELSE 1 END,
           followers_count DESC, video_count DESC, u.id DESC
         LIMIT $${cLimitIdx} OFFSET $${cOffsetIdx}
       `;
 
       const creatorRes = await pool.query(creatorQuery, creatorParams);
 
-      formattedCreators = creatorRes.rows.map(c => ({
-        id: c.id,
-        username: c.username,
-        display_name: c.display_name || c.username,
-        avatar_url: c.avatar_url && c.avatar_url.startsWith("/api/avatar") && apiBaseUrl 
-          ? `${apiBaseUrl}${c.avatar_url}` 
-          : (c.avatar_url || "/assets/default-avatar.png"),
-        banner_url: c.banner_url || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80",
-        creator_category: c.creator_category || "Model & Creator",
-        creator_bio: c.creator_bio || "",
-        is_verified: Boolean(c.is_verified),
-        subscription_price: Number(c.subscription_price || 0),
-        telegram_user_id: c.telegram_user_id,
-        followers_count: Number(c.followers_count || 0),
-        video_count: Number(c.video_count || 0),
-        is_following: Boolean(c.is_following)
-      }));
+      formattedCreators = creatorRes.rows.map(c => {
+        const isCreatorAccount = Boolean(
+          c.is_creator ||
+          c.is_managed ||
+          c.role === "creator" ||
+          Number(c.subscription_price || 0) > 0 ||
+          Number(c.video_count || 0) > 0
+        );
+        return {
+          id: c.id,
+          username: c.username,
+          display_name: c.display_name || c.username,
+          avatar_url: c.avatar_url && c.avatar_url.startsWith("/api/avatar") && apiBaseUrl 
+            ? `${apiBaseUrl}${c.avatar_url}` 
+            : (c.avatar_url || "/assets/default-avatar.png"),
+          banner_url: c.banner_url || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80",
+          creator_category: isCreatorAccount ? (c.creator_category || "Model & Creator") : null,
+          creator_bio: c.creator_bio || "",
+          is_creator: isCreatorAccount,
+          is_verified: Boolean(c.is_verified),
+          subscription_price: Number(c.subscription_price || 0),
+          telegram_user_id: c.telegram_user_id,
+          followers_count: Number(c.followers_count || 0),
+          video_count: Number(c.video_count || 0),
+          is_following: Boolean(c.is_following)
+        };
+      });
     }
 
     // 2. Search Videos if type is 'all' or 'videos'
