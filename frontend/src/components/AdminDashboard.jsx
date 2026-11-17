@@ -11,7 +11,7 @@ import AdminUpload from "./AdminUpload";
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
-import { showToast } from "../utils/toast";
+import { showToast, showConfirm } from "../utils/toast";
 
 export default function AdminDashboard({ user, onLogout }) {
   const [activeTab, setActiveTab] = useState("overview");
@@ -809,7 +809,13 @@ export default function AdminDashboard({ user, onLogout }) {
 
   // 🟢 Creator CRM: Delete Note
   const handleDeleteCreatorNote = async (noteId) => {
-    if (!window.confirm("Permanently delete this private note?")) return;
+    const confirmed = await showConfirm({
+      title: "Delete private note?",
+      message: "Permanently delete this private CRM note?",
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (!confirmed) return;
     setDeletingNoteId(noteId);
     try {
       const token = localStorage.getItem("auth_token") || localStorage.getItem("token");

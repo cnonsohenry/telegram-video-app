@@ -1,4 +1,4 @@
-// Global App-Native Toast and Login Prompt Utility
+// Global App-Native Toast, Confirmation, Share Sheet, and Prompt Utility
 
 export function showToast(message, type = "info", duration = 3200) {
   if (typeof window !== "undefined") {
@@ -25,6 +25,42 @@ export function promptEmailVerification({ reason = "download", email = "", onVer
     window.dispatchEvent(
       new CustomEvent("openEmailVerification", {
         detail: { reason, email, onVerified }
+      })
+    );
+  }
+}
+
+export function showConfirm({
+  title = "Confirm action",
+  message = "",
+  confirmText = "Confirm",
+  cancelText = "Cancel",
+  destructive = false
+} = {}) {
+  if (typeof window === "undefined") {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    window.dispatchEvent(
+      new CustomEvent("openConfirmDialog", {
+        detail: {
+          title,
+          message,
+          confirmText,
+          cancelText,
+          destructive,
+          resolve
+        }
+      })
+    );
+  });
+}
+
+export function openShareSheet(payload = {}) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("openShareSheet", {
+        detail: payload
       })
     );
   }

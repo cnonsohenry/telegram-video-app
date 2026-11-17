@@ -11,6 +11,8 @@ import LegalPages from "./pages/LegalPages";
 import CommentSectionModal from "./components/CommentSectionModal"; 
 import CreatorProfileModal from "./components/CreatorProfileModal";
 import AppToast from "./components/AppToast";
+import ConfirmDialogModal from "./components/ConfirmDialogModal";
+import ShareSheetModal from "./components/ShareSheetModal";
 import LoginPromptModal from "./components/LoginPromptModal";
 import EmailVerificationModal from "./components/EmailVerificationModal";
 import DiscoverCreatorsModal from "./components/DiscoverCreatorsModal";
@@ -1585,8 +1587,10 @@ export default function App() {
         zIndex={messagesZIndex}
       />
 
-      {/* 🟢 GLOBAL TOAST NOTIFICATIONS */}
+      {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
       <AppToast />
+      <ConfirmDialogModal />
+      <ShareSheetModal />
 
       {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
       <LoginPromptModal 

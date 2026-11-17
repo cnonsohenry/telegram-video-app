@@ -12,10 +12,11 @@ import { getVideoCreatorHandle, isUserFollowingCreator } from "../utils/subscrip
 import { shouldPlayVastAd, recordVastAdPlayed, getVastConfig } from "../utils/adManager";
 import { fetchVastAd, sendVastBeacons } from "../utils/vastParser";
 import { renderClickableCaption } from "./ClickableCaption";
-import { promptLogin, showToast, promptEmailVerification } from "../utils/toast";
+import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet } from "../utils/toast";
 import { getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import ReportModal from "./ReportModal";
+import NativeSelectSheet from "./NativeSelectSheet";
 import useModalHistory from "../hooks/useModalHistory";
 import { useScrollLock } from "../utils/scrollLock";
 import StoryAvatar from "./StoryAvatar";
@@ -788,33 +789,29 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     } catch (err) {}
   };
 
-  const handleShare = async (e) => {
+  const handleShare = (e) => {
     if (e) e.stopPropagation();
     setShowMenu(false);
     if (isPremium) return;
     const shareUrl = `${window.location.origin}/v/${video.message_id}`;
     const brandName = `${APP_CONFIG.appNamePrefix} ${APP_CONFIG.appNameSuffix}`;
 
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: brandName,
-          text: video.caption || `Watch this video on ${brandName}`,
-          url: shareUrl,
-        });
-      } catch (err) {}
-    } else {
-      navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-
-    setSharesCount(prev => prev + 1);
-    fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message_id: video.message_id })
-    }).catch(() => {});
+    openShareSheet({
+      url: shareUrl,
+      title: video.caption || brandName,
+      text: video.caption || `Watch this video on ${brandName}`,
+      thumbnailUrl: video.thumbnail_url,
+      subtitle: `@${getVideoCreatorHandle(video) || getPostDisplayName(video)}`,
+      messageId: video.message_id,
+      onShared: () => {
+        setSharesCount(prev => prev + 1);
+        fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message_id: video.message_id })
+        }).catch(() => {});
+      }
+    });
   };
 
   const handleCommentClick = (e) => {
@@ -959,8 +956,14 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   const handleDeleteVideo = async (e) => {
     e?.stopPropagation();
     handleCloseMenu();
-    
-    if (window.confirm("Are you sure you want to delete this video? This cannot be undone.")) {
+
+    const confirmed = await showConfirm({
+      title: "Delete video?",
+      message: "Are you sure you want to delete this video? This action cannot be undone.",
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (confirmed) {
       try {
         const token = localStorage.getItem("token");
         const identifier = video.id || video.message_id;
@@ -1903,16 +1906,19 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
               </div>
               <div style={inputGroupStyle}>
                 <label style={formLabelStyle}>Category</label>
-                <select 
-                  value={editForm.category} 
-                  onChange={e => setEditForm({...editForm, category: e.target.value})} 
-                  style={formInputStyle}
-                >
-                  {(APP_CONFIG.categories || fallbackCategories).map((cat) => (
-                    <option key={cat} value={cat}>{cat.charAt(0).toUpperCase() + cat.slice(1)}</option>
-                  ))}
-                  <option value="premium">Premium</option>
-                </select>
+                <NativeSelectSheet
+                  title="Select category"
+                  value={editForm.category}
+                  onChange={(val) => setEditForm({ ...editForm, category: val })}
+                  options={[
+                    ...(APP_CONFIG.categories || fallbackCategories).map((cat) => ({
+                      value: cat,
+                      label: cat.charAt(0).toUpperCase() + cat.slice(1)
+                    })),
+                    { value: "premium", label: "Premium" }
+                  ]}
+                  triggerStyle={formInputStyle}
+                />
               </div>
               <button type="submit" style={saveBtnStyle}>Save Changes</button>
             </form>

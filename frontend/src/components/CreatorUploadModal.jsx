@@ -9,6 +9,7 @@ import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import MediaPickerSheet from "./MediaPickerSheet";
 
 export default function CreatorUploadModal({ 
   isOpen, 
@@ -29,6 +30,7 @@ export default function CreatorUploadModal({
   const [isDragOver, setIsDragOver] = useState(false);
   const [thumbBlob, setThumbBlob] = useState(null);
   const [videoDuration, setVideoDuration] = useState(0);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
 
   // VIP Subscription Price
   const [newPriceInput, setNewPriceInput] = useState("");
@@ -706,7 +708,7 @@ export default function CreatorUploadModal({
                     onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
                     onDragLeave={(e) => { e.preventDefault(); setIsDragOver(false); }}
                     onClick={() => {
-                      if (!isUploading) fileInputRef.current?.click();
+                      if (!isUploading) setShowMediaPicker(true);
                     }}
                   >
                     <input 
@@ -778,7 +780,7 @@ export default function CreatorUploadModal({
                     {!videoFile && (
                       <button
                         type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                        onClick={() => setShowMediaPicker(true)}
                         disabled={isUploading}
                         style={toolbarIconBtnStyle}
                         title="Add Video"
@@ -808,6 +810,15 @@ export default function CreatorUploadModal({
         )}
 
       </div>
+
+      <MediaPickerSheet
+        isOpen={showMediaPicker}
+        onClose={() => setShowMediaPicker(false)}
+        mediaType="video"
+        title="Upload video"
+        subtitle="Select a video source from your device"
+        onSelectFile={(file) => handleFileSelect(file)}
+      />
     </div>,
     document.body
   );

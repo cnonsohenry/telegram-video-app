@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import LegalFooter from "./LegalFooter";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
-import { showToast, promptEmailVerification } from "../utils/toast";
+import { showToast, promptEmailVerification, openShareSheet } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 
 // IMPORT CENTRAL CONFIG
@@ -225,17 +225,13 @@ export default function SettingsView({
       onShareProfile();
     } else {
       const shareUrl = `${window.location.origin}/?creator=${user?.username || ""}`;
-      if (navigator.share) {
-        navigator
-          .share({
-            title: `${user?.display_name || user?.username} on ${APP_CONFIG.appNamePrefix}`,
-            url: shareUrl
-          })
-          .catch(() => {});
-      } else {
-        navigator.clipboard.writeText(shareUrl);
-        showToast("Profile link copied to clipboard!", "success");
-      }
+      openShareSheet({
+        url: shareUrl,
+        title: `${user?.display_name || user?.username || APP_CONFIG.appNamePrefix} on ${APP_CONFIG.appNamePrefix}`,
+        text: `Check out @${user?.username || ""} on ${APP_CONFIG.appNamePrefix}`,
+        avatarUrl: user?.avatar_url,
+        subtitle: user?.username ? `@${user.username}` : undefined
+      });
     }
   };
 

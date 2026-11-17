@@ -30,7 +30,7 @@ import { useVideos } from "../hooks/useVideos";
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
-import { showToast, promptLogin } from "../utils/toast";
+import { showToast, promptLogin, openShareSheet } from "../utils/toast";
 import { handleAvatarError } from "../utils/avatar";
 
 export default function Profile({ 
@@ -783,15 +783,14 @@ export default function Profile({
 
   const handleShareProfile = () => {
     const shareUrl = `${window.location.origin}/?creator=${user?.username}`;
-    if (navigator.share) {
-      navigator.share({
-        title: `${user?.display_name || user?.username} on ${APP_CONFIG.appNamePrefix}`,
-        url: shareUrl
-      }).catch(() => {});
-    } else {
-      navigator.clipboard.writeText(shareUrl);
-      showToast("Profile link copied to clipboard!", "success");
-    }
+    openShareSheet({
+      url: shareUrl,
+      title: `${user?.display_name || user?.username} on ${APP_CONFIG.appNamePrefix}`,
+      text: `Check out @${user?.username} on ${APP_CONFIG.appNamePrefix}`,
+      avatarUrl: user?.avatar_url,
+      subtitle: `@${user?.username}`,
+      username: user?.username
+    });
   };
 
   const handleUpdateSuccess = (updatedUser) => {

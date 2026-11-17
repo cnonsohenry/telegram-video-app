@@ -5,6 +5,7 @@ import { Eye, EyeOff, Loader2, Check, X, AlertCircle, Sparkles } from "lucide-re
 import { APP_CONFIG } from "../config";
 // 🟢 IMPORT LegalFooter
 import LegalFooter from "./LegalFooter";
+import NativeSelectSheet from "./NativeSelectSheet";
 
 const CREATOR_CATEGORIES = [
   "Model & Glamour",
@@ -18,52 +19,25 @@ const CREATOR_CATEGORIES = [
 
 
 const FloatingSelect = ({ label, value, onChange, options, ...props }) => {
-  const [isFocused, setIsFocused] = useState(false);
   return (
-    <div style={{ position: "relative", width: "100%" }}>
-      <label style={{
-        position: "absolute",
-        left: "20px",
-        top: "9px",
-        fontSize: "11px",
-        color: isFocused ? "#ccc" : "#8e8e93",
-        fontWeight: "700",
-        pointerEvents: "none",
-        zIndex: 2
-      }}>
-        {label}
-      </label>
-      <select
-        value={value}
-        onChange={onChange}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        style={{
-          width: "100%",
-          background: "var(--bg-color)",
-          border: `1.5px solid ${isFocused ? "#777" : "#333"}`,
-          borderRadius: "30px",
-          padding: "22px 40px 8px 20px",
-          color: "#d4d4d8",
-          fontSize: "15px",
-          outline: "none",
-          appearance: "none",
-          WebkitAppearance: "none",
-          cursor: "pointer",
-          boxSizing: "border-box",
-          transition: "border-color 0.2s, box-shadow 0.2s",
-          boxShadow: isFocused ? `0 0 0 3px rgba(255, 255, 255, 0.08)` : "none"
-        }}
-        {...props}
-      >
-        {options.map(opt => {
-          const val = typeof opt === "object" ? opt.value : opt;
-          const lab = typeof opt === "object" ? opt.label : opt;
-          return <option key={val} value={val} style={{ background: "#16181c", color: "#d4d4d8" }}>{lab}</option>;
-        })}
-      </select>
-      <div style={{ position: "absolute", right: "20px", top: "50%", transform: "translateY(-50%)", pointerEvents: "none", color: "#8e8e93", fontSize: "11px" }}>▼</div>
-    </div>
+    <NativeSelectSheet
+      label={label}
+      title={label || "Select"}
+      floatingLabel={true}
+      value={value}
+      onChange={(nextVal) => onChange?.({ target: { value: nextVal } })}
+      options={options}
+      triggerStyle={{
+        width: "100%",
+        background: "var(--bg-color)",
+        border: "1.5px solid #333",
+        borderRadius: "30px",
+        padding: "10px 18px",
+        color: "#d4d4d8",
+        fontSize: "15px",
+        boxSizing: "border-box"
+      }}
+    />
   );
 };
 

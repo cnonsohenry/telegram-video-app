@@ -6,7 +6,7 @@ import {
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
 import { renderClickableCaption } from "./ClickableCaption";
-import { promptLogin, showToast } from "../utils/toast";
+import { promptLogin, showToast, openShareSheet } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
@@ -641,24 +641,27 @@ function FeedPost({
     } catch (err) {}
   };
 
-  const handleShare = async (e) => {
+  const handleShare = (e) => {
     e.stopPropagation();
     if (isPremium) return;
     const shareUrl = `${window.location.origin}/v/${video.message_id}`;
-    
-    if (navigator.share) {
-      navigator.share({ title: video.caption, url: shareUrl }).catch(() => {});
-    } else {
-      navigator.clipboard.writeText(shareUrl);
-      showToast("Link copied to clipboard!", "success");
-    }
 
-    setSharesCount(prev => prev + 1);
-    fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message_id: video.message_id })
-    }).catch(() => {});
+    openShareSheet({
+      url: shareUrl,
+      title: video.caption || `${APP_CONFIG.appNamePrefix} ${APP_CONFIG.appNameSuffix}`,
+      text: video.caption || `Watch @${getPostDisplayName(video)} on Naija Homemade`,
+      thumbnailUrl: video.thumbnail_url,
+      subtitle: `@${getVideoCreatorHandle(video) || getPostDisplayName(video)}`,
+      messageId: video.message_id,
+      onShared: () => {
+        setSharesCount(prev => prev + 1);
+        fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message_id: video.message_id })
+        }).catch(() => {});
+      }
+    });
   };
 
   const handleCommentClick = (e) => {

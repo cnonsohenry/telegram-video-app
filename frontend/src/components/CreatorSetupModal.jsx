@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
+import MediaPickerSheet from "./MediaPickerSheet";
+import NativeSelectSheet from "./NativeSelectSheet";
 
 const BANNER_PRESETS = [
   { label: "Luxury Noir", url: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80" },
@@ -66,6 +68,7 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
   const [idBackUrl, setIdBackUrl] = useState("");
   const [selfieUrl, setSelfieUrl] = useState("");
   const [uploadingField, setUploadingField] = useState(null);
+  const [mediaPickerConfig, setMediaPickerConfig] = useState(null); // { folder, fieldKey, title, captureMode }
   const [kycSubmitting, setKycSubmitting] = useState(false);
 
   // Step 3: Creator Profile & Monetization State
@@ -602,17 +605,13 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
 
                   <div style={fieldGroupStyle}>
                     <label style={labelStyle}>Government ID Type *</label>
-                    <select
+                    <NativeSelectSheet
+                      title="Government ID type"
                       value={documentType}
-                      onChange={(e) => setDocumentType(e.target.value)}
-                      style={inputStyle}
-                    >
-                      {ID_TYPES.map((t) => (
-                        <option key={t.value} value={t.value} style={{ background: "#18181b", color: "#f4f4f5" }}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setDocumentType}
+                      options={ID_TYPES}
+                      triggerStyle={inputStyle}
+                    />
                   </div>
 
                   <div style={fieldGroupStyle}>
@@ -640,20 +639,25 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
                       ) : (
                         <span style={{ fontSize: "11px", color: "#71717a" }}>Clear photo of ID front</span>
                       )}
-                      <label style={uploadTriggerBtnStyle}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMediaPickerConfig({
+                            folder: "kyc",
+                            fieldKey: "id_front",
+                            title: "Front of ID",
+                            captureMode: "environment"
+                          })
+                        }
+                        style={{ ...uploadTriggerBtnStyle, border: "none", width: "100%", justifyContent: "center" }}
+                      >
                         {uploadingField === "id_front" ? (
                           <Loader2 size={14} className="animate-spin" />
                         ) : (
                           <Upload size={14} />
                         )}
                         <span>{idFrontUrl ? "Change Photo" : "Upload Front"}</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          style={{ display: "none" }}
-                          onChange={(e) => handleFileUpload(e.target.files?.[0], "kyc", "id_front")}
-                        />
-                      </label>
+                      </button>
                     </div>
 
                     {/* ID Back (Optional) */}
@@ -667,20 +671,25 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
                       ) : (
                         <span style={{ fontSize: "11px", color: "#71717a" }}>Back side if applicable</span>
                       )}
-                      <label style={uploadTriggerBtnStyle}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMediaPickerConfig({
+                            folder: "kyc",
+                            fieldKey: "id_back",
+                            title: "Back of ID",
+                            captureMode: "environment"
+                          })
+                        }
+                        style={{ ...uploadTriggerBtnStyle, border: "none", width: "100%", justifyContent: "center" }}
+                      >
                         {uploadingField === "id_back" ? (
                           <Loader2 size={14} className="animate-spin" />
                         ) : (
                           <Upload size={14} />
                         )}
                         <span>{idBackUrl ? "Change Photo" : "Upload Back"}</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          style={{ display: "none" }}
-                          onChange={(e) => handleFileUpload(e.target.files?.[0], "kyc", "id_back")}
-                        />
-                      </label>
+                      </button>
                     </div>
                   </div>
 
@@ -702,21 +711,25 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
                         Take or upload a clear photo of your face matching your government ID.
                       </span>
                     )}
-                    <label style={uploadTriggerBtnStyle}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMediaPickerConfig({
+                          folder: "kyc",
+                          fieldKey: "selfie",
+                          title: "Verification Selfie",
+                          captureMode: "user"
+                        })
+                      }
+                      style={{ ...uploadTriggerBtnStyle, border: "none", justifyContent: "center" }}
+                    >
                       {uploadingField === "selfie" ? (
                         <Loader2 size={14} className="animate-spin" />
                       ) : (
                         <Camera size={14} />
                       )}
                       <span>{selfieUrl ? "Retake / Change Selfie" : "Take or Upload Selfie"}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        capture="user"
-                        style={{ display: "none" }}
-                        onChange={(e) => handleFileUpload(e.target.files?.[0], "kyc", "selfie")}
-                      />
-                    </label>
+                    </button>
                   </div>
 
                   <div style={privacyNoteBoxStyle}>
@@ -763,20 +776,25 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
                     backgroundImage: `url(${customBanner.trim() || bannerUrl})`
                   }}
                 >
-                  <label style={bannerUploadOverlayBtnStyle}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMediaPickerConfig({
+                        folder: "banners",
+                        fieldKey: "banner",
+                        title: "Upload Custom Cover",
+                        captureMode: "environment"
+                      })
+                    }
+                    style={{ ...bannerUploadOverlayBtnStyle, border: "none" }}
+                  >
                     {uploadingField === "banner" ? (
                       <Loader2 size={13} className="animate-spin" />
                     ) : (
                       <Camera size={13} />
                     )}
                     <span>{uploadingField === "banner" ? "Uploading..." : "Upload Custom Cover"}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      style={{ display: "none" }}
-                      onChange={(e) => handleFileUpload(e.target.files?.[0], "banners", "banner")}
-                    />
-                  </label>
+                  </button>
                 </div>
                 <div style={presetRowStyle}>
                   {BANNER_PRESETS.map((preset) => (
@@ -946,6 +964,20 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
           )}
         </div>
       </div>
+
+      <MediaPickerSheet
+        isOpen={Boolean(mediaPickerConfig)}
+        onClose={() => setMediaPickerConfig(null)}
+        mediaType="image"
+        captureMode={mediaPickerConfig?.captureMode || "environment"}
+        title={mediaPickerConfig?.title || "Choose photo"}
+        subtitle="Select a photo source from your device"
+        onSelectFile={(file) => {
+          if (mediaPickerConfig) {
+            handleFileUpload(file, mediaPickerConfig.folder, mediaPickerConfig.fieldKey);
+          }
+        }}
+      />
     </div>,
     document.body
   );

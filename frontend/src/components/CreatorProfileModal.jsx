@@ -19,7 +19,7 @@ import FollowListModal from "./FollowListModal";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
 import DesktopRightSidebar from "./DesktopRightSidebar";
 import PullToRefresh from "./PullToRefresh";
-import { promptLogin, showToast, promptEmailVerification } from "../utils/toast";
+import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import useModalHistory from "../hooks/useModalHistory";
@@ -749,7 +749,13 @@ export default function CreatorProfileModal({
 
     // If currently subscribed, confirm cancellation
     if (isSubscribed) {
-      const confirmed = window.confirm(`Are you sure you want to cancel your VIP subscription to @${creatorData?.username || creatorUsername}?`);
+      const confirmed = await showConfirm({
+        title: "Cancel VIP subscription?",
+        message: `You will lose VIP access to @${creatorData?.username || creatorUsername} at the end of your current period.`,
+        confirmText: "Cancel VIP",
+        cancelText: "Keep VIP",
+        destructive: true
+      });
       if (!confirmed) return;
 
       setIsSubscribing(true);
@@ -828,15 +834,14 @@ export default function CreatorProfileModal({
 
   const handleShare = () => {
     const shareUrl = `${window.location.origin}/?creator=${creatorUsername}`;
-    if (navigator.share) {
-      navigator.share({
-        title: `${creatorData?.display_name || creatorUsername} on ${APP_CONFIG.appNamePrefix}`,
-        url: shareUrl
-      }).catch(() => {});
-    } else {
-      navigator.clipboard.writeText(shareUrl);
-      showToast("Profile link copied to clipboard!", "success");
-    }
+    openShareSheet({
+      url: shareUrl,
+      title: `${creatorData?.display_name || creatorUsername} on ${APP_CONFIG.appNamePrefix}`,
+      text: `Check out @${creatorData?.username || creatorUsername} on ${APP_CONFIG.appNamePrefix}`,
+      avatarUrl: creatorData?.avatar_url,
+      subtitle: `@${creatorData?.username || creatorUsername}`,
+      username: creatorData?.username || creatorUsername
+    });
   };
 
   const formatStat = (num) => {

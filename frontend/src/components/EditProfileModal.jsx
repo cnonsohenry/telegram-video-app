@@ -14,6 +14,7 @@ import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { showToast } from "../utils/toast";
+import MediaPickerSheet from "./MediaPickerSheet";
 
 const BANNER_PRESETS = [
   { label: "Luxury Noir", url: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80" },
@@ -52,6 +53,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   );
 
   const [uploadingField, setUploadingField] = useState(null);
+  const [mediaPickerTarget, setMediaPickerTarget] = useState(null); // "avatar" | "banner" | null
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -269,7 +271,11 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   padding: "14px 16px 18px 16px"
                 }}
               >
-                <label style={{ cursor: "pointer", position: "relative", display: "block" }}>
+                <button
+                  type="button"
+                  onClick={() => setMediaPickerTarget("avatar")}
+                  style={{ cursor: "pointer", position: "relative", display: "block", background: "none", border: "none", padding: 0 }}
+                >
                   <img
                     src={resolveAvatar(
                       avatarUrl || user?.avatar_url,
@@ -310,23 +316,15 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                       <Loader2 size={22} className="animate-spin" color="#f4f4f5" />
                     </div>
                   )}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    style={{ display: "none" }}
-                    onChange={(e) => handleImageUpload(e.target.files?.[0], "avatars", "avatar")}
-                  />
-                </label>
+                </button>
 
-                <label style={editPictureLinkStyle}>
+                <button
+                  type="button"
+                  onClick={() => setMediaPickerTarget("avatar")}
+                  style={{ ...editPictureLinkStyle, background: "none", border: "none", padding: 0 }}
+                >
                   <span>{uploadingField === "avatar" ? "Uploading..." : "Edit picture"}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    style={{ display: "none" }}
-                    onChange={(e) => handleImageUpload(e.target.files?.[0], "avatars", "avatar")}
-                  />
-                </label>
+                </button>
               </div>
 
               {/* Clean Underlined Field Rows (No Outer Card, No Heavy Input Boxes) */}
@@ -575,20 +573,18 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   overflow: "hidden"
                 }}
               >
-                <label style={bannerUploadBtnStyle}>
+                <button
+                  type="button"
+                  onClick={() => setMediaPickerTarget("banner")}
+                  style={{ ...bannerUploadBtnStyle, border: "none" }}
+                >
                   {uploadingField === "banner" ? (
                     <Loader2 size={14} className="animate-spin" />
                   ) : (
                     <Camera size={14} strokeWidth={2.2} />
                   )}
                   <span>{uploadingField === "banner" ? "Uploading..." : "Upload photo"}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    style={{ display: "none" }}
-                    onChange={(e) => handleImageUpload(e.target.files?.[0], "banners", "banner")}
-                  />
-                </label>
+                </button>
               </div>
 
               <div>
@@ -643,6 +639,22 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
           to { opacity: 1; transform: translateX(0); }
         }
       `}</style>
+      <MediaPickerSheet
+        isOpen={Boolean(mediaPickerTarget)}
+        onClose={() => setMediaPickerTarget(null)}
+        mediaType="image"
+        captureMode={mediaPickerTarget === "avatar" ? "user" : "environment"}
+        title={mediaPickerTarget === "avatar" ? "Edit profile picture" : "Upload profile cover"}
+        subtitle="Choose a photo source from your device"
+        onSelectFile={(file) => {
+          const target = mediaPickerTarget;
+          if (target === "avatar") {
+            handleImageUpload(file, "avatars", "avatar");
+          } else if (target === "banner") {
+            handleImageUpload(file, "banners", "banner");
+          }
+        }}
+      />
     </div>,
     document.body
   );

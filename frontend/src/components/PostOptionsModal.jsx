@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { 
   Flag, Frown, UserPlus, UserMinus, Link2, Share2, Trash2, X, Download, Loader2, Edit2, ArrowLeft 
 } from "lucide-react";
-import { showToast, copyToClipboard, promptLogin, promptEmailVerification } from "../utils/toast";
+import { showToast, copyToClipboard, promptLogin, promptEmailVerification, openShareSheet } from "../utils/toast";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
@@ -103,28 +103,18 @@ export default function PostOptionsModal({
     handleSafeClose();
   };
 
-  const handleShare = async () => {
+  const handleShare = () => {
     const videoId = video.message_id || video.id;
     const shareUrl = `${window.location.origin}/v/${videoId}`;
-    const shareData = {
+    handleSafeClose();
+    openShareSheet({
+      url: shareUrl,
       title: video.caption || "Watch this on Naija Homemade",
       text: video.caption || "Watch this on Naija Homemade",
-      url: shareUrl
-    };
-
-    if (navigator.share && navigator.canShare && navigator.canShare(shareData)) {
-      try {
-        await navigator.share(shareData);
-        handleSafeClose();
-        return;
-      } catch (err) {
-        if (err.name !== "AbortError") {
-          handleCopyLink();
-        }
-      }
-    } else {
-      handleCopyLink();
-    }
+      thumbnailUrl: video.thumbnail_url,
+      subtitle: creatorHandle ? `@${creatorHandle}` : undefined,
+      messageId: videoId
+    });
   };
 
   const handleNotInterested = () => {

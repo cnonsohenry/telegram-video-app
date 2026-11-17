@@ -18,6 +18,7 @@ import {
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { APP_CONFIG } from "../config";
 import CreatorUploadModal from "./CreatorUploadModal";
+import NativeSelectSheet from "./NativeSelectSheet";
 import { showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
@@ -849,19 +850,21 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
 
                   <div style={formCardStyle}>
                     <label style={fieldLabelStyle}>Category</label>
-                    <select
+                    <NativeSelectSheet
+                      title="Creator category"
                       value={editCategory}
-                      onChange={(e) => setEditCategory(e.target.value)}
-                      style={{ ...inputStyle, marginTop: "8px" }}
-                    >
-                      <option value="Creator">General Creator</option>
-                      <option value="Model">Model & Visuals</option>
-                      <option value="Influencer">Influencer</option>
-                      <option value="Dancer">Dancer</option>
-                      <option value="Fitness">Fitness & Wellness</option>
-                      <option value="Blogger">Blogger / Vlogger</option>
-                      <option value="Musician">Musician / Artist</option>
-                    </select>
+                      onChange={setEditCategory}
+                      options={[
+                        { value: "Creator", label: "General Creator" },
+                        { value: "Model", label: "Model & Visuals" },
+                        { value: "Influencer", label: "Influencer" },
+                        { value: "Dancer", label: "Dancer" },
+                        { value: "Fitness", label: "Fitness & Wellness" },
+                        { value: "Blogger", label: "Blogger / Vlogger" },
+                        { value: "Musician", label: "Musician / Artist" }
+                      ]}
+                      triggerStyle={{ ...inputStyle, marginTop: "8px" }}
+                    />
                   </div>
 
                   <div style={formCardStyle}>

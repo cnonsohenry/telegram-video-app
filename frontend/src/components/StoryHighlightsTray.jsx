@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useActiveStories } from "../context/StoryContext";
-import { promptLogin, showToast } from "../utils/toast";
+import { promptLogin, showToast, showConfirm } from "../utils/toast";
 import { APP_CONFIG } from "../config";
 import StoryArchiveModal from "./StoryArchiveModal";
 
@@ -76,7 +76,13 @@ export default function StoryHighlightsTray({
     e.stopPropagation();
     if (!isOwner || h.is_auto) return;
 
-    if (!window.confirm(`Delete "${h.title}" highlight?`)) return;
+    const confirmed = await showConfirm({
+      title: "Delete highlight?",
+      message: `Remove "${h.title}" from your profile highlights?`,
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (!confirmed) return;
 
     const token = localStorage.getItem("token");
     if (!token) return;
