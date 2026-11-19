@@ -24,7 +24,7 @@ import { fileURLToPath } from "url";
 import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
-import { generateDownloadUrl } from "./r2.js"; 
+import { generateDownloadUrl, uploadImageToR2 } from "./r2.js"; 
 import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js"; 
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
@@ -436,6 +436,8 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_comments_message_id_created_at ON comments (message_id, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_comments_user_id ON comments (user_id)`);
       await pool.query(`ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE`);
+      await pool.query(`ALTER TABLE comments ADD COLUMN IF NOT EXISTS media_url TEXT`);
+      await pool.query(`ALTER TABLE comments ADD COLUMN IF NOT EXISTS media_type VARCHAR(24)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_comments_parent_id ON comments (parent_id)`);
 
       await pool.query(`
@@ -3194,15 +3196,54 @@ app.post("/api/interactions/share", shareLimiter, async (req, res) => {
   }
 });
 
+const commentUploadDir = fs.existsSync("/var/tmp") ? "/var/tmp/comment_uploads" : "/tmp/comment_uploads";
+try { fs.mkdirSync(commentUploadDir, { recursive: true }); } catch (_) {}
+const uploadCommentImage = multer({
+  dest: commentUploadDir,
+  limits: { fileSize: 15 * 1024 * 1024 }
+});
+
+app.post("/api/comments/upload-media", authenticateToken, commentLimiter, requireEmailVerified, uploadCommentImage.single("file"), async (req, res) => {
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({ error: "No image file provided" });
+  }
+  try {
+    const uploaded = await uploadImageToR2(file.path, "comment_media", file.originalname || "photo.jpg");
+    return res.json({
+      success: true,
+      media_url: uploaded.staticUrl,
+      media_type: "image"
+    });
+  } catch (err) {
+    console.error("[COMMENT UPLOAD MEDIA ERROR]", err.message);
+    return res.status(400).json({ error: err.message || "Failed to upload image" });
+  } finally {
+    if (file?.path && fs.existsSync(file.path)) {
+      try { fs.unlinkSync(file.path); } catch (_) {}
+    }
+  }
+});
+
 app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerified, async (req, res) => {
   try {
-    const { message_id, content, parent_id } = req.body;
+    const { message_id, content, parent_id, media_url, media_type } = req.body;
     const user_id = req.user.id;
 
-    if (!content || !content.trim()) return res.status(400).json({ error: "Comment cannot be empty" });
-    let cleanContent = content.trim();
+    let cleanContent = typeof content === "string" ? content.trim() : "";
     if (cleanContent.length > 1000) {
       return res.status(400).json({ error: "Comment must be under 1,000 characters." });
+    }
+
+    const allowedCommentMedia = new Set(["image", "sticker"]);
+    const rawMediaType = typeof media_type === "string" ? media_type.trim().toLowerCase() : null;
+    const mediaType = rawMediaType && allowedCommentMedia.has(rawMediaType) ? rawMediaType : null;
+    const mediaUrl = mediaType === "image" && typeof media_url === "string" && media_url.trim()
+      ? media_url.trim().slice(0, 1000)
+      : null;
+
+    if (!cleanContent && !mediaUrl && mediaType !== "sticker") {
+      return res.status(400).json({ error: "Comment cannot be empty" });
     }
 
     let parentIdVal = parent_id ? parseInt(parent_id, 10) : null;
@@ -3229,20 +3270,23 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
       cleanContent = cleanContent.replace(/^@\w+\s*/, "").trim();
     }
 
-    if (!cleanContent) return res.status(400).json({ error: "Comment cannot be empty" });
+    if (!cleanContent && !mediaUrl && mediaType !== "sticker") {
+      return res.status(400).json({ error: "Comment cannot be empty" });
+    }
 
     const result = await pool.query(
-      "INSERT INTO comments (user_id, message_id, content, parent_id) VALUES ($1, $2, $3, $4) RETURNING *",
-      [user_id, message_id, cleanContent, parentIdVal]
+      "INSERT INTO comments (user_id, message_id, content, parent_id, media_url, media_type) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
+      [user_id, message_id, cleanContent, parentIdVal, mediaUrl, mediaType]
     );
     await pool.query("UPDATE videos SET comments_count = comments_count + 1 WHERE message_id=$1", [message_id]);
     
-    const user = await pool.query("SELECT username, COALESCE(display_name, username) AS display_name, avatar_url FROM app_users WHERE id=$1", [user_id]);
+    const user = await pool.query("SELECT username, COALESCE(display_name, username) AS display_name, avatar_url, COALESCE(is_verified, FALSE) AS is_verified FROM app_users WHERE id=$1", [user_id]);
     
-    res.json({ success: true, comment: { ...result.rows[0], ...user.rows[0], user_liked: false, likes_count: 0 } });
+    res.json({ success: true, comment: { ...result.rows[0], ...user.rows[0], user_liked: false, user_disliked: false, likes_count: 0 } });
 
     const actorName = user.rows[0]?.display_name || user.rows[0]?.username || "Someone";
     const actorHandle = user.rows[0]?.username || null;
+    const notifBody = cleanContent ? cleanContent.slice(0, 140) : (mediaType === "image" ? "Sent a photo" : "");
     if (parentIdVal) {
       pool.query("SELECT user_id FROM comments WHERE id = $1 LIMIT 1", [parentIdVal])
         .then((pRes) => {
@@ -3253,7 +3297,7 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
               actorId: user_id,
               type: "comment_reply",
               title: `${actorName} replied to your comment`,
-              body: cleanContent.slice(0, 140),
+              body: notifBody,
               entityId: message_id,
               creatorUsername: actorHandle
             });
@@ -3275,7 +3319,7 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
             actorId: user_id,
             type: "comment",
             title: `${actorName} commented on your post`,
-            body: cleanContent.slice(0, 140),
+            body: notifBody,
             entityId: message_id,
             creatorUsername: actorHandle
           });
@@ -3301,14 +3345,18 @@ app.get("/api/comments/:message_id", async (req, res) => {
 
     const { rows } = await pool.query(`
       SELECT 
-        c.id, 
+        c.id,
+        c.user_id,
         c.content, 
         c.parent_id,
+        c.media_url,
+        c.media_type,
         c.created_at, 
         COALESCE(c.likes_count, 0) as likes_count,
         u.username, 
         COALESCE(u.display_name, u.username) AS display_name,
         u.avatar_url,
+        COALESCE(u.is_verified, FALSE) AS is_verified,
         ${userId ? `EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = $2) AS user_liked,` : `false AS user_liked,`}
         ${userId ? `EXISTS(SELECT 1 FROM comment_dislikes cd WHERE cd.comment_id = c.id AND cd.user_id = $2) AS user_disliked` : `false AS user_disliked`}
       FROM comments c
@@ -3320,6 +3368,31 @@ app.get("/api/comments/:message_id", async (req, res) => {
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch comments" });
+  }
+});
+
+app.delete("/api/comments/:comment_id", authenticateToken, async (req, res) => {
+  const commentId = Number(req.params.comment_id);
+  if (!commentId) return res.status(400).json({ error: "Invalid comment id" });
+  try {
+    const isAdminUser = req.user?.role === "admin";
+    const delRes = await pool.query(
+      `DELETE FROM comments
+       WHERE id = $1 AND (user_id = $2 OR $3 = TRUE)
+       RETURNING id, message_id`,
+      [commentId, req.user.id, isAdminUser]
+    );
+    if (delRes.rowCount === 0) {
+      return res.status(404).json({ error: "Comment not found or unauthorized" });
+    }
+    const msgId = delRes.rows[0].message_id;
+    const countRes = await pool.query("SELECT COUNT(*)::INT AS cnt FROM comments WHERE message_id = $1", [msgId]);
+    const remainingCount = Number(countRes.rows[0]?.cnt || 0);
+    await pool.query("UPDATE videos SET comments_count = $1 WHERE message_id = $2", [remainingCount, msgId]);
+    return res.json({ success: true, id: commentId, message_id: msgId, comments_count: remainingCount });
+  } catch (err) {
+    console.error("[DELETE COMMENT ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to delete comment" });
   }
 });
 

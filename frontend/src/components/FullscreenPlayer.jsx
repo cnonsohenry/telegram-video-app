@@ -166,8 +166,19 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         setCommentsCount(prev => prev + 1);
       }
     };
+    const handleCommentDeleted = (e) => {
+      if (e.detail && String(e.detail.message_id) === String(video.message_id)) {
+        setCommentsCount(prev =>
+          typeof e.detail.comments_count === "number" ? e.detail.comments_count : Math.max(0, prev - 1)
+        );
+      }
+    };
     window.addEventListener("commentAdded", handleCommentAdded);
-    return () => window.removeEventListener("commentAdded", handleCommentAdded);
+    window.addEventListener("commentDeleted", handleCommentDeleted);
+    return () => {
+      window.removeEventListener("commentAdded", handleCommentAdded);
+      window.removeEventListener("commentDeleted", handleCommentDeleted);
+    };
   }, [video.message_id]);
 
   // 🟢 Keyboard controls: Space to toggle play, ArrowRight to fast-forward 5s, ArrowLeft to rewind 5s

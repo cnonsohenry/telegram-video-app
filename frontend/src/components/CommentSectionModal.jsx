@@ -1,10 +1,33 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
-import { X, Send, Loader2, Heart, ThumbsDown, Search, ChevronDown, ChevronUp } from "lucide-react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import {
+  X,
+  Send,
+  Loader2,
+  Heart,
+  ThumbsDown,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Smile,
+  ImagePlus,
+  Trash2
+} from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { promptEmailVerification } from "../utils/toast";
+import { showToast, promptEmailVerification } from "../utils/toast";
 import { renderClickableCaption } from "./ClickableCaption";
+import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import MediaPickerSheet from "./MediaPickerSheet";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { useScrollLock } from "../utils/scrollLock";
+import {
+  CHAT_QUICK_EMOJIS,
+  CHAT_STICKERS,
+  CHAT_COLORS,
+  CHAT_DOODLE_WALLPAPER,
+  compressChatImage,
+  preloadChatImage
+} from "../utils/chatTheme";
 
 export function generateSearchPhrase(video) {
   if (video?.search_phrase && typeof video.search_phrase === "string" && video.search_phrase.trim()) {
@@ -81,21 +104,106 @@ export function stripParentMention(content, parentUsername) {
   return text.replace(/^@\w+\s*/, '');
 }
 
+function getStoredUser() {
+  try {
+    const raw = localStorage.getItem("user");
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 export default function CommentSectionModal({ video, onClose, zIndex }) {
   const [comments, setComments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [newComment, setNewComment] = useState("");
   const [isPosting, setIsPosting] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showStickerTray, setShowStickerTray] = useState(false);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState(null);
   const [expandedReplies, setExpandedReplies] = useState(() => new Set());
   const [replyingTo, setReplyingTo] = useState(null); // { parentId, username, displayName, targetCommentId }
+  const [currentUser] = useState(() => getStoredUser());
   const listRef = useRef(null);
   const inputRef = useRef(null);
+  const localObjectUrlsRef = useRef(new Set());
+  const pushedLightboxRef = useRef(false);
+  const lightboxImageUrlRef = useRef(null);
+  lightboxImageUrlRef.current = lightboxImageUrl;
 
   // 🟢 Generate TikTok-style search phrase for this video
   const searchPhrase = useMemo(() => generateSearchPhrase(video), [video]);
 
+  const videoCreatorId = video?.uploader_id || video?.user_id || video?.creator_id || video?.creator?.id || null;
+  const videoCreatorHandle = String(
+    video?.uploader_username || video?.creator_username || video?.username || video?.creator?.username || ""
+  )
+    .toLowerCase()
+    .replace(/^@/, "")
+    .trim();
+
   // 🟢 Lock background scroll so only the modal scrolls
   useScrollLock(true);
+
+  // Clean up lingering optimistic image object URLs on unmount
+  useEffect(() => {
+    const urls = localObjectUrlsRef.current;
+    return () => {
+      urls.forEach((u) => {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      });
+      urls.clear();
+    };
+  }, []);
+
+  // Lightbox overlay history & Escape key handling (preserves commentModal: true)
+  const openLightbox = useCallback((url) => {
+    if (!url) return;
+    setLightboxImageUrl(url);
+    const curState = window.history.state || {};
+    if (!curState.commentLightbox) {
+      window.history.pushState(
+        { ...curState, commentModal: true, commentLightbox: true },
+        document.title
+      );
+      pushedLightboxRef.current = true;
+    }
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    if (pushedLightboxRef.current && window.history.state?.commentLightbox) {
+      pushedLightboxRef.current = false;
+      setLightboxImageUrl(null);
+      window.history.back();
+      return;
+    }
+    pushedLightboxRef.current = false;
+    setLightboxImageUrl(null);
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = (e) => {
+      const st = e.state || {};
+      if (lightboxImageUrlRef.current && !st.commentLightbox) {
+        pushedLightboxRef.current = false;
+        setLightboxImageUrl(null);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape" && lightboxImageUrlRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeLightbox();
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [closeLightbox]);
 
   // 🟢 Fetch comments with instant response and loading feedback
   useEffect(() => {
@@ -148,69 +256,305 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     return parents;
   }, [comments]);
 
-  const handlePost = async (e) => {
-    e.preventDefault();
-    if (!newComment.trim()) return;
-
+  const ensureVerifiedAuth = (action = "comment") => {
     const token = localStorage.getItem("token");
     if (!token) {
-      window.dispatchEvent(new CustomEvent("promptLogin", { detail: { action: "comment" } }));
-      return;
+      window.dispatchEvent(new CustomEvent("promptLogin", { detail: { action } }));
+      return null;
     }
-
-    const userStr = localStorage.getItem("user");
-    let currentUser = null;
-    try { currentUser = userStr ? JSON.parse(userStr) : null; } catch (_) {}
-    if (currentUser && !currentUser.email_verified && currentUser.role !== "admin") {
-      promptEmailVerification({ reason: "comment", email: currentUser.email || "" });
-      return;
+    const latestUser = getStoredUser() || currentUser;
+    if (latestUser && !latestUser.email_verified && latestUser.role !== "admin") {
+      promptEmailVerification({ reason: action, email: latestUser.email || "" });
+      return null;
     }
+    return { token, user: latestUser };
+  };
 
-    setIsPosting(true);
+  const resetComposerHeight = () => {
+    if (inputRef.current) {
+      inputRef.current.style.height = "auto";
+    }
+  };
 
-    const parentIdToSend = replyingTo ? replyingTo.parentId : null;
-    let commentTextToSend = newComment.trim();
-    if (parentIdToSend && commentTextToSend.startsWith("@")) {
-      commentTextToSend = commentTextToSend.replace(/^@\w+\s*/, "").trim();
+  const submitCommentPayload = async ({
+    contentText = "",
+    mediaUrl = null,
+    mediaType = null,
+    parentId = null,
+    onRollback = null
+  }) => {
+    const auth = ensureVerifiedAuth("comment");
+    if (!auth) return false;
+
+    const cleanText = String(contentText || "").trim();
+    if (!cleanText && !mediaUrl) return false;
+
+    const optimisticId = -Date.now() - Math.floor(Math.random() * 1000);
+    const optimisticComment = {
+      id: optimisticId,
+      message_id: video.message_id,
+      user_id: auth.user?.id,
+      username: auth.user?.username || "you",
+      display_name: auth.user?.display_name || auth.user?.username || "You",
+      avatar_url: auth.user?.avatar_url || null,
+      is_verified: Boolean(auth.user?.is_verified),
+      content: cleanText,
+      parent_id: parentId,
+      media_url: mediaUrl,
+      media_type: mediaType,
+      likes_count: 0,
+      user_liked: false,
+      user_disliked: false,
+      created_at: new Date().toISOString(),
+      _optimistic: true
+    };
+
+    setComments((prev) => [...prev, optimisticComment]);
+    if (parentId) {
+      setExpandedReplies((prev) => new Set(prev).add(String(parentId)));
+    } else if (listRef.current) {
+      listRef.current.scrollTo({ top: 0, behavior: "smooth" });
     }
 
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/comments`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ 
-          message_id: video.message_id, 
-          content: commentTextToSend,
-          parent_id: parentIdToSend
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`
+        },
+        body: JSON.stringify({
+          message_id: video.message_id,
+          content: cleanText,
+          parent_id: parentId,
+          media_url: mediaUrl,
+          media_type: mediaType
         })
       });
+
       if (res.status === 403) {
-        const errData = await res.json();
+        const errData = await res.json().catch(() => ({}));
+        setComments((prev) => prev.filter((c) => c.id !== optimisticId));
+        if (onRollback) onRollback();
         if (errData.requires_email_verification) {
-          promptEmailVerification({ reason: "comment", email: errData.email || currentUser?.email || "" });
-          return;
+          promptEmailVerification({ reason: "comment", email: errData.email || auth.user?.email || "" });
+        } else {
+          showToast(errData.error || "Unable to post comment", "error");
         }
+        return false;
       }
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setComments(prev => [...prev, data.comment]);
-          setNewComment("");
-          if (parentIdToSend) {
-            // Automatically expand reply thread so author sees their reply
-            setExpandedReplies(prev => new Set(prev).add(String(parentIdToSend)));
-          }
-          setReplyingTo(null);
-          window.dispatchEvent(new CustomEvent("commentAdded", { 
-            detail: { message_id: video.message_id, comment: data.comment } 
-          }));
-        }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.comment) {
+        throw new Error(data.error || "Failed to post comment");
       }
+
+      setComments((prev) => prev.map((c) => (c.id === optimisticId ? data.comment : c)));
+      window.dispatchEvent(
+        new CustomEvent("commentAdded", {
+          detail: { message_id: video.message_id, comment: data.comment }
+        })
+      );
+      return true;
     } catch (err) {
       console.error("Post failed", err);
+      setComments((prev) => prev.filter((c) => c.id !== optimisticId));
+      if (onRollback) onRollback();
+      showToast(err.message || "Could not post comment", "error");
+      return false;
+    }
+  };
+
+  const handlePost = async (e) => {
+    if (e) e.preventDefault();
+    if (isPosting || uploadingMedia) return;
+
+    const draftSnapshot = newComment;
+    const replySnapshot = replyingTo;
+    const parentIdToSend = replyingTo ? replyingTo.parentId : null;
+    let commentTextToSend = newComment.trim();
+    if (!commentTextToSend) return;
+    if (parentIdToSend && commentTextToSend.startsWith("@")) {
+      commentTextToSend = commentTextToSend.replace(/^@\w+\s*/, "").trim();
     }
 
+    const auth = ensureVerifiedAuth("comment");
+    if (!auth) return;
+
+    setIsPosting(true);
+    setNewComment("");
+    setReplyingTo(null);
+    setShowStickerTray(false);
+    resetComposerHeight();
+
+    await submitCommentPayload({
+      contentText: commentTextToSend,
+      parentId: parentIdToSend,
+      onRollback: () => {
+        setNewComment(draftSnapshot);
+        setReplyingTo(replySnapshot);
+      }
+    });
+
     setIsPosting(false);
+  };
+
+  const handleSendSticker = async (sticker) => {
+    if (isPosting || uploadingMedia) return;
+    const auth = ensureVerifiedAuth("comment");
+    if (!auth) return;
+
+    const parentIdToSend = replyingTo ? replyingTo.parentId : null;
+    setShowStickerTray(false);
+    setReplyingTo(null);
+    setIsPosting(true);
+    await submitCommentPayload({
+      contentText: sticker,
+      mediaType: "sticker",
+      parentId: parentIdToSend
+    });
+    setIsPosting(false);
+  };
+
+  const handleImagePicked = async (file) => {
+    if (!file || uploadingMedia || isPosting) return;
+    const auth = ensureVerifiedAuth("comment");
+    if (!auth) return;
+
+    const draftSnapshot = newComment;
+    const replySnapshot = replyingTo;
+    let captionText = newComment.trim();
+    const parentIdToSend = replyingTo ? replyingTo.parentId : null;
+    if (parentIdToSend && captionText.startsWith("@")) {
+      captionText = captionText.replace(/^@\w+\s*/, "").trim();
+    }
+
+    setNewComment("");
+    setReplyingTo(null);
+    setShowStickerTray(false);
+    resetComposerHeight();
+    setUploadingMedia(true);
+
+    const localUrl = URL.createObjectURL(file);
+    localObjectUrlsRef.current.add(localUrl);
+    const tempId = -Date.now() - Math.floor(Math.random() * 1000);
+    const optimistic = {
+      id: tempId,
+      message_id: video.message_id,
+      user_id: auth.user?.id,
+      username: auth.user?.username || "you",
+      display_name: auth.user?.display_name || auth.user?.username || "You",
+      avatar_url: auth.user?.avatar_url || null,
+      is_verified: Boolean(auth.user?.is_verified),
+      content: captionText,
+      parent_id: parentIdToSend,
+      media_url: localUrl,
+      media_type: "image",
+      likes_count: 0,
+      user_liked: false,
+      user_disliked: false,
+      created_at: new Date().toISOString(),
+      _optimistic: true,
+      _uploading: true
+    };
+
+    setComments((prev) => [...prev, optimistic]);
+    if (parentIdToSend) {
+      setExpandedReplies((prev) => new Set(prev).add(String(parentIdToSend)));
+    } else if (listRef.current) {
+      listRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    try {
+      const processedFile = await compressChatImage(file, 1280, 0.82);
+      const formData = new FormData();
+      formData.append("file", processedFile);
+
+      const upRes = await fetch(`${APP_CONFIG.apiUrl}/api/comments/upload-media`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${auth.token}` },
+        body: formData
+      });
+      const upData = await upRes.json().catch(() => ({}));
+      if (upRes.status === 403 && upData.requires_email_verification) {
+        promptEmailVerification({ reason: "comment", email: upData.email || auth.user?.email || "" });
+        throw new Error(upData.error || "Email verification required");
+      }
+      if (!upRes.ok || !upData.media_url) {
+        throw new Error(upData.error || "Failed to upload picture");
+      }
+
+      const sendRes = await fetch(`${APP_CONFIG.apiUrl}/api/comments`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`
+        },
+        body: JSON.stringify({
+          message_id: video.message_id,
+          content: captionText,
+          parent_id: parentIdToSend,
+          media_url: upData.media_url,
+          media_type: "image"
+        })
+      });
+      const sendData = await sendRes.json().catch(() => ({}));
+      if (!sendRes.ok || !sendData.success || !sendData.comment) {
+        throw new Error(sendData.error || "Failed to post picture comment");
+      }
+
+      await preloadChatImage(sendData.comment.media_url, 2200);
+      setComments((prev) => prev.map((c) => (c.id === tempId ? sendData.comment : c)));
+      window.dispatchEvent(
+        new CustomEvent("commentAdded", {
+          detail: { message_id: video.message_id, comment: sendData.comment }
+        })
+      );
+    } catch (err) {
+      setComments((prev) => prev.filter((c) => c.id !== tempId));
+      if (draftSnapshot) setNewComment(draftSnapshot);
+      if (replySnapshot) setReplyingTo(replySnapshot);
+      showToast(err.message || "Could not post picture", "error");
+    } finally {
+      setUploadingMedia(false);
+      localObjectUrlsRef.current.delete(localUrl);
+      try { URL.revokeObjectURL(localUrl); } catch (_) {}
+    }
+  };
+
+  const handleDeleteComment = async (commentId) => {
+    if (!commentId || Number(commentId) < 0) return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    const prevSnapshot = comments;
+    const targetIdStr = String(commentId);
+    setComments((prev) =>
+      prev.filter((c) => String(c.id) !== targetIdStr && String(c.parent_id || "") !== targetIdStr)
+    );
+
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/comments/${commentId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to delete comment");
+      }
+      window.dispatchEvent(
+        new CustomEvent("commentDeleted", {
+          detail: {
+            message_id: video.message_id,
+            id: commentId,
+            comments_count: typeof data.comments_count === "number" ? data.comments_count : undefined
+          }
+        })
+      );
+    } catch (err) {
+      setComments(prevSnapshot);
+      showToast(err.message || "Could not delete comment", "error");
+    }
   };
 
   const handleReplyClick = (targetComment, isChild = false, parentId = null) => {
@@ -222,7 +566,6 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
       displayName: targetComment.display_name || targetComment.username,
       targetCommentId: targetComment.id
     });
-    // Do NOT prepend @username to the input text since replies are nested
     if (inputRef.current) {
       inputRef.current.focus();
     }
@@ -414,154 +757,324 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
 
-  return (
-    <>
-      <div style={{ ...commentBackdropStyle, zIndex: zIndex || 1000050 }} onClick={onClose}>
-        
-        {/* 🟢 THE MODAL: Native flex column with borderless dark gray sheet */}
-        <div style={commentBottomSheetStyle} onClick={e => e.stopPropagation()}>
+  const handleCloseSheet = () => {
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
-          {/* Drag Handle */}
-          <div style={dragHandleWrapper}>
-            <div style={dragHandlePill} />
+  const renderCommentEntry = (item, { isReply = false, rootParentId = item.id, parentUsername = null } = {}) => {
+    const isMine = Boolean(
+      currentUser &&
+      ((currentUser.id && item.user_id && String(currentUser.id) === String(item.user_id)) ||
+        (currentUser.username &&
+          item.username &&
+          currentUser.username.toLowerCase() === String(item.username).toLowerCase()))
+    );
+    const isCreator = Boolean(
+      (videoCreatorId && item.user_id && String(videoCreatorId) === String(item.user_id)) ||
+        (videoCreatorHandle &&
+          item.username &&
+          videoCreatorHandle === String(item.username).toLowerCase().replace(/^@/, "").trim())
+    );
+    const canDelete = Boolean(!item._optimistic && (isMine || currentUser?.role === "admin"));
+    const isSticker = item.media_type === "sticker";
+    const isImage = item.media_type === "image" && Boolean(item.media_url);
+    const displayText = isReply ? stripParentMention(item.content, parentUsername) : item.content;
+    const mentionStyle = { color: isMine ? "#5eead4" : "#38bdf8", fontWeight: "600" };
+    const bubbleBg = isMine ? CHAT_COLORS.ownBubble : CHAT_COLORS.otherBubble;
+    const bubbleBorder = isMine
+      ? "1px solid rgba(45, 212, 191, 0.16)"
+      : "1px solid rgba(255, 255, 255, 0.06)";
+
+    const openProfile = () => {
+      if (item.username) {
+        window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: item.username }));
+      }
+    };
+
+    return (
+      <div style={isReply ? replyItemStyle : commentItemStyle}>
+        <img
+          src={resolveAvatar(item.avatar_url, item.display_name || item.username, item.user_id || item.username)}
+          alt="avatar"
+          crossOrigin="anonymous"
+          referrerPolicy="no-referrer-when-downgrade"
+          style={isReply ? replyAvatarStyle : commentAvatarStyle}
+          onError={(e) => handleAvatarError(e, item.display_name || item.username, item.user_id || item.username)}
+          onClick={openProfile}
+        />
+        <div style={commentContentWrapper}>
+          {/* Author attribution row above bubble */}
+          <div style={commentAuthorRowStyle}>
+            <span
+              onClick={openProfile}
+              title={item.username ? `View @${item.username}'s profile` : undefined}
+              style={getCreatorDisplayNameStyle(
+                item.username,
+                item.display_name || item.username,
+                {
+                  ...commentDisplayNameStyle,
+                  fontSize: isReply ? "12px" : "12.5px",
+                  color: isMine ? "#99f6e4" : "#d4d4d8",
+                  cursor: item.username ? "pointer" : "default"
+                }
+              )}
+            >
+              {item.display_name || item.username}
+            </span>
+            {item.is_verified && <TwitterVerifiedBadge size={12} style={{ flexShrink: 0 }} />}
+            {isCreator && <span style={creatorPillStyle}>Creator</span>}
+            {isMine && !isCreator && <span style={youTagStyle}>You</span>}
           </div>
 
-          {/* 🌟 TIKTOK SEARCH PHRASE AT TOP OF COMMENT COUNT */}
-          {searchPhrase && (
-            <div 
-              style={searchPhraseRowStyle}
-              onClick={handleSearchPhraseClick}
-              role="button"
-              tabIndex={0}
-              onMouseEnter={(e) => {
-                const textEl = e.currentTarget.querySelector(".search-phrase-text");
-                if (textEl) textEl.style.textDecoration = "underline";
-              }}
-              onMouseLeave={(e) => {
-                const textEl = e.currentTarget.querySelector(".search-phrase-text");
-                if (textEl) textEl.style.textDecoration = "none";
+          {/* WhatsApp-style Bubble / Photo Card / Unboxed Sticker */}
+          {isSticker ? (
+            <div
+              style={{
+                fontSize: isReply ? "46px" : "52px",
+                lineHeight: 1.08,
+                padding: "3px 4px",
+                width: "fit-content",
+                filter: "drop-shadow(0 3px 10px rgba(0, 0, 0, 0.45))",
+                opacity: item._optimistic ? 0.78 : 1
               }}
             >
-              <Search size={14} color="#00aff0" style={{ flexShrink: 0 }} />
-              <span style={searchPhraseLabelStyle}>Search</span>
-              <span style={searchPhraseDotStyle}>•</span>
-              <span className="search-phrase-text" style={searchPhraseTextStyle}>{searchPhrase}</span>
+              {displayText}
+            </div>
+          ) : isImage ? (
+            <div
+              style={{
+                position: "relative",
+                padding: "4px",
+                borderRadius: "4px 16px 16px 16px",
+                backgroundColor: bubbleBg,
+                border: bubbleBorder,
+                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.36)",
+                width: "fit-content",
+                maxWidth: "min(236px, 100%)",
+                marginTop: "4px",
+                opacity: item._optimistic && !item._uploading ? 0.78 : 1,
+                overflow: "hidden"
+              }}
+            >
+              <img
+                src={item.media_url}
+                alt="Comment attachment"
+                referrerPolicy="origin"
+                decoding="async"
+                loading="eager"
+                onClick={() => openLightbox(item.media_url)}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  maxWidth: "220px",
+                  maxHeight: "280px",
+                  borderRadius: "12px",
+                  objectFit: "cover",
+                  cursor: "pointer",
+                  backgroundColor: "#111216"
+                }}
+              />
+              {item._uploading && (
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: displayText ? "40px" : "12px",
+                    right: "12px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    padding: "4px 9px",
+                    borderRadius: "999px",
+                    backgroundColor: "rgba(9, 9, 11, 0.74)",
+                    backdropFilter: "blur(6px)",
+                    WebkitBackdropFilter: "blur(6px)",
+                    fontSize: "11px",
+                    fontWeight: "600",
+                    color: "#e4e4e7"
+                  }}
+                >
+                  <Loader2 size={11} className="animate-spin" color={CHAT_COLORS.tealAccent} />
+                  <span>Sending</span>
+                </div>
+              )}
+              {displayText && (
+                <div style={{ ...commentBubbleTextStyle, padding: "7px 8px 4px 8px", fontSize: isReply ? "13.5px" : "14px" }}>
+                  {renderClickableCaption(displayText, undefined, mentionStyle)}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              style={{
+                padding: isReply ? "8px 12px" : "9px 13px",
+                borderRadius: "4px 16px 16px 16px",
+                backgroundColor: bubbleBg,
+                border: bubbleBorder,
+                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.34)",
+                width: "fit-content",
+                maxWidth: "100%",
+                marginTop: "4px",
+                opacity: item._optimistic ? 0.8 : 1
+              }}
+            >
+              <div style={{ ...commentBubbleTextStyle, fontSize: isReply ? "13.5px" : "14px" }}>
+                {renderClickableCaption(displayText, undefined, mentionStyle)}
+              </div>
             </div>
           )}
 
-          {/* Header with Comment Count */}
-          <div style={commentHeaderWrapperStyle}>
-            <h3 style={commentHeaderTitleStyle}>
-              {comments.length > 0 ? comments.length : (video.comments_count || 0)} Comments
-            </h3>
-            <button onClick={onClose} style={closeBottomSheetBtnStyle} aria-label="Close comments">
-              <X size={20} color="#d4d4d8" />
-            </button>
+          {/* Action Row: Timestamp, Reply & Delete on left; Like & Dislike on right */}
+          <div style={commentActionRowStyle}>
+            <div style={commentActionLeftStyle}>
+              <span style={commentDateStyle}>{formatCommentDate(item.created_at)}</span>
+              <button
+                type="button"
+                onClick={() => handleReplyClick(item, isReply, rootParentId)}
+                style={commentReplyBtnStyle}
+              >
+                Reply
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteComment(item.id)}
+                  className="comment-action-btn"
+                  style={commentDeleteBtnStyle}
+                  aria-label="Delete comment"
+                  title="Delete comment"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+
+            <div style={commentActionRightStyle}>
+              <button
+                type="button"
+                onClick={() => handleLikeComment(item.id)}
+                style={isReply ? replyLikeBtnStyle : commentLikeBtnStyle}
+                className="comment-action-btn"
+                aria-label={isReply ? "Like reply" : "Like comment"}
+              >
+                <Heart
+                  size={isReply ? 17 : 18}
+                  strokeWidth={2}
+                  color={item.user_liked ? "#e11d48" : "#8e8e93"}
+                  fill={item.user_liked ? "#e11d48" : "none"}
+                />
+                {Number(item.likes_count || 0) > 0 && (
+                  <span
+                    style={{
+                      fontSize: isReply ? "11px" : "12px",
+                      color: item.user_liked ? "#e11d48" : "#a1a1aa",
+                      fontWeight: 600
+                    }}
+                  >
+                    {item.likes_count}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDislikeComment(item.id)}
+                style={isReply ? replyDislikeBtnStyle : commentDislikeBtnStyle}
+                className="comment-action-btn"
+                aria-label={isReply ? "Dislike reply" : "Dislike comment"}
+              >
+                <ThumbsDown
+                  size={isReply ? 16 : 17}
+                  strokeWidth={2}
+                  color={item.user_disliked ? "#e11d48" : "#8e8e93"}
+                  fill={item.user_disliked ? "#e11d48" : "none"}
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const hasDraftText = Boolean(newComment.trim());
+  const commentCountDisplay = isLoading ? (video.comments_count || 0) : comments.length;
+
+  return (
+    <>
+      <div style={{ ...commentBackdropStyle, zIndex: zIndex || 1000050 }} onClick={handleCloseSheet}>
+        {/* Chat-themed bottom sheet with WhatsApp doodle wallpaper */}
+        <div style={commentBottomSheetStyle} onClick={(e) => e.stopPropagation()}>
+          {/* Elevated Frosted Header */}
+          <div style={commentFrostedHeaderStyle}>
+            <div style={dragHandleWrapper}>
+              <div style={dragHandlePill} />
+            </div>
+
+            {searchPhrase && (
+              <div
+                style={searchPhraseRowStyle}
+                onClick={handleSearchPhraseClick}
+                role="button"
+                tabIndex={0}
+                onMouseEnter={(e) => {
+                  const textEl = e.currentTarget.querySelector(".search-phrase-text");
+                  if (textEl) textEl.style.textDecoration = "underline";
+                }}
+                onMouseLeave={(e) => {
+                  const textEl = e.currentTarget.querySelector(".search-phrase-text");
+                  if (textEl) textEl.style.textDecoration = "none";
+                }}
+              >
+                <Search size={14} color={CHAT_COLORS.tealAccent} style={{ flexShrink: 0 }} />
+                <span style={searchPhraseLabelStyle}>Search</span>
+                <span style={searchPhraseDotStyle}>•</span>
+                <span className="search-phrase-text" style={searchPhraseTextStyle}>{searchPhrase}</span>
+              </div>
+            )}
+
+            <div style={commentHeaderWrapperStyle}>
+              <h3 style={commentHeaderTitleStyle}>
+                {commentCountDisplay} {commentCountDisplay === 1 ? "Comment" : "Comments"}
+              </h3>
+              <button
+                type="button"
+                onClick={handleCloseSheet}
+                style={closeBottomSheetBtnStyle}
+                aria-label="Close comments"
+              >
+                <X size={18} color="#d4d4d8" />
+              </button>
+            </div>
           </div>
 
-          {/* Comment List */}
+          {/* Comment List over Doodle Wallpaper */}
           <div style={commentsListStyle} className="custom-scrollbar" ref={listRef}>
             {isLoading ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "10px 0" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "18px", padding: "8px 0" }}>
                 {[1, 2, 3].map((i) => (
-                  <div key={i} style={{ display: "flex", gap: "12px", alignItems: "flex-start", opacity: 0.6 }}>
-                    <div style={{ width: "36px", height: "36px", borderRadius: "50%", backgroundColor: "#27272a", animation: "pulse 1.5s infinite" }} />
+                  <div key={i} style={{ display: "flex", gap: "12px", alignItems: "flex-start", opacity: 0.65 }}>
+                    <div style={{ width: "36px", height: "36px", borderRadius: "50%", backgroundColor: "#202126", animation: "pulse 1.5s infinite" }} />
                     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <div style={{ width: "90px", height: "12px", borderRadius: "4px", backgroundColor: "#27272a", animation: "pulse 1.5s infinite" }} />
-                      <div style={{ width: "75%", height: "14px", borderRadius: "4px", backgroundColor: "#222225", animation: "pulse 1.5s infinite" }} />
+                      <div style={{ width: "92px", height: "11px", borderRadius: "4px", backgroundColor: "#202126", animation: "pulse 1.5s infinite" }} />
+                      <div style={{ width: "70%", height: "38px", borderRadius: "4px 16px 16px 16px", backgroundColor: "#202126", animation: "pulse 1.5s infinite" }} />
                     </div>
                   </div>
                 ))}
               </div>
             ) : structuredComments.length === 0 ? (
-              <p style={{ textAlign: "center", color: "#8e8e93", marginTop: "30px", fontSize: "14px" }}>
-                No comments yet. Be the first to reply!
-              </p>
+              <div style={emptyCommentsStateStyle}>
+                <div style={emptyCommentsPillStyle}>
+                  No comments yet. Drop a note, sticker, or photo!
+                </div>
+              </div>
             ) : (
-              structuredComments.map(p => (
+              structuredComments.map((p) => (
                 <div key={p.id} style={commentItemContainerStyle}>
-                  {/* Top-Level Parent Comment */}
-                  <div style={commentItemStyle}>
-                    <img 
-                      src={resolveAvatar(p.avatar_url, p.display_name || p.username, p.user_id || p.username)} 
-                      alt="avatar" 
-                      crossOrigin="anonymous"
-                      referrerPolicy="no-referrer-when-downgrade"
-                      style={commentAvatarStyle}
-                      onError={(e) => handleAvatarError(e, p.display_name || p.username, p.user_id || p.username)}
-                      onClick={() => {
-                        if (p.username) {
-                          window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: p.username }));
-                        }
-                      }} 
-                    />
-                    <div style={commentContentWrapper}>
-                      <span 
-                        style={{ ...commentDisplayNameStyle, cursor: "pointer" }}
-                        onClick={() => {
-                          if (p.username) {
-                            window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: p.username }));
-                          }
-                        }}
-                        title={`View @${p.username}'s profile`}
-                      >
-                        {p.display_name || p.username}
-                      </span>
-                      <p style={commentText}>{renderClickableCaption(p.content)}</p>
+                  {renderCommentEntry(p, { isReply: false, rootParentId: p.id })}
 
-                      {/* Parent Action Row: Date & Reply at extreme left, Like & Dislike at extreme right */}
-                      <div style={commentActionRowStyle}>
-                        <div style={commentActionLeftStyle}>
-                          <span style={commentDateStyle}>{formatCommentDate(p.created_at)}</span>
-                          <button 
-                            type="button" 
-                            onClick={() => handleReplyClick(p, false, p.id)} 
-                            style={commentReplyBtnStyle}
-                          >
-                            Reply
-                          </button>
-                        </div>
-
-                        <div style={commentActionRightStyle}>
-                          <button 
-                            type="button" 
-                            onClick={() => handleLikeComment(p.id)} 
-                            style={commentLikeBtnStyle}
-                            className="comment-action-btn"
-                            aria-label="Like comment"
-                          >
-                            <Heart 
-                              size={20} 
-                              strokeWidth={2}
-                              color={p.user_liked ? "#e11d48" : "#71767b"} 
-                              fill={p.user_liked ? "#e11d48" : "none"} 
-                            />
-                            {Number(p.likes_count || 0) > 0 && (
-                              <span style={{ fontSize: "12px", color: p.user_liked ? "#e11d48" : "#8e8e93", fontWeight: 600 }}>
-                                {p.likes_count}
-                              </span>
-                            )}
-                          </button>
-
-                          <button 
-                            type="button" 
-                            onClick={() => handleDislikeComment(p.id)} 
-                            style={commentDislikeBtnStyle}
-                            className="comment-action-btn"
-                            aria-label="Dislike comment"
-                          >
-                            <ThumbsDown 
-                              size={19} 
-                              strokeWidth={2}
-                              color={p.user_disliked ? "#e11d48" : "#71767b"} 
-                              fill={p.user_disliked ? "#e11d48" : "none"} 
-                            />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* 🟢 TIKTOK STACKED REPLIES & HIDE FEATURE */}
-                      {p.replies && p.replies.length > 0 && (
+                  {p.replies && p.replies.length > 0 && (
                         <div style={repliesWrapperStyle}>
                           {/* View Replies Toggle Button (ONLY when collapsed) */}
                           {!expandedReplies.has(String(p.id)) && (
@@ -583,88 +1096,13 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                           {/* Expanded Nested Replies */}
                           {expandedReplies.has(String(p.id)) && (
                             <div style={repliesThreadContainerStyle}>
-                              {p.replies.map(reply => (
-                                <div key={reply.id} style={replyItemStyle}>
-                                  <img 
-                                    src={resolveAvatar(reply.avatar_url, reply.display_name || reply.username, reply.user_id || reply.username)} 
-                                    alt="avatar" 
-                                    crossOrigin="anonymous"
-                                    referrerPolicy="no-referrer-when-downgrade"
-                                    style={replyAvatarStyle}
-                                    onError={(e) => handleAvatarError(e, reply.display_name || reply.username, reply.user_id || reply.username)}
-                                    onClick={() => {
-                                      if (reply.username) {
-                                        window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: reply.username }));
-                                      }
-                                    }} 
-                                  />
-                                  <div style={commentContentWrapper}>
-                                    <span 
-                                      style={{ ...commentDisplayNameStyle, fontSize: "12.5px", cursor: "pointer" }}
-                                      onClick={() => {
-                                        if (reply.username) {
-                                          window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: reply.username }));
-                                        }
-                                      }}
-                                      title={`View @${reply.username}'s profile`}
-                                    >
-                                      {reply.display_name || reply.username}
-                                    </span>
-                                    <p style={{ ...commentText, fontSize: "13.5px" }}>
-                                      {renderClickableCaption(stripParentMention(reply.content, p.username))}
-                                    </p>
-
-                                    {/* Reply Action Row: Date & Reply at left, Like & Dislike at right */}
-                                    <div style={commentActionRowStyle}>
-                                      <div style={commentActionLeftStyle}>
-                                        <span style={commentDateStyle}>{formatCommentDate(reply.created_at)}</span>
-                                        <button 
-                                          type="button" 
-                                          onClick={() => handleReplyClick(reply, true, p.id)} 
-                                          style={commentReplyBtnStyle}
-                                        >
-                                          Reply
-                                        </button>
-                                      </div>
-
-                                      <div style={commentActionRightStyle}>
-                                        <button 
-                                          type="button" 
-                                          onClick={() => handleLikeComment(reply.id)} 
-                                          style={replyLikeBtnStyle}
-                                          className="comment-action-btn"
-                                          aria-label="Like reply"
-                                        >
-                                          <Heart 
-                                            size={18} 
-                                            strokeWidth={2}
-                                            color={reply.user_liked ? "#e11d48" : "#71767b"} 
-                                            fill={reply.user_liked ? "#e11d48" : "none"} 
-                                          />
-                                          {Number(reply.likes_count || 0) > 0 && (
-                                            <span style={{ fontSize: "11px", color: reply.user_liked ? "#e11d48" : "#8e8e93", fontWeight: 600 }}>
-                                              {reply.likes_count}
-                                            </span>
-                                          )}
-                                        </button>
-
-                                        <button 
-                                          type="button" 
-                                          onClick={() => handleDislikeComment(reply.id)} 
-                                          style={replyDislikeBtnStyle}
-                                          className="comment-action-btn"
-                                          aria-label="Dislike reply"
-                                        >
-                                          <ThumbsDown 
-                                            size={17} 
-                                            strokeWidth={2}
-                                            color={reply.user_disliked ? "#e11d48" : "#71767b"} 
-                                            fill={reply.user_disliked ? "#e11d48" : "none"} 
-                                          />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
+                              {p.replies.map((reply) => (
+                                <div key={reply.id}>
+                                  {renderCommentEntry(reply, {
+                                    isReply: true,
+                                    rootParentId: p.id,
+                                    parentUsername: p.username
+                                  })}
                                 </div>
                               ))}
 
@@ -684,56 +1122,234 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                           )}
                         </div>
                       )}
-
-                    </div>
-                  </div>
                 </div>
               ))
             )}
           </div>
 
-          {/* 🟢 COMPOSER: Permanently docked at the bottom with blended gray input */}
-          <form onSubmit={handlePost} style={composerFormStyle}>
-            {/* Replying Banner Indicator */}
+          {/* Floating Transparent Bottom Composer (Stickers Tray + Reply Pill + Capsule) */}
+          <form onSubmit={handlePost} style={composerBottomWrapperStyle}>
             {replyingTo && (
               <div style={replyingBannerStyle}>
                 <span style={replyingBannerTextStyle}>
-                  Replying to <span style={{ color: "#d4d4d8", fontWeight: 700 }}>{replyingTo.displayName || replyingTo.username}</span>
+                  Replying to{" "}
+                  <span style={{ color: "#f4f4f5", fontWeight: 700 }}>
+                    {replyingTo.displayName || replyingTo.username}
+                  </span>
                 </span>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   onClick={handleCancelReply}
                   style={cancelReplyBtnStyle}
                   aria-label="Cancel reply"
                 >
-                  <X size={14} color="#8e8e93" />
+                  <X size={14} color="#a1a1aa" />
                 </button>
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "10px", alignItems: "center", width: "100%" }}>
-              <input
-                ref={inputRef}
-                type="text"
-                value={newComment}
-                onChange={e => setNewComment(e.target.value)}
-                placeholder={replyingTo ? `Reply to ${replyingTo.displayName || replyingTo.username}...` : "Add a comment..."}
-                style={composerInputStyle}
-              />
+            {/* Stickers & Reactions Floating Tray */}
+            {showStickerTray && (
+              <div style={stickerTrayCardStyle}>
+                <div style={stickerTrayHeaderStyle}>
+                  <span style={stickerTrayTitleStyle}>STICKERS & REACTIONS</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStickerTray(false)}
+                    style={stickerTrayCloseBtnStyle}
+                    aria-label="Close stickers"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div style={quickEmojiRowStyle}>
+                  {CHAT_QUICK_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => {
+                        setNewComment((prev) => `${prev}${em}`);
+                        if (inputRef.current) inputRef.current.focus();
+                      }}
+                      style={quickEmojiBtnStyle}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={stickerGridStyle}>
+                  {CHAT_STICKERS.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => handleSendSticker(st)}
+                      style={stickerBtnStyle}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Fat Frosted Composer Pill + Matched Send Circle */}
+            <div style={composerCapsuleRowStyle}>
+              <div style={composerCapsuleStyle}>
+                <button
+                  type="button"
+                  onClick={() => setShowStickerTray((v) => !v)}
+                  aria-label="Stickers and emojis"
+                  style={{
+                    ...composerIconBtnStyle,
+                    color: showStickerTray ? CHAT_COLORS.tealAccent : "#a1a1aa"
+                  }}
+                >
+                  <Smile size={21} strokeWidth={2} />
+                </button>
+
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  value={newComment}
+                  onChange={(e) => {
+                    setNewComment(e.target.value);
+                    e.target.style.height = "auto";
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 110)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      handlePost();
+                    }
+                  }}
+                  placeholder={
+                    replyingTo
+                      ? `Reply to ${replyingTo.displayName || replyingTo.username}...`
+                      : "Add a comment..."
+                  }
+                  style={composerTextareaStyle}
+                />
+
+                <button
+                  type="button"
+                  disabled={uploadingMedia || isPosting}
+                  onClick={() => {
+                    const auth = ensureVerifiedAuth("comment");
+                    if (!auth) return;
+                    setShowStickerTray(false);
+                    setShowMediaPicker(true);
+                  }}
+                  aria-label="Add picture"
+                  title="Add picture"
+                  style={{
+                    ...composerIconBtnStyle,
+                    color: uploadingMedia ? CHAT_COLORS.tealAccent : "#a1a1aa",
+                    cursor: uploadingMedia ? "wait" : "pointer"
+                  }}
+                >
+                  {uploadingMedia ? (
+                    <Loader2 size={20} className="animate-spin" color={CHAT_COLORS.tealAccent} />
+                  ) : (
+                    <ImagePlus size={20} strokeWidth={2} />
+                  )}
+                </button>
+              </div>
+
               <button
                 type="submit"
-                disabled={isPosting || !newComment.trim()}
-                onMouseDown={e => e.preventDefault()} 
-                onTouchStart={e => e.preventDefault()}
-                style={{ ...commentSendBtnStyle, opacity: !newComment.trim() ? 0.5 : 1 }}
+                disabled={isPosting || uploadingMedia || !hasDraftText}
+                onMouseDown={(e) => e.preventDefault()}
+                onTouchStart={(e) => e.preventDefault()}
+                style={{
+                  width: "50px",
+                  height: "50px",
+                  borderRadius: "50%",
+                  border: hasDraftText ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
+                  backgroundColor: hasDraftText ? CHAT_COLORS.lightActionBg : CHAT_COLORS.composerBg,
+                  backdropFilter: "blur(14px)",
+                  WebkitBackdropFilter: "blur(14px)",
+                  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.42)",
+                  color: hasDraftText ? CHAT_COLORS.lightActionInk : "#71717a",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: hasDraftText && !isPosting ? "pointer" : "default",
+                  flexShrink: 0,
+                  transition: "all 0.15s ease"
+                }}
+                aria-label="Send comment"
               >
-                {isPosting ? <Loader2 size={20} className="animate-spin" /> : <Send size={18} />}
+                {isPosting ? <Loader2 size={19} className="animate-spin" /> : <Send size={19} />}
               </button>
             </div>
           </form>
-
         </div>
       </div>
+
+      <MediaPickerSheet
+        isOpen={showMediaPicker}
+        onClose={() => setShowMediaPicker(false)}
+        mediaType="image"
+        title="Comment with picture"
+        subtitle="Choose a photo from your library, camera, or files"
+        onSelectFile={handleImagePicked}
+      />
+
+      {lightboxImageUrl && (
+        <div
+          onClick={closeLightbox}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: (zIndex || 1000050) + 20,
+            backgroundColor: "rgba(0, 0, 0, 0.92)",
+            backdropFilter: "blur(12px)",
+            WebkitBackdropFilter: "blur(12px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px"
+          }}
+        >
+          <button
+            type="button"
+            onClick={closeLightbox}
+            aria-label="Close image preview"
+            style={{
+              position: "absolute",
+              top: "18px",
+              right: "18px",
+              width: "40px",
+              height: "40px",
+              borderRadius: "50%",
+              backgroundColor: "rgba(39, 39, 42, 0.88)",
+              border: "none",
+              color: "#f4f4f5",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer"
+            }}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Full view"
+            referrerPolicy="origin"
+            decoding="async"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: "100%",
+              maxHeight: "88dvh",
+              borderRadius: "14px",
+              objectFit: "contain"
+            }}
+          />
+        </div>
+      )}
 
       <style>{`
         @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -754,21 +1370,54 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
 // ─── STYLES ───────────────────────────────────────────────────────────────────
 
 const commentBackdropStyle = {
-  position: "fixed", inset: 0, height: "100dvh", zIndex: 1000050,
-  background: "rgba(0,0,0,0.72)", backdropFilter: "blur(8px)",
+  position: "fixed",
+  inset: 0,
+  height: "100dvh",
+  zIndex: 1000050,
+  background: "rgba(0, 0, 0, 0.72)",
+  backdropFilter: "blur(8px)",
   WebkitBackdropFilter: "blur(8px)",
-  display: "flex", flexDirection: "column", justifyContent: "flex-end",
+  display: "flex",
+  flexDirection: "column",
+  justifyContent: "flex-end",
   alignItems: "center",
   overscrollBehavior: "contain",
   touchAction: "none",
   animation: "fadeIn 0.2s ease"
 };
 
+const commentBottomSheetStyle = {
+  width: "100%",
+  maxWidth: "600px",
+  height: "78dvh",
+  backgroundColor: CHAT_COLORS.canvas,
+  backgroundImage: CHAT_DOODLE_WALLPAPER,
+  backgroundSize: "380px 380px",
+  backgroundRepeat: "repeat",
+  borderTop: "1px solid rgba(255, 255, 255, 0.09)",
+  borderLeft: "1px solid rgba(255, 255, 255, 0.06)",
+  borderRight: "1px solid rgba(255, 255, 255, 0.06)",
+  borderRadius: "24px 24px 0 0",
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+  animation: "slideUpModal 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
+  boxShadow: "0 -12px 44px rgba(0, 0, 0, 0.88)"
+};
+
+const commentFrostedHeaderStyle = {
+  backgroundColor: CHAT_COLORS.headerBg,
+  backdropFilter: "blur(20px)",
+  WebkitBackdropFilter: "blur(20px)",
+  borderBottom: CHAT_COLORS.headerBorder,
+  flexShrink: 0
+};
+
 const dragHandleWrapper = {
   width: "100%",
   display: "flex",
   justifyContent: "center",
-  paddingTop: "8px",
+  paddingTop: "9px",
   paddingBottom: "4px",
   cursor: "grab",
   flexShrink: 0
@@ -778,76 +1427,313 @@ const dragHandlePill = {
   width: "36px",
   height: "4px",
   borderRadius: "2px",
-  backgroundColor: "#3e4144"
-};
-
-const commentBottomSheetStyle = {
-  width: "100%", 
-  maxWidth: "600px",
-  height: "75dvh", // Uses dynamic viewport height so it sizes correctly on mobile
-  background: "#18181b", 
-  border: "none",
-  borderRadius: "24px 24px 0 0",
-  display: "flex", 
-  flexDirection: "column", 
-  overflow: "hidden",
-  animation: "slideUpModal 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)"
+  backgroundColor: "rgba(255, 255, 255, 0.22)"
 };
 
 const commentHeaderWrapperStyle = {
-  display: "flex", alignItems: "center", justifyContent: "space-between",
-  padding: "12px 20px 16px 20px", 
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)", 
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  padding: "6px 18px 12px 20px",
   flexShrink: 0
 };
 
-const commentHeaderTitleStyle = { margin: 0, fontSize: "16px", fontWeight: 800, color: "#d4d4d8" };
+const commentHeaderTitleStyle = {
+  margin: 0,
+  fontSize: "15.5px",
+  fontWeight: 700,
+  color: "#f4f4f5",
+  letterSpacing: "-0.1px"
+};
 
 const closeBottomSheetBtnStyle = {
-  background: "none",
-  backgroundColor: "transparent",
+  width: "34px",
+  height: "34px",
+  borderRadius: "50%",
+  backgroundColor: "#27272a",
   border: "none",
-  padding: "4px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  transition: "opacity 0.2s",
-  flexShrink: 0,
-  opacity: 0.85
+  transition: "opacity 0.15s ease",
+  flexShrink: 0
 };
 
 const commentsListStyle = {
-  flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 20px",
-  display: "flex", flexDirection: "column", gap: "20px",
-  overscrollBehavior: "contain", overscrollBehaviorY: "contain", WebkitOverflowScrolling: "touch", touchAction: "pan-y"
+  flex: 1,
+  minHeight: 0,
+  overflowY: "auto",
+  padding: "14px 16px 12px 16px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "16px",
+  overscrollBehavior: "contain",
+  overscrollBehaviorY: "contain",
+  WebkitOverflowScrolling: "touch",
+  touchAction: "pan-y"
 };
 
-const commentItemStyle = { display: "flex", gap: "12px", alignItems: "flex-start" };
+const emptyCommentsStateStyle = {
+  flex: 1,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "24px 12px"
+};
+
+const emptyCommentsPillStyle = {
+  padding: "10px 16px",
+  borderRadius: "14px",
+  backgroundColor: "rgba(24, 24, 27, 0.85)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  color: "#a1a1aa",
+  fontSize: "13.5px",
+  textAlign: "center"
+};
+
+const commentItemStyle = {
+  display: "flex",
+  gap: "10px",
+  alignItems: "flex-start"
+};
 
 const commentAvatarStyle = {
-  width: "36px", height: "36px", borderRadius: "50%",
-  objectFit: "cover", flexShrink: 0, border: "1px solid rgba(255, 255, 255, 0.12)",
+  width: "36px",
+  height: "36px",
+  borderRadius: "50%",
+  objectFit: "cover",
+  flexShrink: 0,
+  border: "1px solid rgba(255, 255, 255, 0.12)",
+  backgroundColor: "#202126",
   cursor: "pointer"
 };
 
-const commentContentWrapper = { display: "flex", flexDirection: "column", flex: 1, minWidth: 0 };
-
-const commentDisplayNameStyle = { 
-  fontSize: "13px", 
-  fontWeight: "600", 
-  color: "#8e8e93", // Dimmer, muted gray so comments have the spotlight
-  letterSpacing: "-0.1px" 
+const commentContentWrapper = {
+  display: "flex",
+  flexDirection: "column",
+  flex: 1,
+  minWidth: 0
 };
-const commentUsernameStyle = commentDisplayNameStyle;
 
-const commentText = {
-  fontSize: "14px", 
-  color: "#f4f4f5", // Crisp, bright Zinc 100 white so comments command the show
-  margin: "3px 0 0 0", 
-  lineHeight: "1.42", 
+const commentAuthorRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "5px",
+  flexWrap: "wrap",
+  lineHeight: 1.2
+};
+
+const commentDisplayNameStyle = {
+  fontSize: "12.5px",
+  fontWeight: "700",
+  color: "#d4d4d8",
+  letterSpacing: "-0.1px"
+};
+
+const creatorPillStyle = {
+  fontSize: "10px",
+  fontWeight: "700",
+  color: CHAT_COLORS.tealAccent,
+  backgroundColor: "rgba(20, 184, 166, 0.16)",
+  border: "1px solid rgba(45, 212, 191, 0.28)",
+  padding: "1px 6px",
+  borderRadius: "999px",
+  letterSpacing: "0.02em"
+};
+
+const youTagStyle = {
+  fontSize: "10.5px",
+  fontWeight: "600",
+  color: CHAT_COLORS.tealAccent
+};
+
+const commentBubbleTextStyle = {
+  fontSize: "14px",
+  color: "#f4f4f5",
+  margin: 0,
+  lineHeight: "1.42",
+  whiteSpace: "pre-wrap",
   wordBreak: "break-word"
+};
+
+const commentDeleteBtnStyle = {
+  background: "none",
+  border: "none",
+  color: "#71717a",
+  cursor: "pointer",
+  padding: "2px 4px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  opacity: 0.85
+};
+
+const composerBottomWrapperStyle = {
+  display: "flex",
+  flexDirection: "column",
+  padding: "6px 0 max(12px, env(safe-area-inset-bottom)) 0",
+  background:
+    "linear-gradient(180deg, rgba(11, 12, 16, 0) 0%, rgba(11, 12, 16, 0.78) 28%, rgba(11, 12, 16, 0.94) 100%)",
+  flexShrink: 0
+};
+
+const stickerTrayCardStyle = {
+  margin: "0 12px 8px 12px",
+  padding: "12px",
+  borderRadius: "20px",
+  backgroundColor: CHAT_COLORS.trayBg,
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
+  border: "1px solid rgba(255, 255, 255, 0.09)",
+  boxShadow: "0 10px 32px rgba(0, 0, 0, 0.65)"
+};
+
+const stickerTrayHeaderStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  marginBottom: "8px",
+  padding: "0 2px"
+};
+
+const stickerTrayTitleStyle = {
+  fontSize: "12px",
+  fontWeight: "700",
+  color: "#a1a1aa",
+  letterSpacing: "0.04em"
+};
+
+const stickerTrayCloseBtnStyle = {
+  background: "none",
+  border: "none",
+  color: "#71717a",
+  cursor: "pointer",
+  padding: "2px"
+};
+
+const quickEmojiRowStyle = {
+  display: "flex",
+  justifyContent: "space-between",
+  gap: "4px",
+  paddingBottom: "10px",
+  marginBottom: "10px",
+  borderBottom: "1px solid rgba(255, 255, 255, 0.08)"
+};
+
+const quickEmojiBtnStyle = {
+  flex: 1,
+  height: "34px",
+  borderRadius: "10px",
+  border: "none",
+  backgroundColor: "rgba(255, 255, 255, 0.05)",
+  fontSize: "19px",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center"
+};
+
+const stickerGridStyle = {
+  display: "grid",
+  gridTemplateColumns: "repeat(4, 1fr)",
+  gap: "8px",
+  maxHeight: "170px",
+  overflowY: "auto"
+};
+
+const stickerBtnStyle = {
+  height: "52px",
+  borderRadius: "14px",
+  border: "none",
+  backgroundColor: "rgba(255, 255, 255, 0.04)",
+  fontSize: "30px",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center"
+};
+
+const composerCapsuleRowStyle = {
+  padding: "2px 12px 0 12px",
+  display: "flex",
+  alignItems: "flex-end",
+  gap: "8px"
+};
+
+const composerCapsuleStyle = {
+  flex: 1,
+  minHeight: "52px",
+  borderRadius: "26px",
+  backgroundColor: CHAT_COLORS.composerBg,
+  backdropFilter: "blur(14px)",
+  WebkitBackdropFilter: "blur(14px)",
+  border: "1px solid rgba(255, 255, 255, 0.09)",
+  boxShadow: "0 4px 18px rgba(0, 0, 0, 0.42)",
+  display: "flex",
+  alignItems: "flex-end",
+  padding: "4px 6px",
+  gap: "2px",
+  boxSizing: "border-box"
+};
+
+const composerIconBtnStyle = {
+  width: "42px",
+  height: "42px",
+  borderRadius: "50%",
+  border: "none",
+  background: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  flexShrink: 0,
+  touchAction: "manipulation"
+};
+
+const composerTextareaStyle = {
+  flex: 1,
+  minHeight: "42px",
+  maxHeight: "110px",
+  backgroundColor: "transparent",
+  color: "#f4f4f5",
+  border: "none",
+  padding: "10px 4px",
+  fontSize: "15.5px",
+  outline: "none",
+  resize: "none",
+  lineHeight: "1.4",
+  fontFamily: "inherit",
+  boxSizing: "border-box"
+};
+
+const replyingBannerStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  margin: "0 14px 8px 14px",
+  padding: "7px 12px",
+  borderRadius: "14px",
+  backgroundColor: CHAT_COLORS.composerBg,
+  backdropFilter: "blur(14px)",
+  WebkitBackdropFilter: "blur(14px)",
+  border: "1px solid rgba(45, 212, 191, 0.25)",
+  borderLeft: `3px solid ${CHAT_COLORS.tealPill}`
+};
+
+const replyingBannerTextStyle = {
+  fontSize: "12.5px",
+  color: "#a1a1aa"
+};
+
+const cancelReplyBtnStyle = {
+  background: "none",
+  border: "none",
+  cursor: "pointer",
+  padding: "2px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center"
 };
 
 const commentActionRowStyle = {
@@ -932,42 +1818,13 @@ const replyDislikeBtnStyle = {
   padding: "3px 6px"
 };
 
-// 🟢 COMPOSER (Permanently docked at the bottom of the modal)
-const composerFormStyle = {
-  background: "#18181b",
-  padding: "14px 18px",
-  paddingBottom: "max(14px, env(safe-area-inset-bottom))",
-  display: "flex", gap: "10px", alignItems: "center",
-  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-  flexShrink: 0
-};
-
-const composerInputStyle = {
-  flex: 1, 
-  background: "#27272a", 
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "20px", 
-  padding: "12px 18px",
-  color: "#d4d4d8", 
-  fontSize: "15px", 
-  outline: "none"
-};
-
-const commentSendBtnStyle = {
-  background: "var(--primary-color)", border: "none",
-  width: "40px", height: "40px", borderRadius: "50%",
-  display: "flex", alignItems: "center", justifyContent: "center",
-  color: "#d4d4d8", cursor: "pointer",
-  transition: "opacity 0.2s ease", flexShrink: 0
-};
-
 // ─── TIKTOK SEARCH PHRASE STYLES (UNBOXED) ───────────────────────────────────
 
 const searchPhraseRowStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  margin: "4px 20px 8px 20px",
+  margin: "4px 20px 2px 20px",
   padding: "2px 0",
   background: "none",
   backgroundColor: "transparent",
@@ -991,7 +1848,7 @@ const searchPhraseDotStyle = {
 const searchPhraseTextStyle = {
   fontSize: "13.5px",
   fontWeight: "700",
-  color: "#00aff0",
+  color: CHAT_COLORS.tealAccent,
   letterSpacing: "-0.2px",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -1007,7 +1864,8 @@ const commentItemContainerStyle = {
 };
 
 const repliesWrapperStyle = {
-  marginTop: "6px"
+  marginTop: "6px",
+  marginLeft: "46px"
 };
 
 const repliesToggleRowStyle = {
@@ -1020,7 +1878,7 @@ const repliesToggleRowStyle = {
 const repliesLineDecorator = {
   width: "24px",
   height: "1px",
-  backgroundColor: "rgba(255, 255, 255, 0.18)"
+  backgroundColor: "rgba(255, 255, 255, 0.22)"
 };
 
 const repliesToggleBtnStyle = {
@@ -1040,16 +1898,16 @@ const repliesToggleBtnStyle = {
 const repliesThreadContainerStyle = {
   display: "flex",
   flexDirection: "column",
-  gap: "14px",
-  marginTop: "12px",
-  paddingLeft: "14px",
-  marginLeft: "10px",
-  borderLeft: "1.5px solid rgba(255, 255, 255, 0.08)"
+  gap: "12px",
+  marginTop: "10px",
+  paddingLeft: "12px",
+  marginLeft: "4px",
+  borderLeft: "1.5px solid rgba(255, 255, 255, 0.14)"
 };
 
 const replyItemStyle = {
   display: "flex",
-  gap: "10px",
+  gap: "9px",
   alignItems: "flex-start"
 };
 
@@ -1060,6 +1918,7 @@ const replyAvatarStyle = {
   objectFit: "cover",
   flexShrink: 0,
   border: "1px solid rgba(255, 255, 255, 0.12)",
+  backgroundColor: "#202126",
   cursor: "pointer"
 };
 
@@ -1068,31 +1927,4 @@ const repliesBottomHideRowStyle = {
   alignItems: "center",
   gap: "8px",
   paddingTop: "4px"
-};
-
-// ─── COMPOSER REPLYING BANNER STYLES ────────────────────────────────────────────
-
-const replyingBannerStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  width: "100%",
-  padding: "4px 8px 8px 8px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
-  marginBottom: "8px"
-};
-
-const replyingBannerTextStyle = {
-  fontSize: "12px",
-  color: "#8e8e93"
-};
-
-const cancelReplyBtnStyle = {
-  background: "none",
-  border: "none",
-  cursor: "pointer",
-  padding: "2px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center"
 };
