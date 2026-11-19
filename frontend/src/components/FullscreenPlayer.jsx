@@ -19,6 +19,7 @@ import ReportModal from "./ReportModal";
 import NativeSelectSheet from "./NativeSelectSheet";
 import useModalHistory from "../hooks/useModalHistory";
 import { useScrollLock } from "../utils/scrollLock";
+import { useImmersiveFullscreen } from "../utils/fullscreen";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
@@ -59,6 +60,37 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const [duration, setDuration] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
   const [isRotated, setIsRotated] = useState(false);
+  const hasManualZoomRef = useRef(false);
+  const videoNaturalDimsRef = useRef({ width: 0, height: 0 });
+
+  const syncAutoZoom = (vidWidth, vidHeight) => {
+    if (hasManualZoomRef.current || isDesktop) return;
+    const w = Number(vidWidth || 0);
+    const h = Number(vidHeight || 0);
+    if (w <= 0 || h <= 0) return;
+    const isPortraitViewport = typeof window !== "undefined" ? window.innerHeight >= window.innerWidth : true;
+    const isNonLandscape = h >= w;
+    setIsZoomed(Boolean(isPortraitViewport && isNonLandscape));
+  };
+
+  useEffect(() => {
+    const handleViewportChange = () => {
+      if (isDesktop) {
+        if (!hasManualZoomRef.current) setIsZoomed(false);
+        return;
+      }
+      const { width, height } = videoNaturalDimsRef.current;
+      if (width > 0 && height > 0) {
+        syncAutoZoom(width, height);
+      }
+    };
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("orientationchange", handleViewportChange);
+    return () => {
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("orientationchange", handleViewportChange);
+    };
+  }, [isDesktop]);
   const [showControls, setShowControls] = useState(true); 
   const [isDragging, setIsDragging] = useState(false); 
   const isDraggingRef = useRef(false);
@@ -536,6 +568,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
   useEffect(() => {
     didAutoResumeRef.current = false;
+    hasManualZoomRef.current = false;
+    videoNaturalDimsRef.current = { width: 0, height: 0 };
+    if (video?.width > 0 && video?.height > 0) {
+      videoNaturalDimsRef.current = { width: video.width, height: video.height };
+      syncAutoZoom(video.width, video.height);
+    } else {
+      setIsZoomed(false);
+    }
     setResumedFromSec(0);
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
@@ -1063,6 +1103,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   };
 
   useScrollLock(Boolean(video));
+  useImmersiveFullscreen(Boolean(video) && !isDesktop, containerRef);
 
   useEffect(() => {
     // 🟢 Pause any background feed videos to release HTTP range-request socket locks
@@ -1091,7 +1132,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       {/* Header Buttons */}
       {!isDesktop ? (
         <button 
-          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
+          data-skip-fullscreen="true" onClick={(e) => { e.stopPropagation(); handleClose(); }} 
           style={{ 
             ...mobileBackButtonStyle, 
             opacity: (showControls || adState === "playing") ? 1 : 0, 
@@ -1107,7 +1148,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         </button>
       ) : (
         <button 
-          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
+          data-skip-fullscreen="true" onClick={(e) => { e.stopPropagation(); handleClose(); }} 
           style={{ 
             ...desktopCloseButtonStyle, 
             opacity: (showControls || adState === "playing") ? 1 : 0, 
@@ -1520,6 +1561,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               handleTimeUpdate();
             }}
             onLoadedMetadata={() => {
+              const nw = videoRef.current?.videoWidth || 0;
+              const nh = videoRef.current?.videoHeight || 0;
+              if (nw > 0 && nh > 0) {
+                videoNaturalDimsRef.current = { width: nw, height: nh };
+                syncAutoZoom(nw, nh);
+              }
               if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
                 const dur = videoRef.current.duration;
                 setDuration(dur);
@@ -1546,6 +1593,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               }, 220);
             }}
             onLoadedData={() => {
+              const nw = videoRef.current?.videoWidth || 0;
+              const nh = videoRef.current?.videoHeight || 0;
+              if (nw > 0 && nh > 0 && videoNaturalDimsRef.current.width === 0) {
+                videoNaturalDimsRef.current = { width: nw, height: nh };
+                syncAutoZoom(nw, nh);
+              }
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
               setIsLoading(false);
             }}
@@ -1581,8 +1634,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             style={{ 
                 width: "100%", height: "100%", 
                 objectFit: isZoomed ? "cover" : "contain",
+                objectPosition: "center",
                 // 🟢 NEW: Transition and Transform for flipping
-                transition: "all 0.3s ease",
+                transition: "transform 0.3s ease",
                 transform: isRotated ? "rotate(90deg)" : "none",
                 display: adState === "playing" ? "none" : "block",
                 userSelect: "none",
@@ -1981,7 +2035,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
                       {/* Zoom / Aspect Ratio Toggle */}
                       <button 
-                        onClick={(e) => { e.stopPropagation(); setIsZoomed(!isZoomed); }} 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          hasManualZoomRef.current = true;
+                          setIsZoomed((prev) => !prev);
+                        }} 
                         style={mediaControlBtnStyle} 
                         title={isZoomed ? "Fit to screen" : "Zoom to fill"}
                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
@@ -2103,7 +2161,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 }
 
 // 🖌 UI STYLES
-const overlayStyle = { position: "fixed", inset: 0, height: "100dvh", backgroundColor: "#09090b", zIndex: 999999, display: "flex", flexDirection: "column", overflow: "hidden", touchAction: "none" };
+const overlayStyle = { position: "fixed", inset: 0, height: "100%", backgroundColor: "#09090b", zIndex: 999999, display: "flex", flexDirection: "column", overflow: "hidden", touchAction: "none" };
 const stageStyle = { display: "flex", width: "100%", height: "100%", background: "#09090b", position: "relative" };
 const videoWrapperStyle = { flex: 1, width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent" };
 const loaderContainerStyle = { position: "absolute", zIndex: 10, display: "flex", alignItems: "center", justifyContent: "center" };

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { APP_CONFIG } from "../config";
 import { promptLogin, promptEmailVerification } from "../utils/toast";
+import { enterMobileFullscreen, exitMobileFullscreenIfIdle } from "../utils/fullscreen";
 import StoryPlayerModal from "../components/StoryPlayerModal";
 
 const StoryContext = createContext(null);
@@ -213,6 +214,7 @@ export function StoryProvider({ children }) {
       const cleanUname = String(username || "").replace(/^@/, "").trim();
       if (!cleanUname) return;
 
+      enterMobileFullscreen();
       const cached = storiesMap[cleanUname.toLowerCase()];
 
       // 1. Fetch fresh authenticated stories from backend to guarantee latest sequence
@@ -223,6 +225,7 @@ export function StoryProvider({ children }) {
         if (res.status === 403) {
           const errData = await res.json();
           if (errData.requires_email_verification) {
+            exitMobileFullscreenIfIdle();
             promptEmailVerification({ reason: "story", email: errData.email || currentUser?.email || "" });
             return;
           }
@@ -278,8 +281,10 @@ export function StoryProvider({ children }) {
               avatar_url: cached.avatar_url
             }
           });
+          return;
         }
       }
+      exitMobileFullscreenIfIdle();
     },
     [storiesMap]
   );
@@ -304,6 +309,7 @@ export function StoryProvider({ children }) {
     }
     if (!stories || stories.length === 0) return;
 
+    enterMobileFullscreen();
     const startIndex = Math.max(0, Math.min(initialIndex, stories.length - 1));
     setActiveStoryModal({
       stories: stories,

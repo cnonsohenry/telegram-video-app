@@ -6,6 +6,7 @@ import { promptLogin, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { isUserAdExempt } from "../utils/subscription";
+import { useImmersiveFullscreen } from "../utils/fullscreen";
 
 function formatStoryTimeAgo(story) {
   if (!story) return "";
@@ -79,6 +80,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   }, [stories, story]);
 
   const currentStory = storyList[currentIndex] || story;
+  useImmersiveFullscreen(Boolean(isOpen && currentStory && !isDesktop), containerRef);
 
   // Helper to retrieve the currently active video DOM element
   const getActiveVideo = useCallback(() => {
@@ -677,9 +679,9 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         position: "fixed",
         inset: 0,
         zIndex: 1000200,
-        backgroundColor: "rgba(0, 0, 0, 0.95)",
-        backdropFilter: "blur(20px)",
-        WebkitBackdropFilter: "blur(20px)",
+        backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.95)" : "#000",
+        backdropFilter: isDesktop ? "blur(20px)" : "none",
+        WebkitBackdropFilter: isDesktop ? "blur(20px)" : "none",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -796,7 +798,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         style={{
           position: "relative",
           width: "100%",
-          maxWidth: "460px",
+          maxWidth: isDesktop ? "460px" : "100%",
           height: "100%",
           maxHeight: isDesktop ? "920px" : "100%",
           backgroundColor: "#000",
@@ -961,7 +963,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             left: 0,
             right: 0,
             zIndex: 20,
-            padding: "16px 16px 8px 16px",
+            padding: isDesktop ? "16px 16px 8px 16px" : "max(16px, calc(env(safe-area-inset-top) + 8px)) 16px 8px 16px",
             display: "flex",
             flexDirection: "column",
             gap: "12px"
@@ -1114,6 +1116,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
               <button
                 type="button"
+                data-skip-fullscreen="true"
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();

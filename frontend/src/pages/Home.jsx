@@ -12,6 +12,7 @@ import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription"; 
 import { showToast, promptLogin } from "../utils/toast"; 
 import { isBackgroundScrollLocked } from "../utils/scrollLock";
+import { enterMobileFullscreen } from "../utils/fullscreen";
 import {
   getAuthAndViewerHeaders,
   getInitialHomeCategoryIndex,
@@ -608,8 +609,11 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     return () => window.removeEventListener("tabReselected", handleTabReselect);
   }, [scrollToTop]);
 
-  const playVideo = async (video) => {
+  const playVideo = async (video, { skipImmediateFullscreen = false } = {}) => {
     try {
+      if (!skipImmediateFullscreen) {
+        enterMobileFullscreen();
+      }
       if (typeof window !== "undefined") {
         window.__activeVideoPlaylist = actualVideosToDisplay;
       }
@@ -715,8 +719,8 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     localStorage.setItem("unlockedVideos", JSON.stringify([...nextSet]));
 
     // 🟢 Centralized Ad & Smartlink Management (Reduced frequency, cooldown & VIP exemption)
-    await triggerSmartlinkIfEligible(user);
-    playVideo(video);
+    const adOpened = await triggerSmartlinkIfEligible(user);
+    playVideo(video, { skipImmediateFullscreen: Boolean(adOpened) });
   }, [user, unlockedVideos, activeGroup]);
   
   useEffect(() => {
