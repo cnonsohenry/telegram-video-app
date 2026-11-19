@@ -13,8 +13,9 @@ import { useScrollLock } from "../utils/scrollLock";
  * @param {string} modalKey - Unique key stored in window.history.state (e.g. "playerMenu", "postOptions")
  * @returns {function} handleSafeClose - Safe dismissal handler for backdrop, cancel, or X button
  */
-export function useModalHistory(isOpen, onClose, modalKey = "modal") {
-  useScrollLock(Boolean(isOpen));
+export function useModalHistory(isOpen, onClose, modalKey = "modal", options = {}) {
+  const { lockScroll = true } = options;
+  useScrollLock(Boolean(isOpen) && lockScroll);
   const historyPushedRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

@@ -6,7 +6,6 @@ import { promptLogin, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { isUserAdExempt } from "../utils/subscription";
-import { useImmersiveFullscreen } from "../utils/fullscreen";
 
 function formatStoryTimeAgo(story) {
   if (!story) return "";
@@ -29,7 +28,10 @@ function formatStoryTimeAgo(story) {
 }
 
 export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
-  const handleSafeClose = useModalHistory(isOpen, onClose, "storyPlayer");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 768 : false
+  );
+  const handleSafeClose = useModalHistory(isOpen, onClose, "storyPlayer", { lockScroll: isDesktop });
 
   // 🟢 DUAL-PLAYER PING-PONG SLOTS (0ms Instant Transitions, No DOM Re-mounts)
   const videoRef0 = useRef(null);
@@ -43,9 +45,6 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [isAdShowing, setIsAdShowing] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 768 : false
-  );
 
   useEffect(() => {
     const handleResize = () => {
@@ -80,7 +79,6 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   }, [stories, story]);
 
   const currentStory = storyList[currentIndex] || story;
-  useImmersiveFullscreen(Boolean(isOpen && currentStory && !isDesktop), containerRef);
 
   // Helper to retrieve the currently active video DOM element
   const getActiveVideo = useCallback(() => {
@@ -686,6 +684,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         alignItems: "center",
         justifyContent: "center",
         overflow: "hidden",
+        touchAction: "none",
+        overscrollBehavior: "none",
         userSelect: "none",
         WebkitUserSelect: "none",
         WebkitTouchCallout: "none"
@@ -1116,7 +1116,6 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
               <button
                 type="button"
-                data-skip-fullscreen="true"
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();

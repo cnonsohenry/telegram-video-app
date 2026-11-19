@@ -8,6 +8,7 @@ import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getPlaybackPrefs, getSavedResumePosition } from "../utils/viewer";
+import { cacheVideoDimensions } from "../utils/videoDimensions";
 
 // Global loaded image cache to guarantee 0ms instant display without blink on re-mounts/scroll
 export const loadedThumbnailsCache = new Set();
@@ -181,9 +182,15 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
             loading={priority ? "eager" : "lazy"}
             decoding="async"
             fetchPriority={priority ? "high" : "auto"}
-            onLoad={() => {
+            onLoad={(e) => {
               loadedThumbnailsCache.add(thumbSrc);
               setIsImgLoaded(true);
+              const w = e.currentTarget.naturalWidth;
+              const h = e.currentTarget.naturalHeight;
+              if (w > 0 && h > 0) {
+                cacheVideoDimensions(video, w, h);
+                if (thumbSrc) cacheVideoDimensions(thumbSrc, w, h);
+              }
             }}
             onError={() => { 
               setIsImgLoaded(true); 
@@ -212,6 +219,13 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
           disableRemotePlayback
           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
           onDragStart={(e) => e.preventDefault()}
+          onLoadedMetadata={(e) => {
+            const w = e.currentTarget.videoWidth;
+            const h = e.currentTarget.videoHeight;
+            if (w > 0 && h > 0) {
+              cacheVideoDimensions(video, w, h);
+            }
+          }}
           onPlaying={() => setIsVideoReady(true)}
           style={{ 
             width: "100%", height: "100%", objectFit: "cover", 

@@ -12,6 +12,7 @@ import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import { loadedThumbnailsCache } from "./VideoCard";
+import { cacheVideoDimensions } from "../utils/videoDimensions";
 import {
   getPlaybackPrefs,
   reportWatchProgress,
@@ -746,11 +747,13 @@ function FeedPost({
     }
   };
 
-  const handleMediaLoad = (e) => {
+  const handleMediaLoad = (e, targetVideo = video) => {
     const w = e.target.naturalWidth || e.target.videoWidth;
     const h = e.target.naturalHeight || e.target.videoHeight;
     if (w && h) {
       setIsPortrait(h > w);
+      cacheVideoDimensions(targetVideo, w, h);
+      if (thumbSrc && targetVideo === video) cacheVideoDimensions(thumbSrc, w, h);
     }
     if (e.target.duration && Number.isFinite(e.target.duration) && e.target.duration > 0) {
       setDetectedDuration(e.target.duration);
@@ -971,7 +974,7 @@ function FeedPost({
                       onDragStart={(e) => e.preventDefault()}
                       poster={item.thumbnail_url} 
                       preload={isPlaying ? "auto" : (isNear ? "metadata" : "none")} 
-                      onLoadedMetadata={handleMediaLoad} 
+                      onLoadedMetadata={(e) => handleMediaLoad(e, item)} 
                     />
                   ) : (
                     <img 
@@ -979,7 +982,7 @@ function FeedPost({
                       alt={`Video ${idx + 1}`} 
                       style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} 
                       loading="lazy" 
-                      onLoad={handleMediaLoad} 
+                      onLoad={(e) => handleMediaLoad(e, item)} 
                     />
                   )}
 

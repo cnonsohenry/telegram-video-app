@@ -19,7 +19,11 @@ import ReportModal from "./ReportModal";
 import NativeSelectSheet from "./NativeSelectSheet";
 import useModalHistory from "../hooks/useModalHistory";
 import { useScrollLock } from "../utils/scrollLock";
-import { useImmersiveFullscreen } from "../utils/fullscreen";
+import {
+  cacheVideoDimensions,
+  getCachedVideoDimensions,
+  shouldMaximizeVideoOnMobile
+} from "../utils/videoDimensions";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
@@ -58,19 +62,27 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const waitingTimerRef = useRef(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [isZoomed, setIsZoomed] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(() =>
+    shouldMaximizeVideoOnMobile(getCachedVideoDimensions(video), isDesktop)
+  );
+  const [isAspectReady, setIsAspectReady] = useState(() =>
+    isDesktop || Boolean(getCachedVideoDimensions(video))
+  );
   const [isRotated, setIsRotated] = useState(false);
   const hasManualZoomRef = useRef(false);
-  const videoNaturalDimsRef = useRef({ width: 0, height: 0 });
+  const videoNaturalDimsRef = useRef(getCachedVideoDimensions(video) || { width: 0, height: 0 });
 
   const syncAutoZoom = (vidWidth, vidHeight) => {
-    if (hasManualZoomRef.current || isDesktop) return;
     const w = Number(vidWidth || 0);
     const h = Number(vidHeight || 0);
     if (w <= 0 || h <= 0) return;
-    const isPortraitViewport = typeof window !== "undefined" ? window.innerHeight >= window.innerWidth : true;
-    const isNonLandscape = h >= w;
-    setIsZoomed(Boolean(isPortraitViewport && isNonLandscape));
+    const dims = { width: w, height: h };
+    videoNaturalDimsRef.current = dims;
+    cacheVideoDimensions(video, w, h);
+    if (!hasManualZoomRef.current && !isDesktop) {
+      setIsZoomed(shouldMaximizeVideoOnMobile(dims, isDesktop));
+    }
+    setIsAspectReady(true);
   };
 
   useEffect(() => {
@@ -79,9 +91,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         if (!hasManualZoomRef.current) setIsZoomed(false);
         return;
       }
-      const { width, height } = videoNaturalDimsRef.current;
-      if (width > 0 && height > 0) {
-        syncAutoZoom(width, height);
+      const dims = videoNaturalDimsRef.current;
+      if (dims.width > 0 && dims.height > 0 && !hasManualZoomRef.current) {
+        setIsZoomed(shouldMaximizeVideoOnMobile(dims, isDesktop));
       }
     };
     window.addEventListener("resize", handleViewportChange);
@@ -569,19 +581,50 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   useEffect(() => {
     didAutoResumeRef.current = false;
     hasManualZoomRef.current = false;
-    videoNaturalDimsRef.current = { width: 0, height: 0 };
-    if (video?.width > 0 && video?.height > 0) {
-      videoNaturalDimsRef.current = { width: video.width, height: video.height };
-      syncAutoZoom(video.width, video.height);
-    } else {
-      setIsZoomed(false);
-    }
     setResumedFromSec(0);
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
     lastWatchBeaconTsRef.current = 0;
     latestPosRef.current = 0;
     latestDurRef.current = Number(video?.duration || 0);
+
+    const knownDims = getCachedVideoDimensions(video);
+    if (knownDims) {
+      videoNaturalDimsRef.current = knownDims;
+      setIsZoomed(shouldMaximizeVideoOnMobile(knownDims, isDesktop));
+      setIsAspectReady(true);
+      return;
+    }
+
+    videoNaturalDimsRef.current = { width: 0, height: 0 };
+    setIsZoomed(false);
+
+    if (isDesktop) {
+      setIsAspectReady(true);
+      return;
+    }
+
+    setIsAspectReady(false);
+    let cancelled = false;
+
+    if (typeof Image !== "undefined" && video?.thumbnail_url) {
+      const probe = new Image();
+      probe.onload = () => {
+        if (!cancelled && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+          syncAutoZoom(probe.naturalWidth, probe.naturalHeight);
+        }
+      };
+      probe.src = video.thumbnail_url;
+    }
+
+    const fallbackTimer = setTimeout(() => {
+      if (!cancelled) setIsAspectReady(true);
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(fallbackTimer);
+    };
   }, [video?.message_id]);
 
   const handleClose = () => {
@@ -1102,8 +1145,27 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }
   };
 
-  useScrollLock(Boolean(video));
-  useImmersiveFullscreen(Boolean(video) && !isDesktop, containerRef);
+  useScrollLock(Boolean(video) && isDesktop);
+
+  // Prevent background feed scrolling on mobile without mutating html height/overflow
+  // (which would force a collapsed mobile browser address bar back open).
+  useEffect(() => {
+    if (!video || isDesktop) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const preventBgScroll = (e) => {
+      if (e.target instanceof Element && e.target.closest('[data-allow-scroll="true"]')) {
+        return;
+      }
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener("touchmove", preventBgScroll, { passive: false });
+    return () => {
+      el.removeEventListener("touchmove", preventBgScroll);
+    };
+  }, [video, isDesktop]);
 
   useEffect(() => {
     // 🟢 Pause any background feed videos to release HTTP range-request socket locks
@@ -1132,7 +1194,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       {/* Header Buttons */}
       {!isDesktop ? (
         <button 
-          data-skip-fullscreen="true" onClick={(e) => { e.stopPropagation(); handleClose(); }} 
+          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
           style={{ 
             ...mobileBackButtonStyle, 
             opacity: (showControls || adState === "playing") ? 1 : 0, 
@@ -1148,7 +1210,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         </button>
       ) : (
         <button 
-          data-skip-fullscreen="true" onClick={(e) => { e.stopPropagation(); handleClose(); }} 
+          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
           style={{ 
             ...desktopCloseButtonStyle, 
             opacity: (showControls || adState === "playing") ? 1 : 0, 
@@ -1321,7 +1383,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             </div>
           )}
 
-          {((isLoading && !isDragging && adState === "finished") || adState === "loading") && (
+          {(((isLoading || !isAspectReady) && !isDragging && adState === "finished") || adState === "loading") && (
             <div style={loaderContainerStyle}>
               <Loader2 size={48} color="var(--primary-color)" className="spin-animation" />
             </div>
@@ -1564,7 +1626,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               const nw = videoRef.current?.videoWidth || 0;
               const nh = videoRef.current?.videoHeight || 0;
               if (nw > 0 && nh > 0) {
-                videoNaturalDimsRef.current = { width: nw, height: nh };
                 syncAutoZoom(nw, nh);
               }
               if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
@@ -1595,8 +1656,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             onLoadedData={() => {
               const nw = videoRef.current?.videoWidth || 0;
               const nh = videoRef.current?.videoHeight || 0;
-              if (nw > 0 && nh > 0 && videoNaturalDimsRef.current.width === 0) {
-                videoNaturalDimsRef.current = { width: nw, height: nh };
+              if (nw > 0 && nh > 0 && (videoNaturalDimsRef.current.width !== nw || videoNaturalDimsRef.current.height !== nh)) {
                 syncAutoZoom(nw, nh);
               }
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
@@ -1639,6 +1699,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 transition: "transform 0.3s ease",
                 transform: isRotated ? "rotate(90deg)" : "none",
                 display: adState === "playing" ? "none" : "block",
+                opacity: isAspectReady ? 1 : 0,
                 userSelect: "none",
                 WebkitUserSelect: "none",
                 WebkitTouchCallout: "none"
@@ -1752,6 +1813,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                    {/* Caption: Starts directly below the Avatar, clamped to 2 lines with ellipsis, tap to expand */}
                    <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", position: "relative" }}>
                      <div 
+                       data-allow-scroll={isCaptionExpanded ? "true" : undefined}
                        style={{
                          ...captionStyle,
                          flex: 1,
@@ -1760,6 +1822,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                          WebkitBoxOrient: "vertical",
                          overflow: isCaptionExpanded ? "auto" : "hidden",
                          maxHeight: isCaptionExpanded ? "40vh" : "none",
+                         touchAction: isCaptionExpanded ? "pan-y" : "none",
                          textOverflow: "ellipsis",
                          whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
                          wordBreak: "break-word",
@@ -2161,7 +2224,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 }
 
 // 🖌 UI STYLES
-const overlayStyle = { position: "fixed", inset: 0, height: "100%", backgroundColor: "#09090b", zIndex: 999999, display: "flex", flexDirection: "column", overflow: "hidden", touchAction: "none" };
+const overlayStyle = { position: "fixed", inset: 0, height: "100%", backgroundColor: "#09090b", zIndex: 999999, display: "flex", flexDirection: "column", overflow: "hidden", touchAction: "none", overscrollBehavior: "none" };
 const stageStyle = { display: "flex", width: "100%", height: "100%", background: "#09090b", position: "relative" };
 const videoWrapperStyle = { flex: 1, width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent" };
 const loaderContainerStyle = { position: "absolute", zIndex: 10, display: "flex", alignItems: "center", justifyContent: "center" };

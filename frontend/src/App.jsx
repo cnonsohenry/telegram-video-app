@@ -29,7 +29,6 @@ import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from
 import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManager";
 import { showToast, promptLogin } from "./utils/toast";
 import { acquireScrollLock, isBackgroundScrollLocked } from "./utils/scrollLock";
-import { enterMobileFullscreen } from "./utils/fullscreen";
 import { claimAnonymousViewer, getAuthAndViewerHeaders } from "./utils/viewer";
 
 export default function App() {
@@ -1406,6 +1405,13 @@ export default function App() {
     setActiveVideo(val);
   }, [getNextZIndex]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      import("./components/FullscreenPlayer").catch(() => {});
+    }, 900);
+    return () => clearTimeout(timer);
+  }, []);
+
   const handleOpenVideo = async (video) => {
     setVideoZIndex(getNextZIndex());
     try {
@@ -1423,22 +1429,13 @@ export default function App() {
           handleOpenCreator(creatorHandle, { autoSubscribe: true });
           return;
         }
-        enterMobileFullscreen();
       } else {
-        if (isUserAdExempt(user)) {
-          enterMobileFullscreen();
-        }
         // Free video from Explore or Creator profile: check ad eligibility
-        const adOpened = await triggerSmartlinkIfEligible(user);
-        if (!adOpened) {
-          enterMobileFullscreen();
-        }
+        await triggerSmartlinkIfEligible(user);
       }
 
-      // Clear completely first
       activeCommentVideoRef.current = null;
       setActiveCommentVideo(null);
-      setActiveVideo(null);
       // Pause inline feed videos synchronously without cache-busting the stream URL
       try {
         document.querySelectorAll('video').forEach(el => el.pause());
