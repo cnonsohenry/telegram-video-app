@@ -10,9 +10,10 @@ const isLocal = !connectionString || connectionString.includes('localhost') || c
 export const pool = new Pool({
   connectionString,
   ssl: isLocal ? false : { rejectUnauthorized: false },
-  max: 20,
+  max: 30,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 8000,
+  statement_timeout: 15000,
 });
 
 pool.on('error', (err) => {

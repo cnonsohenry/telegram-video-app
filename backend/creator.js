@@ -30,7 +30,7 @@ import { isAiRefusal } from "./sanitizer.js";
 import { purgeAvatarCache } from "./avatarCache.js";
 import { queueBackgroundPrewatermark } from "./watermark.js";
 import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
-import { resolveViewerIdentity, getUserAffinityProfile } from "./personalization.js";
+import { resolveViewerIdentity, getUserAffinityProfile, invalidateForYouCacheForViewer } from "./personalization.js";
 import crmService from "./services/crmService.js";
 
 const router = express.Router();
@@ -1603,7 +1603,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
           OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
           OR LOWER(COALESCE(u.username, '')) = LOWER($2)
           OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-          OR CAST(v.uploader_id AS TEXT) = CAST($3 AS TEXT)
+          OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
           OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
           ${legacyCondition}
         ) 
@@ -1613,7 +1613,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
         ${tabFilter}
       )
       SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT 12`,
-      [creator.username, username, String(creator.id || '0'), creator.telegram_user_id || null]
+      [creator.username, username, Number(creator.id || 0), creator.telegram_user_id || null]
     );
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
@@ -2982,6 +2982,8 @@ router.post("/:username/follow", authenticateOwnerOrApiKey, async (req, res) => 
       [creatorId]
     );
 
+    invalidateForYouCacheForViewer({ userId: followerId });
+
     res.json({
       success: true,
       following: isFollowing,
@@ -3105,6 +3107,8 @@ router.post("/:username/subscribe", authenticateToken, async (req, res) => {
       [creatorId]
     );
 
+    invalidateForYouCacheForViewer({ userId: subscriberId });
+
     res.json({
       success: true,
       subscribed: isSubscribed,
@@ -3130,10 +3134,153 @@ router.post("/:username/tip", authenticateToken, async (req, res) => {
    7. GET FEATURED CREATORS (AUTHENTIC TELEGRAM CREATORS ONLY)
    GET /api/creator/featured/list
 ======================================================= */
-// 🟢 In-memory cache for featured creators list (90s TTL)
+// 🟢 In-memory cache for featured creators list (5m TTL + singleflight dedup)
 let cachedFeaturedCreators = null;
 let cachedFeaturedTime = 0;
-const FEATURED_CACHE_TTL = 90 * 1000;
+let cachedFeaturedInFlight = null;
+const FEATURED_CACHE_TTL = 5 * 60 * 1000;
+
+async function buildGlobalFeaturedCreatorsPool() {
+  const fetchLimit = 80;
+  const query = `SELECT u.id, u.username, u.display_name,
+            CASE
+              WHEN u.avatar_url IS NOT NULL AND u.avatar_url != '' AND u.avatar_url NOT LIKE '%default-avatar%' THEN u.avatar_url
+              ELSE '/api/avatar?user_id=' || COALESCE(u.telegram_user_id, u.id)
+            END as avatar_url,
+            u.banner_url, u.creator_category,
+            u.creator_bio, u.is_verified, u.subscription_price, u.telegram_user_id
+     FROM app_users u
+     WHERE (
+       u.email LIKE 'tg_%@internal.naijahomemade.com'
+       OR u.email = 'support@naijahomemade.com'
+       OR (u.is_managed = TRUE AND (u.telegram_user_id > 10000000 OR u.telegram_user_id < 0))
+     )
+     AND (u.email NOT LIKE '%@gmail.com' AND u.email NOT LIKE '%@yahoo.com' AND u.email NOT LIKE '%@hotmail.com')
+     ORDER BY RANDOM()
+     LIMIT $1`;
+
+  const creatorsRes = await pool.query(query, [fetchLimit]);
+  const baseCreators = creatorsRes.rows || [];
+  const creatorIds = baseCreators.map((c) => c.id).filter(Boolean);
+
+  // Batch follow counts + sample videos + active story usernames only for the 80 selected creators
+  const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
+  const lookupIds = Array.from(
+    new Set(
+      baseCreators
+        .flatMap((c) => [c.id, c.telegram_user_id])
+        .map((x) => Number(x))
+        .filter((n) => Number.isFinite(n))
+    )
+  );
+
+  const [followCountRes, sampleVideosRes, activeStoriesRes] = await Promise.all([
+    lookupIds.length > 0
+      ? pool.query(
+          `SELECT creator_id, COUNT(*)::INT AS cnt
+           FROM creator_follows
+           WHERE creator_id = ANY($1::BIGINT[])
+           GROUP BY creator_id`,
+          [lookupIds]
+        )
+      : Promise.resolve({ rows: [] }),
+    creatorIds.length > 0
+      ? pool.query(
+          `WITH creator_input AS (
+             SELECT u.id AS creator_id, u.telegram_user_id, LOWER(u.username) AS username
+             FROM app_users u
+             WHERE u.id = ANY($1::INT[])
+           ),
+           creator_keys AS (
+             SELECT creator_id, creator_id::BIGINT AS uploader_key FROM creator_input
+             UNION
+             SELECT creator_id, telegram_user_id::BIGINT AS uploader_key FROM creator_input WHERE telegram_user_id IS NOT NULL
+             UNION
+             SELECT ci.creator_id, u.user_id::BIGINT AS uploader_key
+             FROM creator_input ci
+             JOIN users u ON LOWER(u.username) = ci.username
+           ),
+           creator_videos AS (
+             SELECT
+               ck.creator_id,
+               v.id, v.chat_id, v.message_id, v.cloudflare_id,
+               v.views, v.likes_count, v.category, v.caption, v.created_at,
+               ROW_NUMBER() OVER (PARTITION BY ck.creator_id ORDER BY v.created_at DESC) as rank
+             FROM creator_keys ck
+             JOIN videos v ON v.uploader_id = ck.uploader_key AND v.status = 'ready'
+           )
+           SELECT * FROM creator_videos WHERE rank <= 12`,
+          [creatorIds]
+        ).catch((vidErr) => {
+          console.error("[FEATURED CREATORS SAMPLE VIDEOS ERROR]", vidErr);
+          return { rows: [] };
+        })
+      : Promise.resolve({ rows: [] }),
+    pool.query("SELECT DISTINCT LOWER(username) as username FROM creator_stories WHERE is_active = TRUE AND expires_at > NOW()")
+      .catch(() => ({ rows: [] }))
+  ]);
+
+  const followCntByKey = new Map();
+  followCountRes.rows.forEach((r) => followCntByKey.set(String(r.creator_id), Number(r.cnt || 0)));
+
+  const videosByCreator = {};
+  for (const row of sampleVideosRes.rows) {
+    if (!videosByCreator[row.creator_id]) videosByCreator[row.creator_id] = [];
+    videosByCreator[row.creator_id].push(row);
+  }
+
+  const activeStoryUsernames = new Set(activeStoriesRes.rows.map((r) => r.username));
+
+  const enriched = baseCreators.map((c) => {
+    const followersCount =
+      (followCntByKey.get(String(c.id)) || 0) +
+      (c.telegram_user_id && String(c.telegram_user_id) !== String(c.id)
+        ? (followCntByKey.get(String(c.telegram_user_id)) || 0)
+        : 0);
+
+    const poolVideos = videosByCreator[c.id] || [];
+    const shuffled = [...poolVideos].sort(() => 0.5 - Math.random());
+    const selected = shuffled.slice(0, 4);
+
+    const sample_videos = selected.map((v) => ({
+      id: v.id,
+      chat_id: v.chat_id,
+      message_id: v.message_id,
+      cloudflare_id: v.cloudflare_id,
+      thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
+      views: Number(v.views || 0),
+      likes_count: Number(v.likes_count || 0),
+      category: v.category,
+      caption: v.caption ? String(v.caption).slice(0, 120) : "",
+      is_premium: String(v.category || "").toLowerCase().trim() === "premium",
+      subscription_price: Number(c.subscription_price || 0),
+      uploader_id: c.telegram_user_id || c.id,
+      uploader_name: c.display_name || c.username,
+      uploader_handle: c.username
+    }));
+
+    const unameLower = String(c.username || "").toLowerCase();
+    return {
+      ...c,
+      creator_bio: c.creator_bio ? String(c.creator_bio).slice(0, 180) : "",
+      followers_count: followersCount,
+      is_following: false,
+      has_active_story: activeStoryUsernames.has(unameLower),
+      has_viewed_story: false,
+      sample_videos
+    };
+  });
+
+  enriched.sort((a, b) => {
+    const aCount = (a.sample_videos && a.sample_videos.length > 0) ? 1 : 0;
+    const bCount = (b.sample_videos && b.sample_videos.length > 0) ? 1 : 0;
+    return bCount - aCount;
+  });
+
+  cachedFeaturedCreators = enriched;
+  cachedFeaturedTime = Date.now();
+  return enriched;
+}
 
 async function rankFeaturedCreatorsForViewer(pool, viewer, creators, { limit = 24, categoriesFilter = [], excludeFollowing = false } = {}) {
   if (!Array.isArray(creators) || creators.length === 0) return [];
@@ -3251,9 +3398,20 @@ router.get("/featured/list", optionalAuth, async (req, res) => {
     const categoriesFilter = categoriesParam ? categoriesParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const excludeFollowing = req.query.exclude_following === "1";
 
-    // Fast-path: In-memory cache for default discover list (no search query)
-    if (!search && cachedFeaturedCreators && (Date.now() - cachedFeaturedTime < FEATURED_CACHE_TTL)) {
-      const personalized = await rankFeaturedCreatorsForViewer(pool, viewer, cachedFeaturedCreators, {
+    // Fast-path: Shared in-memory global pool (5m TTL + singleflight dedup) ranked per viewer
+    if (!search || !search.trim()) {
+      let basePool;
+      if (cachedFeaturedCreators && Date.now() - cachedFeaturedTime < FEATURED_CACHE_TTL) {
+        basePool = cachedFeaturedCreators;
+      } else {
+        if (!cachedFeaturedInFlight) {
+          cachedFeaturedInFlight = buildGlobalFeaturedCreatorsPool().finally(() => {
+            cachedFeaturedInFlight = null;
+          });
+        }
+        basePool = await cachedFeaturedInFlight;
+      }
+      const personalized = await rankFeaturedCreatorsForViewer(pool, viewer, basePool, {
         limit,
         categoriesFilter,
         excludeFollowing
@@ -3261,201 +3419,159 @@ router.get("/featured/list", optionalAuth, async (req, res) => {
       return res.json({ creators: personalized });
     }
 
-    const fetchLimit = (!search) ? Math.max(limit, 80) : limit;
-
-    // Return exclusively genuine Telegram creators with randomized dynamic rotation
-    // Strictly filter out any web user accounts
-    let query = `SELECT u.id, u.username, u.display_name, 
-              CASE 
-                WHEN u.avatar_url IS NOT NULL AND u.avatar_url != '' AND u.avatar_url NOT LIKE '%default-avatar%' THEN u.avatar_url 
-                ELSE '/api/avatar?user_id=' || COALESCE(u.telegram_user_id, u.id) 
-              END as avatar_url, 
-              u.banner_url, u.creator_category, 
+    const cleanSearch = search.replace(/^@/, "").trim().toLowerCase();
+    const creatorsRes = await pool.query(
+      `SELECT u.id, u.username, u.display_name,
+              CASE
+                WHEN u.avatar_url IS NOT NULL AND u.avatar_url != '' AND u.avatar_url NOT LIKE '%default-avatar%' THEN u.avatar_url
+                ELSE '/api/avatar?user_id=' || COALESCE(u.telegram_user_id, u.id)
+              END as avatar_url,
+              u.banner_url, u.creator_category,
               u.creator_bio, u.is_verified, u.subscription_price, u.telegram_user_id,
-              COALESCE(followers.cnt, 0)::INT as followers_count,
-              CASE 
-                WHEN $1::INTEGER IS NOT NULL AND my_follow.id IS NOT NULL THEN TRUE 
-                ELSE FALSE 
+              CASE
+                WHEN $1::INTEGER IS NOT NULL AND (
+                  EXISTS (SELECT 1 FROM creator_follows f1 WHERE f1.follower_id = $1::INTEGER AND f1.creator_id = u.id)
+                  OR (u.telegram_user_id IS NOT NULL AND EXISTS (SELECT 1 FROM creator_follows f2 WHERE f2.follower_id = $1::INTEGER AND f2.creator_id = u.telegram_user_id))
+                ) THEN TRUE
+                ELSE FALSE
               END as is_following
        FROM app_users u
-       LEFT JOIN (
-         SELECT creator_id, COUNT(*) as cnt 
-         FROM creator_follows 
-         GROUP BY creator_id
-       ) followers ON (followers.creator_id = u.id OR (u.telegram_user_id IS NOT NULL AND followers.creator_id = u.telegram_user_id))
-       LEFT JOIN creator_follows my_follow ON (
-         my_follow.follower_id = $1::INTEGER AND 
-         (my_follow.creator_id = u.id OR (u.telegram_user_id IS NOT NULL AND my_follow.creator_id = u.telegram_user_id))
-       )
        WHERE (
-         u.email LIKE 'tg_%@internal.naijahomemade.com' 
-         OR u.email = 'support@naijahomemade.com' 
+         u.email LIKE 'tg_%@internal.naijahomemade.com'
+         OR u.email = 'support@naijahomemade.com'
          OR (u.is_managed = TRUE AND (u.telegram_user_id > 10000000 OR u.telegram_user_id < 0))
        )
-       AND (u.email NOT LIKE '%@gmail.com' AND u.email NOT LIKE '%@yahoo.com' AND u.email NOT LIKE '%@hotmail.com')`;
+       AND (u.email NOT LIKE '%@gmail.com' AND u.email NOT LIKE '%@yahoo.com' AND u.email NOT LIKE '%@hotmail.com')
+       AND (
+         LOWER(u.username) LIKE $2
+         OR LOWER(COALESCE(u.display_name, '')) LIKE $2
+         OR LOWER(COALESCE(u.creator_category, '')) LIKE $2
+         OR LOWER(COALESCE(u.creator_bio, '')) LIKE $2
+       )
+       ORDER BY u.id DESC
+       LIMIT $3`,
+      [currentUserId, `%${cleanSearch}%`, limit]
+    );
 
-    const params = [currentUserId];
-    if (search && search.trim()) {
-      const cleanSearch = search.replace(/^@/, '').trim().toLowerCase();
-      params.push(`%${cleanSearch}%`);
-      query += ` AND (LOWER(u.username) LIKE $${params.length} OR LOWER(COALESCE(u.display_name, '')) LIKE $${params.length} OR LOWER(COALESCE(u.creator_category, '')) LIKE $${params.length} OR LOWER(COALESCE(u.creator_bio, '')) LIKE $${params.length})`;
-      query += ` ORDER BY followers_count DESC, u.id DESC`;
-    } else {
-      query += ` ORDER BY RANDOM()`;
-    }
+    const searchRows = creatorsRes.rows || [];
+    const lookupIds = Array.from(
+      new Set(
+        searchRows
+          .flatMap((c) => [c.id, c.telegram_user_id])
+          .map((x) => Number(x))
+          .filter((n) => Number.isFinite(n))
+      )
+    );
+    const searchCreatorIds = searchRows.map((c) => c.id).filter(Boolean);
 
-    params.push(fetchLimit);
-    query += ` LIMIT $${params.length}`;
-
-    const creatorsRes = await pool.query(query, params);
-
-    let creators = creatorsRes.rows.map(c => ({
-      ...c,
-      followers_count: Number(c.followers_count || 0),
-      is_following: Boolean(c.is_following)
-    }));
-
-    const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
-    const creatorIds = creators.map(c => c.id).filter(Boolean);
-
-    let videosByCreator = {};
-    if (creatorIds.length > 0) {
-      try {
-        const sampleVideosRes = await pool.query(
-          `WITH creator_input AS (
-             SELECT 
-               u.id AS creator_id,
-               u.telegram_user_id,
-               LOWER(u.username) AS username
-             FROM app_users u
-             WHERE u.id = ANY($1::INT[])
-           ),
-           creator_matches AS (
-             SELECT 
-               ci.creator_id,
-               ci.telegram_user_id,
-               ci.username,
-               u.user_id AS telegram_user_mapping
-             FROM creator_input ci
-             LEFT JOIN users u ON LOWER(u.username) = ci.username
-           ),
-           creator_videos AS (
-             SELECT 
-               cm.creator_id,
-               v.id,
-               v.chat_id,
-               v.message_id,
-               v.cloudflare_id,
-               v.views,
-               v.likes_count,
-               v.category,
-               v.caption,
-               v.created_at,
-               ROW_NUMBER() OVER (
-                 PARTITION BY cm.creator_id 
-                 ORDER BY RANDOM()
-               ) as rank
-             FROM creator_matches cm
-             JOIN videos v ON v.status = 'ready' AND (
-               v.uploader_id = cm.telegram_user_id
-               OR v.uploader_id = cm.creator_id
-               OR (cm.telegram_user_mapping IS NOT NULL AND v.uploader_id = cm.telegram_user_mapping)
+    const [followCountRes, sampleVideosRes, activeStoriesRes] = await Promise.all([
+      lookupIds.length > 0
+        ? pool.query(
+            `SELECT creator_id, COUNT(*)::INT AS cnt
+             FROM creator_follows
+             WHERE creator_id = ANY($1::BIGINT[])
+             GROUP BY creator_id`,
+            [lookupIds]
+          )
+        : Promise.resolve({ rows: [] }),
+      searchCreatorIds.length > 0
+        ? pool.query(
+            `WITH creator_input AS (
+               SELECT u.id AS creator_id, u.telegram_user_id, LOWER(u.username) AS username
+               FROM app_users u
+               WHERE u.id = ANY($1::INT[])
+             ),
+             creator_keys AS (
+               SELECT creator_id, creator_id::BIGINT AS uploader_key FROM creator_input
+               UNION
+               SELECT creator_id, telegram_user_id::BIGINT AS uploader_key FROM creator_input WHERE telegram_user_id IS NOT NULL
+               UNION
+               SELECT ci.creator_id, u.user_id::BIGINT AS uploader_key
+               FROM creator_input ci
+               JOIN users u ON LOWER(u.username) = ci.username
+             ),
+             creator_videos AS (
+               SELECT
+                 ck.creator_id,
+                 v.id, v.chat_id, v.message_id, v.cloudflare_id,
+                 v.views, v.likes_count, v.category, v.caption, v.created_at,
+                 ROW_NUMBER() OVER (PARTITION BY ck.creator_id ORDER BY v.created_at DESC) as rank
+               FROM creator_keys ck
+               JOIN videos v ON v.uploader_id = ck.uploader_key AND v.status = 'ready'
              )
-           )
-           SELECT * FROM creator_videos WHERE rank <= 30`,
-          [creatorIds]
-        );
+             SELECT * FROM creator_videos WHERE rank <= 12`,
+            [searchCreatorIds]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      pool.query("SELECT DISTINCT LOWER(username) as username FROM creator_stories WHERE is_active = TRUE AND expires_at > NOW()")
+        .catch(() => ({ rows: [] }))
+    ]);
 
-        for (const row of sampleVideosRes.rows) {
-          if (!videosByCreator[row.creator_id]) {
-            videosByCreator[row.creator_id] = [];
-          }
-          videosByCreator[row.creator_id].push(row);
-        }
-      } catch (vidErr) {
-        console.error("[FEATURED CREATORS SAMPLE VIDEOS ERROR]", vidErr);
-      }
+    const followCntByKey = new Map();
+    followCountRes.rows.forEach((r) => followCntByKey.set(String(r.creator_id), Number(r.cnt || 0)));
+
+    const videosByCreator = {};
+    for (const row of sampleVideosRes.rows) {
+      if (!videosByCreator[row.creator_id]) videosByCreator[row.creator_id] = [];
+      videosByCreator[row.creator_id].push(row);
     }
 
-    // Check active 24-hour status stories for featured creators
-    let activeStoryUsernames = new Set();
-    let viewedStoryUsernames = new Set();
-    try {
-      const activeStoriesRes = await pool.query(
-        "SELECT DISTINCT LOWER(username) as username FROM creator_stories WHERE is_active = TRUE AND expires_at > NOW()"
-      );
-      activeStoryUsernames = new Set(activeStoriesRes.rows.map(r => r.username));
+    const activeStoryUsernames = new Set(activeStoriesRes.rows.map((r) => r.username));
+    const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
 
-      if (currentUserId) {
+    let viewedStoryUsernames = new Set();
+    if (currentUserId && activeStoryUsernames.size > 0) {
+      try {
         const unviewedRes = await pool.query(
-          `SELECT DISTINCT LOWER(s.username) as username 
+          `SELECT DISTINCT LOWER(s.username) as username
            FROM creator_stories s
            LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $1)
-           WHERE s.is_active = TRUE 
-             AND s.expires_at > NOW()
-             AND v.id IS NULL`,
+           WHERE s.is_active = TRUE AND s.expires_at > NOW() AND v.id IS NULL`,
           [currentUserId]
         );
-        viewedStoryUsernames = new Set(unviewedRes.rows.map(r => r.username));
-      }
-    } catch (sErr) {}
-
-    creators = creators.map(c => {
-      const poolVideos = videosByCreator[c.id] || [];
-      // Pick up to 4 randomly from their most-performing videos
-      const shuffled = [...poolVideos].sort(() => 0.5 - Math.random());
-      const selected = shuffled.slice(0, 4);
-
-      const sample_videos = selected.map(v => ({
-        id: v.id,
-        chat_id: v.chat_id,
-        message_id: v.message_id,
-        cloudflare_id: v.cloudflare_id,
-        thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
-        views: Number(v.views || 0),
-        likes_count: Number(v.likes_count || 0),
-        category: v.category,
-        caption: v.caption || "",
-        is_premium: String(v.category || "").toLowerCase().trim() === "premium",
-        subscription_price: Number(c.subscription_price || 0),
-        uploader_id: c.telegram_user_id || c.id,
-        uploader_name: c.display_name || c.username,
-        uploader_handle: c.username
-      }));
-
-      const unameLower = String(c.username || '').toLowerCase();
-      const hasActiveStory = activeStoryUsernames.has(unameLower);
-      const hasViewedStory = Boolean(currentUserId && hasActiveStory && !viewedStoryUsernames.has(unameLower));
-
-      return {
-        ...c,
-        has_active_story: hasActiveStory,
-        has_viewed_story: hasViewedStory,
-        sample_videos
-      };
-    });
-
-    if (!search || !search.trim()) {
-      creators.sort((a, b) => {
-        const aCount = (a.sample_videos && a.sample_videos.length > 0) ? 1 : 0;
-        const bCount = (b.sample_videos && b.sample_videos.length > 0) ? 1 : 0;
-        return bCount - aCount;
-      });
-      // Store full pool in memory cache for subsequent requests (without user-specific flags)
-      cachedFeaturedCreators = creators.map(c => ({
-        ...c,
-        is_following: false,
-        has_viewed_story: false
-      }));
-      cachedFeaturedTime = Date.now();
-
-      const personalized = await rankFeaturedCreatorsForViewer(pool, viewer, creators, {
-        limit,
-        categoriesFilter,
-        excludeFollowing
-      });
-      return res.json({ creators: personalized });
+        viewedStoryUsernames = new Set(unviewedRes.rows.map((r) => r.username));
+      } catch (_) {}
     }
+
+    const creators = searchRows
+      .map((c) => {
+        const followers_count =
+          (followCntByKey.get(String(c.id)) || 0) +
+          (c.telegram_user_id && String(c.telegram_user_id) !== String(c.id)
+            ? (followCntByKey.get(String(c.telegram_user_id)) || 0)
+            : 0);
+        const poolVideos = videosByCreator[c.id] || [];
+        const selected = poolVideos.slice(0, 4);
+        const sample_videos = selected.map((v) => ({
+          id: v.id,
+          chat_id: v.chat_id,
+          message_id: v.message_id,
+          cloudflare_id: v.cloudflare_id,
+          thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
+          views: Number(v.views || 0),
+          likes_count: Number(v.likes_count || 0),
+          category: v.category,
+          caption: v.caption ? String(v.caption).slice(0, 120) : "",
+          is_premium: String(v.category || "").toLowerCase().trim() === "premium",
+          subscription_price: Number(c.subscription_price || 0),
+          uploader_id: c.telegram_user_id || c.id,
+          uploader_name: c.display_name || c.username,
+          uploader_handle: c.username
+        }));
+        const unameLower = String(c.username || "").toLowerCase();
+        const hasActiveStory = activeStoryUsernames.has(unameLower);
+        const hasViewedStory = Boolean(currentUserId && hasActiveStory && !viewedStoryUsernames.has(unameLower));
+
+        return {
+          ...c,
+          followers_count,
+          is_following: Boolean(c.is_following),
+          has_active_story: hasActiveStory,
+          has_viewed_story: hasViewedStory,
+          sample_videos
+        };
+      })
+      .sort((a, b) => b.followers_count - a.followers_count || b.id - a.id);
 
     res.json({ creators: creators.slice(0, limit) });
   } catch (err) {

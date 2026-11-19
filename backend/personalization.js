@@ -31,6 +31,35 @@ const forYouRankCache = new Map();
 const FOR_YOU_CACHE_TTL_MS = 90 * 1000;
 const MAX_FOR_YOU_CACHE = 200;
 
+const AFFINITY_CACHE_TTL_MS = 25 * 1000;
+const MAX_AFFINITY_CACHE = 400;
+const CANDIDATE_POOL_TTL_MS = 75 * 1000;
+
+const affinityCacheByPool = new WeakMap();
+const affinityInFlightByPool = new WeakMap();
+const candidateCacheByPool = new WeakMap();
+const candidateInFlightByPool = new WeakMap();
+const viewerCacheEpoch = new Map();
+
+function getPoolScopedMap(weakMap, poolObj) {
+  let m = weakMap.get(poolObj);
+  if (!m) {
+    m = new Map();
+    weakMap.set(poolObj, m);
+  }
+  return m;
+}
+
+function setBoundedMap(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 let liveTrendsCache = null;
 let liveTrendsCacheTime = 0;
 const LIVE_TRENDS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -156,8 +185,16 @@ export function resolveViewerIdentity(req, jwtSecret) {
 export function invalidateForYouCacheForViewer(viewer) {
   if (!viewer) return;
   const prefixes = [];
-  if (viewer.userId) prefixes.push(`u:${viewer.userId}:`);
-  if (viewer.viewerId) prefixes.push(`v:${viewer.viewerId}:`);
+  if (viewer.userId) {
+    prefixes.push(`u:${viewer.userId}:`);
+    const k = `u:${viewer.userId}`;
+    viewerCacheEpoch.set(k, (viewerCacheEpoch.get(k) || 0) + 1);
+  }
+  if (viewer.viewerId) {
+    prefixes.push(`v:${viewer.viewerId}:`);
+    const k = `v:${viewer.viewerId}`;
+    viewerCacheEpoch.set(k, (viewerCacheEpoch.get(k) || 0) + 1);
+  }
   for (const key of Array.from(forYouRankCache.keys())) {
     if (prefixes.some((p) => key.startsWith(p))) {
       forYouRankCache.delete(key);
@@ -209,7 +246,7 @@ function seededUnitHash(idVal, seedStr) {
 }
 
 export async function getUserAffinityProfile(pool, viewer) {
-  const profile = {
+  const createEmptyProfile = () => ({
     preferredCategories: [],
     onboardingCompleted: false,
     categoryWeights: new Map(),
@@ -220,162 +257,197 @@ export async function getUserAffinityProfile(pool, viewer) {
     subscribedCreatorIds: new Set(),
     watchedMap: new Map(),
     negativeMessageIds: new Set()
-  };
+  });
 
   if (!viewer || (!viewer.userId && !viewer.viewerId)) {
-    return profile;
+    return createEmptyProfile();
   }
 
-  try {
-    const queries = [];
+  const cacheKey = viewer.viewerKey || (viewer.userId ? `u:${viewer.userId}` : `v:${viewer.viewerId}`);
+  const epoch = viewerCacheEpoch.get(cacheKey) || 0;
+  const affinityCache = getPoolScopedMap(affinityCacheByPool, pool);
+  const inFlightMap = getPoolScopedMap(affinityInFlightByPool, pool);
 
-    if (viewer.userId) {
+  const cached = affinityCache.get(cacheKey);
+  if (cached && cached.epoch === epoch && Date.now() - cached.createdAt < AFFINITY_CACHE_TTL_MS) {
+    return cached.profile;
+  }
+
+  if (inFlightMap.has(cacheKey)) {
+    return inFlightMap.get(cacheKey);
+  }
+
+  const loadPromise = (async () => {
+    const profile = createEmptyProfile();
+    try {
+      const queries = [];
+
+      if (viewer.userId) {
+        queries.push(
+          pool.query("SELECT settings FROM app_users WHERE id = $1 LIMIT 1", [viewer.userId]),
+          pool.query(
+            `SELECT cf.creator_id,
+                    COALESCE(u_id.id, u_tg.id) AS resolved_id,
+                    COALESCE(u_id.telegram_user_id, u_tg.telegram_user_id) AS telegram_user_id
+             FROM creator_follows cf
+             LEFT JOIN app_users u_id ON u_id.id::bigint = cf.creator_id
+             LEFT JOIN app_users u_tg ON u_id.id IS NULL AND u_tg.telegram_user_id = cf.creator_id
+             WHERE cf.follower_id = $1`,
+            [viewer.userId]
+          ),
+          pool.query(
+            `SELECT cs.creator_id,
+                    COALESCE(u_id.id, u_tg.id) AS resolved_id,
+                    COALESCE(u_id.telegram_user_id, u_tg.telegram_user_id) AS telegram_user_id
+             FROM creator_subscriptions cs
+             LEFT JOIN app_users u_id ON u_id.id::bigint = cs.creator_id
+             LEFT JOIN app_users u_tg ON u_id.id IS NULL AND u_tg.telegram_user_id = cs.creator_id
+             WHERE cs.subscriber_id = $1
+               AND cs.status = 'active'
+               AND (cs.expires_at IS NULL OR cs.expires_at > NOW())`,
+            [viewer.userId]
+          ),
+          pool.query(
+            `SELECT v.category, v.uploader_id
+             FROM likes l
+             JOIN videos v ON v.message_id = l.message_id
+             WHERE l.user_id = $1
+             ORDER BY l.created_at DESC
+             LIMIT 120`,
+            [viewer.userId]
+          ),
+          pool.query(
+            `SELECT v.category, v.uploader_id
+             FROM saves s
+             JOIN videos v ON v.message_id = s.message_id
+             WHERE s.user_id = $1
+             ORDER BY s.created_at DESC
+             LIMIT 120`,
+            [viewer.userId]
+          )
+        );
+      } else {
+        queries.push(
+          Promise.resolve({ rows: [] }),
+          Promise.resolve({ rows: [] }),
+          Promise.resolve({ rows: [] }),
+          Promise.resolve({ rows: [] }),
+          Promise.resolve({ rows: [] })
+        );
+      }
+
+      const whParams = [];
+      let whWhere = "";
+      if (viewer.userId && viewer.viewerId) {
+        whParams.push(viewer.userId, viewer.viewerId);
+        whWhere = "(user_id = $1 OR viewer_id = $2)";
+      } else if (viewer.userId) {
+        whParams.push(viewer.userId);
+        whWhere = "user_id = $1";
+      } else {
+        whParams.push(viewer.viewerId);
+        whWhere = "viewer_id = $1";
+      }
+
       queries.push(
-        pool.query("SELECT settings FROM app_users WHERE id = $1 LIMIT 1", [viewer.userId]),
         pool.query(
-          `SELECT cf.creator_id, u.id AS resolved_id, u.telegram_user_id
-           FROM creator_follows cf
-           LEFT JOIN app_users u ON (cf.creator_id = u.id OR u.telegram_user_id = cf.creator_id)
-           WHERE cf.follower_id = $1`,
-          [viewer.userId]
+          `SELECT message_id, creator_id, category, watch_seconds, duration_seconds,
+                  completion_rate, completed, watch_count, last_position_seconds, last_watched_at
+           FROM watch_history
+           WHERE ${whWhere}
+             AND last_watched_at >= NOW() - INTERVAL '21 days'
+           ORDER BY last_watched_at DESC
+           LIMIT 500`,
+          whParams
         ),
         pool.query(
-          `SELECT cs.creator_id, u.id AS resolved_id, u.telegram_user_id
-           FROM creator_subscriptions cs
-           LEFT JOIN app_users u ON (cs.creator_id = u.id OR u.telegram_user_id = cs.creator_id)
-           WHERE cs.subscriber_id = $1
-             AND cs.status = 'active'
-             AND (cs.expires_at IS NULL OR cs.expires_at > NOW())`,
-          [viewer.userId]
-        ),
-        pool.query(
-          `SELECT v.category, v.uploader_id
-           FROM likes l
-           JOIN videos v ON v.message_id = l.message_id
-           WHERE l.user_id = $1
-           ORDER BY l.created_at DESC
-           LIMIT 120`,
-          [viewer.userId]
-        ),
-        pool.query(
-          `SELECT v.category, v.uploader_id
-           FROM saves s
-           JOIN videos v ON v.message_id = s.message_id
-           WHERE s.user_id = $1
-           ORDER BY s.created_at DESC
-           LIMIT 120`,
-          [viewer.userId]
+          `SELECT message_id, creator_id, category, reason
+           FROM user_negative_feedback
+           WHERE ${whWhere}
+           ORDER BY created_at DESC
+           LIMIT 500`,
+          whParams
         )
       );
-    } else {
-      queries.push(
-        Promise.resolve({ rows: [] }),
-        Promise.resolve({ rows: [] }),
-        Promise.resolve({ rows: [] }),
-        Promise.resolve({ rows: [] }),
-        Promise.resolve({ rows: [] })
-      );
-    }
 
-    const whParams = [];
-    let whWhere = "";
-    if (viewer.userId && viewer.viewerId) {
-      whParams.push(viewer.userId, viewer.viewerId);
-      whWhere = "(user_id = $1 OR viewer_id = $2)";
-    } else if (viewer.userId) {
-      whParams.push(viewer.userId);
-      whWhere = "user_id = $1";
-    } else {
-      whParams.push(viewer.viewerId);
-      whWhere = "viewer_id = $1";
-    }
+      const [userRes, followsRes, subsRes, likesRes, savesRes, watchRes, negRes] = await Promise.all(queries);
 
-    queries.push(
-      pool.query(
-        `SELECT message_id, creator_id, category, watch_seconds, duration_seconds,
-                completion_rate, completed, watch_count, last_position_seconds, last_watched_at
-         FROM watch_history
-         WHERE ${whWhere}
-           AND last_watched_at >= NOW() - INTERVAL '21 days'
-         ORDER BY last_watched_at DESC
-         LIMIT 500`,
-        whParams
-      ),
-      pool.query(
-        `SELECT message_id, creator_id, category, reason
-         FROM user_negative_feedback
-         WHERE ${whWhere}
-         ORDER BY created_at DESC
-         LIMIT 300`,
-        whParams
-      )
-    );
+      const settings = userRes.rows[0]?.settings || {};
+      if (Array.isArray(settings.preferred_categories)) {
+        profile.preferredCategories = settings.preferred_categories
+          .map((c) => String(c || "").toLowerCase().trim())
+          .filter(Boolean);
+        profile.preferredCategories.forEach((cat) => addWeight(profile.categoryWeights, cat, 16));
+      }
+      profile.onboardingCompleted = Boolean(settings.onboarding_completed);
 
-    const [userRes, followsRes, subsRes, likesRes, savesRes, watchRes, negRes] = await Promise.all(queries);
-
-    const settings = userRes.rows[0]?.settings || {};
-    if (Array.isArray(settings.preferred_categories)) {
-      profile.preferredCategories = settings.preferred_categories
-        .map((c) => String(c || "").toLowerCase().trim())
-        .filter(Boolean);
-      profile.preferredCategories.forEach((cat) => addWeight(profile.categoryWeights, cat, 16));
-    }
-    profile.onboardingCompleted = Boolean(settings.onboarding_completed);
-
-    followsRes.rows.forEach((r) => {
-      if (r.creator_id) profile.followedCreatorIds.add(String(r.creator_id));
-      if (r.resolved_id) profile.followedCreatorIds.add(String(r.resolved_id));
-      if (r.telegram_user_id) profile.followedCreatorIds.add(String(r.telegram_user_id));
-    });
-
-    subsRes.rows.forEach((r) => {
-      if (r.creator_id) profile.subscribedCreatorIds.add(String(r.creator_id));
-      if (r.resolved_id) profile.subscribedCreatorIds.add(String(r.resolved_id));
-      if (r.telegram_user_id) profile.subscribedCreatorIds.add(String(r.telegram_user_id));
-    });
-
-    likesRes.rows.forEach((r) => {
-      addWeight(profile.categoryWeights, r.category, 3);
-      if (r.uploader_id) addWeight(profile.creatorAffinityWeights, r.uploader_id, 4);
-    });
-
-    savesRes.rows.forEach((r) => {
-      addWeight(profile.categoryWeights, r.category, 4);
-      if (r.uploader_id) addWeight(profile.creatorAffinityWeights, r.uploader_id, 5);
-    });
-
-    watchRes.rows.forEach((w) => {
-      const comp = Number(w.completion_rate || 0);
-      const sec = Number(w.watch_seconds || 0);
-      profile.watchedMap.set(String(w.message_id), {
-        lastPosition: Number(w.last_position_seconds || 0),
-        completionRate: comp,
-        completed: Boolean(w.completed),
-        watchCount: Number(w.watch_count || 1)
+      followsRes.rows.forEach((r) => {
+        if (r.creator_id) profile.followedCreatorIds.add(String(r.creator_id));
+        if (r.resolved_id) profile.followedCreatorIds.add(String(r.resolved_id));
+        if (r.telegram_user_id) profile.followedCreatorIds.add(String(r.telegram_user_id));
       });
 
-      if (w.completed || comp >= 0.7 || sec >= 20) {
-        addWeight(profile.categoryWeights, w.category, 3.5);
-        if (w.creator_id) addWeight(profile.creatorAffinityWeights, w.creator_id, 4);
-      } else if (comp >= 0.35 || sec >= 8) {
-        addWeight(profile.categoryWeights, w.category, 1.5);
-        if (w.creator_id) addWeight(profile.creatorAffinityWeights, w.creator_id, 1.5);
-      } else if (comp > 0 && comp < 0.14 && sec < 2.2) {
-        addWeight(profile.negativeCategoryWeights, w.category, 1.5);
-        if (w.creator_id) addWeight(profile.negativeCreatorWeights, w.creator_id, 3);
-      }
-    });
+      subsRes.rows.forEach((r) => {
+        if (r.creator_id) profile.subscribedCreatorIds.add(String(r.creator_id));
+        if (r.resolved_id) profile.subscribedCreatorIds.add(String(r.resolved_id));
+        if (r.telegram_user_id) profile.subscribedCreatorIds.add(String(r.telegram_user_id));
+      });
 
-    negRes.rows.forEach((n) => {
-      if (n.message_id) profile.negativeMessageIds.add(String(n.message_id));
-      addWeight(profile.negativeCategoryWeights, n.category, 5);
-      if (n.creator_id) addWeight(profile.negativeCreatorWeights, n.creator_id, 14);
-    });
-  } catch (err) {
-    console.warn("[AFFINITY PROFILE NOTICE]", err.message);
-  }
+      likesRes.rows.forEach((r) => {
+        addWeight(profile.categoryWeights, r.category, 3);
+        if (r.uploader_id) addWeight(profile.creatorAffinityWeights, r.uploader_id, 4);
+      });
 
-  return profile;
+      savesRes.rows.forEach((r) => {
+        addWeight(profile.categoryWeights, r.category, 4);
+        if (r.uploader_id) addWeight(profile.creatorAffinityWeights, r.uploader_id, 5);
+      });
+
+      watchRes.rows.forEach((w) => {
+        const comp = Number(w.completion_rate || 0);
+        const sec = Number(w.watch_seconds || 0);
+        profile.watchedMap.set(String(w.message_id), {
+          lastPosition: Number(w.last_position_seconds || 0),
+          completionRate: comp,
+          completed: Boolean(w.completed),
+          watchCount: Number(w.watch_count || 1)
+        });
+
+        if (w.completed || comp >= 0.7 || sec >= 20) {
+          addWeight(profile.categoryWeights, w.category, 3.5);
+          if (w.creator_id) addWeight(profile.creatorAffinityWeights, w.creator_id, 4);
+        } else if (comp >= 0.35 || sec >= 8) {
+          addWeight(profile.categoryWeights, w.category, 1.5);
+          if (w.creator_id) addWeight(profile.creatorAffinityWeights, w.creator_id, 1.5);
+        } else if (comp > 0 && comp < 0.14 && sec < 2.2) {
+          addWeight(profile.negativeCategoryWeights, w.category, 1.5);
+          if (w.creator_id) addWeight(profile.negativeCreatorWeights, w.creator_id, 3);
+        }
+      });
+
+      negRes.rows.forEach((n) => {
+        if (n.message_id) profile.negativeMessageIds.add(String(n.message_id));
+        addWeight(profile.negativeCategoryWeights, n.category, 5);
+        if (n.creator_id) addWeight(profile.negativeCreatorWeights, n.creator_id, 14);
+      });
+
+      const latestEpoch = viewerCacheEpoch.get(cacheKey) || 0;
+      setBoundedMap(
+        affinityCache,
+        cacheKey,
+        { createdAt: Date.now(), epoch: latestEpoch, profile },
+        MAX_AFFINITY_CACHE
+      );
+    } catch (err) {
+      console.warn("[AFFINITY PROFILE NOTICE]", err.message);
+    } finally {
+      inFlightMap.delete(cacheKey);
+    }
+    return profile;
+  })();
+
+  inFlightMap.set(cacheKey, loadPromise);
+  return loadPromise;
 }
 
 export async function attachWatchStateToVideos(pool, viewer, videos) {
@@ -466,67 +538,98 @@ export async function getPersonalizedForYouVideos(
       ? `(${VIDEO_SAFE_SQL})`
       : `(v.is_community IS NOT TRUE AND ${VIDEO_SAFE_SQL})`;
 
-  const params = [];
-  let whereParts = [`WHERE ${communityCondition}`];
-  if (hasCategory) {
-    params.push(category);
-    whereParts.push(`AND (v.category = $${params.length} OR ($${params.length} = 'amateurs' AND v.category = 'amateur'))`);
-  }
-  const negSql = buildNegativeFeedbackClause(viewer, params, "v");
-  if (negSql) whereParts.push(negSql);
+  const candidateLimit = Math.max(520, offset + limit * 8);
+  const candCacheKey = `${category || "all"}:${isCommunity ? 1 : 0}:${candidateLimit}`;
+  const candCache = getPoolScopedMap(candidateCacheByPool, pool);
+  const candInFlight = getPoolScopedMap(candidateInFlightByPool, pool);
 
-  const candidateLimit = Math.max(420, offset + limit * 8);
-  params.push(seed || "default", candidateLimit);
-  const seedIdx = params.length - 1;
-  const limitIdx = params.length;
+  let candidateRows;
+  const cachedCand = candCache.get(candCacheKey);
+  if (cachedCand && Date.now() - cachedCand.createdAt < CANDIDATE_POOL_TTL_MS) {
+    candidateRows = cachedCand.rows;
+  } else if (candInFlight.has(candCacheKey)) {
+    candidateRows = await candInFlight.get(candCacheKey);
+  } else {
+    const params = [];
+    const whereParts = [`WHERE ${communityCondition}`];
+    if (hasCategory) {
+      params.push(category);
+      whereParts.push(`AND (v.category = $${params.length} OR ($${params.length} = 'amateurs' AND v.category = 'amateur'))`);
+    }
+    params.push(candidateLimit);
+    const limitIdx = params.length;
 
-  // Fetch an author-balanced candidate window so prolific creators cannot drown out smaller/new creators
-  const candidateQuery = `
-    WITH DistinctVideos AS (
+    // Fetch a shared author-balanced candidate window with narrow CTE projection and indexed splits
+    const candidateQuery = `
+      WITH DistinctVideos AS (
+        SELECT
+          v.id,
+          v.uploader_id,
+          v.views,
+          v.likes_count,
+          v.saves_count,
+          v.comments_count,
+          v.created_at,
+          ROW_NUMBER() OVER(
+            PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+            ORDER BY v.created_at ASC
+          ) AS rn,
+          COUNT(*) OVER(
+            PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+          ) AS group_count
+        FROM videos v
+        ${whereParts.join(" ")}
+      ),
+      AuthorBalanced AS (
+        SELECT *,
+          ROW_NUMBER() OVER(
+            PARTITION BY COALESCE(uploader_id, 0)
+            ORDER BY
+              (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
+              (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
+              id DESC
+          ) AS author_rn
+        FROM DistinctVideos
+        WHERE rn = 1
+      ),
+      CandidatePool AS (
+        SELECT id, group_count
+        FROM AuthorBalanced
+        ORDER BY
+          author_rn ASC,
+          (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
+          (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
+          id DESC
+        LIMIT $${limitIdx}
+      )
       SELECT v.*,
-        ROW_NUMBER() OVER(
-          PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
-          ORDER BY v.created_at ASC
-        ) AS rn,
-        COUNT(*) OVER(
-          PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
-        ) AS group_count
-      FROM videos v
-      ${whereParts.join(" ")}
-    ),
-    AuthorBalanced AS (
-      SELECT *,
-        ROW_NUMBER() OVER(
-          PARTITION BY COALESCE(uploader_id::text, '0')
-          ORDER BY
-            (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
-            (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
-            MD5(id::text || $${seedIdx}) ASC
-        ) AS author_rn
-      FROM DistinctVideos
-      WHERE rn = 1
-    ),
-    CandidatePool AS (
-      SELECT * FROM AuthorBalanced
-      ORDER BY
-        author_rn ASC,
-        (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
-        (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
-        MD5(id::text || $${seedIdx}) ASC
-      LIMIT $${limitIdx}
-    )
-    SELECT c.*,
-      COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
-      COALESCE(au.username, u.username, 'creator') AS uploader_handle,
-      COALESCE(au.avatar_url, '') AS avatar_url,
-      COALESCE(au.is_verified, TRUE) AS is_verified,
-      COALESCE(au.subscription_price, 0) AS subscription_price
-    FROM CandidatePool c
-    LEFT JOIN users u ON c.uploader_id = u.user_id
-    LEFT JOIN app_users au ON (c.uploader_id::text = au.id::text OR c.uploader_id::text = au.telegram_user_id::text)
-  `;
+        c.group_count,
+        COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+        COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+        COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+        COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
+        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+      FROM CandidatePool c
+      JOIN videos v ON v.id = c.id
+      LEFT JOIN users u ON v.uploader_id = u.user_id
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+    `;
 
-  const candidatesRes = await pool.query(candidateQuery, params);
+    const fetchPromise = pool.query(candidateQuery, params)
+      .then((res) => {
+        const rows = res.rows || [];
+        setBoundedMap(candCache, candCacheKey, { createdAt: Date.now(), rows }, 32);
+        return rows;
+      })
+      .finally(() => {
+        candInFlight.delete(candCacheKey);
+      });
+
+    candInFlight.set(candCacheKey, fetchPromise);
+    candidateRows = await fetchPromise;
+  }
+
   const nowMs = Date.now();
 
   // Compute personalized hybrid score for each candidate
@@ -546,7 +649,9 @@ export async function getPersonalizedForYouVideos(
       .map(([c]) => c)
   );
 
-  const scored = candidatesRes.rows.map((row) => {
+  const scored = candidateRows
+    .filter((row) => !profile.negativeMessageIds.has(String(row.message_id || "")))
+    .map((row) => {
     const cat = String(row.category || "").toLowerCase().trim();
     const creatorKey = row.uploader_id ? String(row.uploader_id) : "";
     const msgId = String(row.message_id || "");
@@ -969,15 +1074,16 @@ export function createPersonalizationRouter({ pool, jwtSecret, mapVideoToRespons
                 lh.completion_rate,
                 lh.completed AS watch_completed,
                 lh.duration_seconds,
-                COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
-                COALESCE(au.username, u.username, 'creator') AS uploader_handle,
-                COALESCE(au.avatar_url, '') AS avatar_url,
-                COALESCE(au.is_verified, TRUE) AS is_verified,
-                COALESCE(au.subscription_price, 0) AS subscription_price
+                COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+                COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+                COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+                COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
+                COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
          FROM LatestHistory lh
          JOIN videos v ON v.message_id = lh.message_id
          LEFT JOIN users u ON v.uploader_id = u.user_id
-         LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+         LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+         LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
          WHERE ${VIDEO_SAFE_SQL}
          ORDER BY lh.last_watched_at DESC
          LIMIT $${limitIdx} OFFSET $${offsetIdx}`,

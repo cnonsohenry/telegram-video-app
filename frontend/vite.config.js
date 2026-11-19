@@ -24,8 +24,19 @@ export default defineConfig({
     },
   },
   build: {
-    // 🟢 Optimization for deployment
+    // 🟢 Optimization for deployment: split heavy third-party bundles for faster initial FCP
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('fluid-player')) return 'player-vendor';
+          if (id.includes('@tma.js')) return 'tma-vendor';
+          if (id.includes('lucide-react') || id.includes('react-icons')) return 'icons-vendor';
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('scheduler')) return 'react-vendor';
+        }
+      }
+    }
   }
 })

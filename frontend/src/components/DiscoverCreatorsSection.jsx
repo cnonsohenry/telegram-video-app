@@ -21,36 +21,39 @@ try {
   }
 } catch (e) {}
 
-// Eager background pre-fetch function with 5-minute memory caching
+let inFlightFeaturedPrefetch = null;
+
+// Eager background pre-fetch function with 5-minute memory caching & singleflight deduplication
 export const prefetchFeaturedCreators = async (force = false) => {
   const now = Date.now();
   if (!force && memoryFeaturedCreators && memoryFeaturedCreators.length > 0 && (now - lastPrefetchTime < 5 * 60 * 1000)) {
     return memoryFeaturedCreators;
   }
-  try {
-    const headers = getAuthAndViewerHeaders();
-    const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list?limit=24`, { headers });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.creators && data.creators.length > 0) {
-        lastPrefetchTime = Date.now();
-        memoryFeaturedCreators = data.creators;
-        try {
-          localStorage.setItem("cached_featured_creators", JSON.stringify(data.creators));
-        } catch (e) {}
-        return data.creators;
+  if (!force && inFlightFeaturedPrefetch) {
+    return inFlightFeaturedPrefetch;
+  }
+  inFlightFeaturedPrefetch = (async () => {
+    try {
+      const headers = getAuthAndViewerHeaders();
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list?limit=24`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.creators && data.creators.length > 0) {
+          lastPrefetchTime = Date.now();
+          memoryFeaturedCreators = data.creators;
+          try {
+            localStorage.setItem("cached_featured_creators", JSON.stringify(data.creators));
+          } catch (e) {}
+          return data.creators;
+        }
       }
-    }
-  } catch (e) {}
-  return memoryFeaturedCreators || [];
+    } catch (e) {}
+    return memoryFeaturedCreators || [];
+  })().finally(() => {
+    inFlightFeaturedPrefetch = null;
+  });
+  return inFlightFeaturedPrefetch;
 };
-
-// Immediately prefetch on module load if in browser
-if (typeof window !== "undefined") {
-  setTimeout(() => {
-    prefetchFeaturedCreators();
-  }, 50);
-}
 
 export default function DiscoverCreatorsSection({ 
   creators: initialCreators, 

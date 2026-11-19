@@ -30,58 +30,68 @@ export function StoryProvider({ children }) {
     }
   }, []);
 
-  // 2. Fetch active stories from backend
-  const fetchActiveStories = useCallback(async () => {
-    try {
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/stories/active`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const map = {};
+  const inFlightStoriesRef = React.useRef(null);
 
-        // Support both grouped creators and flat stories array
-        if (Array.isArray(data.creators)) {
-          data.creators.forEach((c) => {
-            if (c.username) {
-              map[String(c.username).toLowerCase().trim()] = c;
-            }
-          });
-        } else if (Array.isArray(data.stories)) {
-          data.stories.forEach((s) => {
-            if (s.username) {
-              const uname = String(s.username).toLowerCase().trim();
-              if (!map[uname]) {
-                map[uname] = {
-                  creator_id: s.creator_id,
-                  username: s.username,
-                  display_name: s.display_name,
-                  avatar_url: s.avatar_url,
-                  is_verified: s.is_verified,
-                  stories: [],
-                  has_viewed_all: true
-                };
+  // 2. Fetch active stories from backend with singleflight deduplication
+  const fetchActiveStories = useCallback(async () => {
+    if (inFlightStoriesRef.current) return inFlightStoriesRef.current;
+    inFlightStoriesRef.current = (async () => {
+      try {
+        const token = localStorage.getItem("token");
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/stories/active`, { headers });
+        if (res.ok) {
+          const data = await res.json();
+          const map = {};
+
+          // Support both grouped creators and flat stories array
+          if (Array.isArray(data.creators)) {
+            data.creators.forEach((c) => {
+              if (c.username) {
+                map[String(c.username).toLowerCase().trim()] = c;
               }
-              map[uname].stories.push(s);
-              if (!s.has_viewed) {
-                map[uname].has_viewed_all = false;
+            });
+          } else if (Array.isArray(data.stories)) {
+            data.stories.forEach((s) => {
+              if (s.username) {
+                const uname = String(s.username).toLowerCase().trim();
+                if (!map[uname]) {
+                  map[uname] = {
+                    creator_id: s.creator_id,
+                    username: s.username,
+                    display_name: s.display_name,
+                    avatar_url: s.avatar_url,
+                    is_verified: s.is_verified,
+                    stories: [],
+                    has_viewed_all: true
+                  };
+                }
+                map[uname].stories.push(s);
+                if (!s.has_viewed) {
+                  map[uname].has_viewed_all = false;
+                }
               }
-            }
-          });
+            });
+          }
+          setStoriesMap(map);
         }
-        setStoriesMap(map);
+      } catch (err) {
+        console.warn("[STORY CONTEXT FETCH NOTICE]", err);
+      } finally {
+        inFlightStoriesRef.current = null;
       }
-    } catch (err) {
-      console.warn("[STORY CONTEXT FETCH NOTICE]", err);
-    }
+    })();
+    return inFlightStoriesRef.current;
   }, []);
 
   useEffect(() => {
     refreshLocalViews();
     fetchActiveStories();
 
-    // Periodic refresh every 60s
-    const interval = setInterval(fetchActiveStories, 60000);
+    // Periodic refresh every 60s (only while tab is visible)
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") fetchActiveStories();
+    }, 60000);
 
     // Refresh on tab visibility
     const handleVisibility = () => {

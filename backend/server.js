@@ -40,7 +40,8 @@ import {
   getUserAffinityProfile,
   getPersonalizedForYouVideos,
   attachWatchStateToVideos,
-  recordSearchQuery
+  recordSearchQuery,
+  invalidateForYouCacheForViewer
 } from "./personalization.js";
 import { avatarUrlCache, avatarBufferCache, purgeAvatarCache } from "./avatarCache.js";
 import pool from "./db.js";
@@ -545,6 +546,17 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id), id DESC)`);
 
       await ensurePersonalizationSchema(pool);
+
+      // Performance indexes eliminating nested-loop seq scans across feeds and joins
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_app_users_id_bigint ON app_users ((id::bigint))`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_app_users_banned_id ON app_users ((id::bigint)) WHERE is_banned = TRUE`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_app_users_banned_tg ON app_users (telegram_user_id) WHERE is_banned = TRUE AND telegram_user_id IS NOT NULL`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_noncomm_created ON videos (created_at DESC) WHERE is_community IS NOT TRUE`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_noncomm_views ON videos (views DESC) WHERE is_community IS NOT TRUE`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_message_id ON videos (message_id)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_likes_user_recent ON likes (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_saves_user_recent ON saves (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_active_expires ON creator_stories (expires_at) WHERE is_active = TRUE`);
       
       console.log("✅ Database initialized (Admins, App_Users, Videos, Transactions, Stories & Interactions)");
 
@@ -1027,6 +1039,8 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
       ]
     );
 
+    activeStoriesBaseCache = null;
+
     console.log(`✅ [STORY] Successfully published 24h status story for @${username} (Expires in 24 hours)`);
     return res.json({
       success: true,
@@ -1042,51 +1056,68 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
   }
 });
 
+let activeStoriesBaseCache = null;
+let activeStoriesBaseInFlight = null;
+const ACTIVE_STORIES_CACHE_TTL_MS = 30 * 1000;
+
+async function getActiveStoriesBaseRows() {
+  if (activeStoriesBaseCache && Date.now() - activeStoriesBaseCache.createdAt < ACTIVE_STORIES_CACHE_TTL_MS) {
+    return activeStoriesBaseCache.rows;
+  }
+  if (activeStoriesBaseInFlight) return activeStoriesBaseInFlight;
+
+  activeStoriesBaseInFlight = pool.query(
+    `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url,
+            s.duration, s.sound_title, s.created_at, s.expires_at,
+            COALESCE(u_id.creator_category, u_un.creator_category) AS creator_category,
+            COALESCE(u_id.telegram_user_id, u_un.telegram_user_id) AS telegram_user_id,
+            COALESCE(u_id.display_name, u_un.display_name, s.username) AS display_name,
+            COALESCE(u_id.avatar_url, u_un.avatar_url, '/assets/default-avatar.png') AS avatar_url,
+            COALESCE(u_id.is_verified, u_un.is_verified, TRUE) AS is_verified
+     FROM creator_stories s
+     LEFT JOIN app_users u_id ON s.creator_id = u_id.id
+     LEFT JOIN app_users u_un ON u_id.id IS NULL AND LOWER(s.username) = LOWER(u_un.username)
+     WHERE s.is_active = TRUE AND s.expires_at > NOW()
+     ORDER BY LOWER(s.username), s.created_at ASC`
+  )
+    .then((r) => {
+      activeStoriesBaseCache = { createdAt: Date.now(), rows: r.rows || [] };
+      return activeStoriesBaseCache.rows;
+    })
+    .finally(() => {
+      activeStoriesBaseInFlight = null;
+    });
+
+  return activeStoriesBaseInFlight;
+}
+
 app.get("/api/stories/active", async (req, res) => {
   try {
     const viewer = resolveViewerIdentity(req, JWT_SECRET);
     const currentUserId = viewer.userId || null;
 
-    let activeRes;
-    if (currentUserId) {
-      activeRes = await pool.query(
-        `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url, 
-                s.duration, s.sound_title, s.created_at, s.expires_at,
-                u.creator_category, u.telegram_user_id,
-                COALESCE(u.display_name, s.username) as display_name,
-                COALESCE(u.avatar_url, '/assets/default-avatar.png') as avatar_url,
-                COALESCE(u.is_verified, TRUE) as is_verified,
-                CASE WHEN v.id IS NOT NULL THEN TRUE ELSE FALSE END as has_viewed
-         FROM creator_stories s
-         LEFT JOIN app_users u ON (s.creator_id = u.id OR LOWER(s.username) = LOWER(u.username))
-         LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $1)
-         WHERE s.is_active = TRUE AND s.expires_at > NOW()
-         ORDER BY LOWER(s.username), s.created_at ASC`,
-        [currentUserId]
-      );
-    } else {
-      activeRes = await pool.query(
-        `SELECT s.id, s.creator_id, s.username, NULL as video_url, s.thumbnail_url, 
-                s.duration, s.sound_title, s.created_at, s.expires_at,
-                u.creator_category, u.telegram_user_id,
-                COALESCE(u.display_name, s.username) as display_name,
-                COALESCE(u.avatar_url, '/assets/default-avatar.png') as avatar_url,
-                COALESCE(u.is_verified, TRUE) as is_verified,
-                FALSE as has_viewed,
-                TRUE as requires_auth
-         FROM creator_stories s
-         LEFT JOIN app_users u ON (s.creator_id = u.id OR LOWER(s.username) = LOWER(u.username))
-         WHERE s.is_active = TRUE AND s.expires_at > NOW()
-         ORDER BY LOWER(s.username), s.created_at ASC`
-      );
-    }
+    const [baseRows, affinity] = await Promise.all([
+      getActiveStoriesBaseRows(),
+      getUserAffinityProfile(pool, viewer)
+    ]);
 
-    const affinity = await getUserAffinityProfile(pool, viewer);
+    let viewedStoryIds = new Set();
+    if (currentUserId && baseRows.length > 0) {
+      const storyIds = baseRows.map((r) => r.id).filter(Boolean);
+      if (storyIds.length > 0) {
+        const viewRes = await pool.query(
+          `SELECT story_id FROM creator_story_views WHERE user_id = $1 AND story_id = ANY($2::INT[])`,
+          [currentUserId, storyIds]
+        );
+        viewedStoryIds = new Set(viewRes.rows.map((r) => r.story_id));
+      }
+    }
 
     // Group stories by creator
     const creatorsMap = {};
-    activeRes.rows.forEach(row => {
+    baseRows.forEach((row) => {
       const uname = String(row.username || '').toLowerCase();
+      const hasViewed = Boolean(currentUserId && viewedStoryIds.has(row.id));
       if (!creatorsMap[uname]) {
         const cidStr = row.creator_id ? String(row.creator_id) : "";
         const tgStr = row.telegram_user_id ? String(row.telegram_user_id) : "";
@@ -1126,16 +1157,16 @@ app.get("/api/stories/active", async (req, res) => {
         username: row.username,
         display_name: row.display_name,
         avatar_url: row.avatar_url,
-        video_url: row.video_url,
+        video_url: currentUserId ? row.video_url : null,
         thumbnail_url: row.thumbnail_url,
         duration: Number(row.duration || 10),
         sound_title: row.sound_title,
         created_at: row.created_at,
         expires_at: row.expires_at,
-        has_viewed: Boolean(row.has_viewed),
-        requires_auth: Boolean(row.requires_auth)
+        has_viewed: hasViewed,
+        requires_auth: !currentUserId
       });
-      if (!row.has_viewed) {
+      if (!hasViewed) {
         creatorsMap[uname].has_viewed_all = false;
       }
     });
@@ -1156,8 +1187,7 @@ app.get("/api/stories/active", async (req, res) => {
 
     return res.json({
       count: sortedCreators.length,
-      creators: sortedCreators,
-      stories: activeRes.rows
+      creators: sortedCreators
     });
   } catch (err) {
     console.error("❌ [ACTIVE STORIES ERROR]", err);
@@ -1909,7 +1939,7 @@ app.get('/embed/:message_id', async (req, res) => {
    HELPER: Universal Content Safety Filter
    Strictly hides deleted, flagged, high-flag, or banned-creator videos across all feeds
 ===================== */
-const VIDEO_SAFE_SQL = `(v.status = 'ready' OR v.status IS NULL) AND (v.status != 'flagged' AND v.status != 'deleted') AND (v.flags_count < 5 OR v.flags_count IS NULL) AND NOT EXISTS (SELECT 1 FROM app_users au_ban WHERE (v.uploader_id::text = au_ban.id::text OR v.uploader_id::text = au_ban.telegram_user_id::text) AND au_ban.is_banned = TRUE)`;
+const VIDEO_SAFE_SQL = `(v.status = 'ready' OR v.status IS NULL) AND (v.status != 'flagged' AND v.status != 'deleted') AND (v.flags_count < 5 OR v.flags_count IS NULL) AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id) AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)`;
 
 /* =====================
    HELPER: Community Content Filter
@@ -2035,10 +2065,68 @@ const interleaveByAuthor = (items, maxConsecutive = 2) => {
 };
 
 /* =====================
-   COUNT CACHE (In-Memory 60s TTL to prevent duplicate table scans)
+   COUNT & SUGGESTION CACHES (In-Memory 5m/3m TTL + singleflight dedup)
 ===================== */
 const countCache = new Map();
-const COUNT_CACHE_TTL = 60 * 1000;
+const countInFlight = new Map();
+const COUNT_CACHE_TTL = 5 * 60 * 1000;
+
+const suggestionPoolCache = new Map();
+const suggestionInFlight = new Map();
+const SUGGESTION_POOL_TTL = 3 * 60 * 1000;
+
+async function getFastSuggestions(isCommunity, category, communityCondition) {
+  const key = `sugg:${isCommunity ? 1 : 0}:${category === "amateurs" || category === "amateur" ? "amateur" : "std"}`;
+  const cached = suggestionPoolCache.get(key);
+  let poolRows;
+  if (cached && Date.now() - cached.timestamp < SUGGESTION_POOL_TTL) {
+    poolRows = cached.rows;
+  } else if (suggestionInFlight.has(key)) {
+    poolRows = await suggestionInFlight.get(key);
+  } else {
+    const q = `
+      WITH RecentSafe AS (
+        SELECT v.id
+        FROM videos v
+        WHERE ${communityCondition}
+        ORDER BY v.created_at DESC
+        LIMIT 80
+      )
+      SELECT v.*,
+        COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+        COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+        COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+      FROM RecentSafe r
+      JOIN videos v ON v.id = r.id
+      LEFT JOIN users u ON v.uploader_id = u.user_id
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+    `;
+    const p = pool.query(q)
+      .then((res) => {
+        const rows = res.rows || [];
+        suggestionPoolCache.set(key, { rows, timestamp: Date.now() });
+        return rows;
+      })
+      .catch((err) => {
+        console.error("Suggest query error:", err);
+        return [];
+      })
+      .finally(() => suggestionInFlight.delete(key));
+    suggestionInFlight.set(key, p);
+    poolRows = await p;
+  }
+
+  if (poolRows.length <= 10) return poolRows;
+  // Pick 10 varied items in O(n) via partial Fisher-Yates shuffle on small cached slice
+  const copy = [...poolRows];
+  for (let i = copy.length - 1; i > 0 && copy.length - i <= 10; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(-10);
+}
 
 app.use(
   "/api",
@@ -2050,6 +2138,10 @@ app.use(
     VIDEO_SAFE_SQL
   })
 );
+
+app.get("/api/health", (req, res) => {
+  res.json({ ok: true, ts: Date.now() });
+});
 
 /* =====================
    List videos
@@ -2086,9 +2178,11 @@ app.get("/api/videos", async (req, res) => {
 
       const affinity = await getUserAffinityProfile(pool, viewer);
       const followedSet = new Set([...affinity.followedCreatorIds, ...affinity.subscribedCreatorIds]);
-      const followedTexts = Array.from(followedSet).filter(Boolean);
+      const followedNums = Array.from(
+        new Set(Array.from(followedSet).map((id) => Number(id)).filter((n) => Number.isFinite(n)))
+      );
 
-      if (followedTexts.length === 0) {
+      if (followedNums.length === 0) {
         return res.json({
           page,
           limit,
@@ -2100,7 +2194,7 @@ app.get("/api/videos", async (req, res) => {
         });
       }
 
-      const fParams = [followedTexts];
+      const fParams = [followedNums];
       const negSql = buildNegativeFeedbackClause(viewer, fParams, "v");
       fParams.push(limit, offset);
       const limIdx = fParams.length - 1;
@@ -2108,7 +2202,9 @@ app.get("/api/videos", async (req, res) => {
 
       const followingQuery = `
         WITH DistinctFollowed AS (
-          SELECT v.*,
+          SELECT
+            v.id,
+            v.created_at,
             ROW_NUMBER() OVER(
               PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
               ORDER BY v.created_at ASC
@@ -2117,22 +2213,25 @@ app.get("/api/videos", async (req, res) => {
               PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
             ) AS group_count
           FROM videos v
-          WHERE v.uploader_id::text = ANY($1::TEXT[])
+          WHERE v.uploader_id = ANY($1::BIGINT[])
             AND ${VIDEO_SAFE_SQL}
             ${negSql}
         ),
         PagedFollowed AS (
-          SELECT * FROM DistinctFollowed WHERE rn = 1 ORDER BY created_at DESC LIMIT $${limIdx} OFFSET $${offIdx}
+          SELECT id, group_count FROM DistinctFollowed WHERE rn = 1 ORDER BY created_at DESC LIMIT $${limIdx} OFFSET $${offIdx}
         )
         SELECT v.*,
-          COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
-          COALESCE(au.username, u.username, 'creator') AS uploader_handle,
-          COALESCE(au.avatar_url, '') AS avatar_url,
-          COALESCE(au.is_verified, TRUE) AS is_verified,
-          COALESCE(au.subscription_price, 0) AS subscription_price
-        FROM PagedFollowed v
+          p.group_count,
+          COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+          COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+          COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+          COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
+          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+        FROM PagedFollowed p
+        JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id
-        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
         ORDER BY v.created_at DESC
       `;
 
@@ -2145,7 +2244,7 @@ app.get("/api/videos", async (req, res) => {
         limit,
         total: enriched.length < limit ? offset + enriched.length : offset + enriched.length + limit,
         hasMore: fRes.rows.length === limit,
-        following_count: followedTexts.length,
+        following_count: followedNums.length,
         videos: enriched,
         suggestions: []
       });
@@ -2242,15 +2341,16 @@ app.get("/api/videos", async (req, res) => {
         )
         SELECT v.*,
           p.group_count,
-          COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-          COALESCE(au.username, u.username, 'creator') as uploader_handle,
-          COALESCE(au.avatar_url, '') as avatar_url,
-          COALESCE(au.is_verified, true) as is_verified,
-          COALESCE(au.subscription_price, 0) as subscription_price
+          COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+          COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+          COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+          COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
+          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
         FROM PagedIds p
         JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id
-        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
         ORDER BY p.rnd ASC
       `;
     } else if (isTrending) {
@@ -2287,24 +2387,29 @@ app.get("/api/videos", async (req, res) => {
 
       query = `
         WITH GroupedVideos AS (
-          SELECT v.*, 
+          SELECT
+            v.id,
+            v.views,
             ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.views DESC) as rn,
             COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
           FROM videos v 
           ${whereParts.join(" ")}
         ),
         PagedVideos AS (
-          SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY views DESC ${limitOffsetPlaceholders}
+          SELECT id, group_count FROM GroupedVideos WHERE rn = 1 ORDER BY views DESC ${limitOffsetPlaceholders}
         )
-        SELECT v.*, 
-          COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-          COALESCE(au.username, u.username, 'creator') as uploader_handle,
-          COALESCE(au.avatar_url, '') as avatar_url,
-          COALESCE(au.is_verified, true) as is_verified,
-          COALESCE(au.subscription_price, 0) as subscription_price
-        FROM PagedVideos v 
+        SELECT v.*,
+          p.group_count,
+          COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+          COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+          COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+          COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
+          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+        FROM PagedVideos p
+        JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id
-        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
         ORDER BY v.views DESC
       `;
     } else {
@@ -2316,31 +2421,77 @@ app.get("/api/videos", async (req, res) => {
       const negSql = buildNegativeFeedbackClause(viewer, queryValues, "v");
       if (negSql) whereParts.push(negSql);
 
-      queryValues.push(limit, offset);
-      const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
-
-      query = `
-        WITH GroupedVideos AS (
-          SELECT v.*, 
-            ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
-            COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
-          FROM videos v 
-          ${whereParts.join(" ")}
-        ),
-        PagedVideos AS (
-          SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC ${limitOffsetPlaceholders}
-        )
-        SELECT v.*, 
-          COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-          COALESCE(au.username, u.username, 'creator') as uploader_handle,
-          COALESCE(au.avatar_url, '') as avatar_url,
-          COALESCE(au.is_verified, true) as is_verified,
-          COALESCE(au.subscription_price, 0) as subscription_price
-        FROM PagedVideos v 
-        LEFT JOIN users u ON v.uploader_id = u.user_id
-        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
-        ORDER BY v.created_at DESC
-      `;
+      // Fast bounded index slice for shallow timeline pages avoids sorting all 24k+ rows on ORDER BY created_at DESC
+      const useFastRecentWindow = offset < 180;
+      if (useFastRecentWindow) {
+        const recentWindowLimit = Math.max(600, (offset + limit) * 8);
+        queryValues.push(recentWindowLimit, limit, offset);
+        const winParam = `$${queryValues.length - 2}`;
+        const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
+        query = `
+          WITH RecentWindow AS (
+            SELECT v.id, v.created_at, v.media_group_id, v.message_id
+            FROM videos v
+            ${whereParts.join(" ")}
+            ORDER BY v.created_at DESC
+            LIMIT ${winParam}
+          ),
+          GroupedVideos AS (
+            SELECT
+              rw.id,
+              rw.created_at,
+              ROW_NUMBER() OVER(PARTITION BY CASE WHEN rw.media_group_id IS NOT NULL AND rw.media_group_id != 'none' THEN rw.media_group_id ELSE rw.message_id END ORDER BY rw.created_at ASC) as rn,
+              COUNT(*) OVER(PARTITION BY CASE WHEN rw.media_group_id IS NOT NULL AND rw.media_group_id != 'none' THEN rw.media_group_id ELSE rw.message_id END) as group_count
+            FROM RecentWindow rw
+          ),
+          PagedVideos AS (
+            SELECT id, group_count FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC ${limitOffsetPlaceholders}
+          )
+          SELECT v.*,
+            p.group_count,
+            COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+            COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+            COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+            COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
+            COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+          FROM PagedVideos p
+          JOIN videos v ON v.id = p.id
+          LEFT JOIN users u ON v.uploader_id = u.user_id
+          LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+          LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+          ORDER BY v.created_at DESC
+        `;
+      } else {
+        queryValues.push(limit, offset);
+        const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
+        query = `
+          WITH GroupedVideos AS (
+            SELECT
+              v.id,
+              v.created_at,
+              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
+              COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
+            FROM videos v
+            ${whereParts.join(" ")}
+          ),
+          PagedVideos AS (
+            SELECT id, group_count FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC ${limitOffsetPlaceholders}
+          )
+          SELECT v.*,
+            p.group_count,
+            COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+            COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+            COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+            COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
+            COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+          FROM PagedVideos p
+          JOIN videos v ON v.id = p.id
+          LEFT JOIN users u ON v.uploader_id = u.user_id
+          LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+          LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+          ORDER BY v.created_at DESC
+        `;
+      }
     }
 
     let countPromise;
@@ -2368,39 +2519,25 @@ app.get("/api/videos", async (req, res) => {
       const cachedCount = countCache.get(cacheKey);
       if (cachedCount && (now - cachedCount.timestamp < COUNT_CACHE_TTL)) {
         countPromise = Promise.resolve(cachedCount.total);
+      } else if (countInFlight.has(cacheKey)) {
+        countPromise = countInFlight.get(cacheKey);
       } else {
-        countPromise = pool.query(countQuery, countValues).then(res => {
+        const p = pool.query(countQuery, countValues).then(res => {
           const total = Number(res.rows[0]?.count || 0);
           countCache.set(cacheKey, { total, timestamp: Date.now() });
           return total;
         }).catch(err => {
           console.error("Count query error:", err);
           return 0;
-        });
+        }).finally(() => countInFlight.delete(cacheKey));
+        countInFlight.set(cacheKey, p);
+        countPromise = p;
       }
     }
 
     let suggestPromise;
     if (page === 1 && !isRandom) {
-      const suggestQuery = `
-        WITH RandomVideos AS (
-          SELECT * FROM videos v
-          WHERE ${communityCondition}
-          ORDER BY RANDOM() LIMIT 10
-        )
-        SELECT v.*, 
-          COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-          COALESCE(au.username, u.username, 'creator') as uploader_handle,
-          COALESCE(au.avatar_url, '') as avatar_url,
-          COALESCE(au.subscription_price, 0) as subscription_price
-        FROM RandomVideos v 
-        LEFT JOIN users u ON v.uploader_id = u.user_id 
-        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
-      `;
-      suggestPromise = pool.query(suggestQuery).then(res => res.rows).catch(err => {
-        console.error("Suggest query error:", err);
-        return [];
-      });
+      suggestPromise = getFastSuggestions(isCommunity, category, communityCondition);
     } else {
       suggestPromise = Promise.resolve([]);
     }
@@ -2451,8 +2588,8 @@ app.get("/api/community/videos", async (req, res) => {
     let queryValues = [limit, offset];
     let countValues = [];
     if (q) {
-      searchJoin = "LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)";
-      searchClause = "AND (v.caption ILIKE $3 OR au.username ILIKE $3 OR au.display_name ILIKE $3)";
+      searchJoin = "LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id";
+      searchClause = "AND (v.caption ILIKE $3 OR COALESCE(au_id.username, au_tg.username) ILIKE $3 OR COALESCE(au_id.display_name, au_tg.display_name) ILIKE $3)";
       queryValues = [limit, offset, `%${q}%`];
       countValues = [`%${q}%`];
     }
@@ -2485,15 +2622,16 @@ app.get("/api/community/videos", async (req, res) => {
       )
       SELECT v.*,
         p.group_count,
-        COALESCE(au.display_name, au.username, u.username, 'Creator') as uploader_name,
-        COALESCE(au.username, u.username, 'creator') as uploader_handle,
-        COALESCE(au.avatar_url, '') as avatar_url,
-        COALESCE(au.is_verified, true) as is_verified,
-        COALESCE(au.subscription_price, 0) as subscription_price
+        COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Creator') as uploader_name,
+        COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+        COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+        COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
+        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM PagedCommunity p
       JOIN videos v ON v.id = p.id
       LEFT JOIN users u ON v.uploader_id = u.user_id
-      LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
       ORDER BY v.created_at DESC
     `;
 
@@ -2506,9 +2644,10 @@ app.get("/api/community/videos", async (req, res) => {
       const countQuery = q
         ? `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
            FROM videos v
-           LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+           LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+           LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
            WHERE ${IS_COMMUNITY_SQL}
-           AND (v.caption ILIKE $1 OR au.username ILIKE $1 OR au.display_name ILIKE $1)`
+           AND (v.caption ILIKE $1 OR COALESCE(au_id.username, au_tg.username) ILIKE $1 OR COALESCE(au_id.display_name, au_tg.display_name) ILIKE $1)`
         : `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
            FROM videos v
            WHERE ${IS_COMMUNITY_SQL}`;
@@ -2814,14 +2953,15 @@ app.get("/api/video/details", async (req, res) => {
 
     const result = await pool.query(`
       SELECT v.chat_id, v.message_id, v.caption, v.views, v.uploader_id, v.category, v.cloudflare_id,
-             COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-             COALESCE(au.username, u.username, 'creator') as uploader_handle,
-             COALESCE(au.avatar_url, '') as avatar_url,
-             COALESCE(au.is_verified, TRUE) as is_verified,
-             COALESCE(au.subscription_price, 0) as subscription_price
+             COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+             COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+             COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+             COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
+             COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM videos v 
       LEFT JOIN users u ON v.uploader_id = u.user_id 
-      LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
       WHERE v.message_id = $1 LIMIT 1
     `, [message_id]);
 
@@ -2982,19 +3122,22 @@ app.post("/api/interactions/like", authenticateToken, requireEmailVerified, asyn
     if (existing.rows.length > 0) {
       await pool.query("DELETE FROM likes WHERE id=$1", [existing.rows[0].id]);
       await pool.query("UPDATE videos SET likes_count = GREATEST(likes_count - 1, 0) WHERE message_id=$1", [message_id]);
+      invalidateForYouCacheForViewer({ userId: user_id });
       res.json({ liked: false });
     } else {
       await pool.query("INSERT INTO likes (user_id, message_id) VALUES ($1, $2)", [user_id, message_id]);
       await pool.query("UPDATE videos SET likes_count = likes_count + 1 WHERE message_id=$1", [message_id]);
+      invalidateForYouCacheForViewer({ userId: user_id });
       res.json({ liked: true });
 
       Promise.all([
         pool.query("SELECT username, COALESCE(display_name, username) AS display_name FROM app_users WHERE id=$1 LIMIT 1", [user_id]),
         pool.query(
-          `SELECT au.id AS owner_id, v.chat_id, v.caption
+          `SELECT COALESCE(au_id.id, au_tg.id) AS owner_id, v.chat_id, v.caption
            FROM videos v
-           JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
-           WHERE v.message_id = $1 LIMIT 1`,
+           LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+           LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+           WHERE v.message_id = $1 AND COALESCE(au_id.id, au_tg.id) IS NOT NULL LIMIT 1`,
           [message_id]
         )
       ]).then(([actorRes, ownerRes]) => {
@@ -3027,10 +3170,12 @@ app.post("/api/interactions/save", authenticateToken, requireEmailVerified, asyn
     if (existing.rows.length > 0) {
       await pool.query("DELETE FROM saves WHERE id=$1", [existing.rows[0].id]);
       await pool.query("UPDATE videos SET saves_count = GREATEST(saves_count - 1, 0) WHERE message_id=$1", [message_id]);
+      invalidateForYouCacheForViewer({ userId: user_id });
       res.json({ saved: false });
     } else {
       await pool.query("INSERT INTO saves (user_id, message_id) VALUES ($1, $2)", [user_id, message_id]);
       await pool.query("UPDATE videos SET saves_count = saves_count + 1 WHERE message_id=$1", [message_id]);
+      invalidateForYouCacheForViewer({ userId: user_id });
       res.json({ saved: true });
     }
   } catch (err) {
@@ -3116,10 +3261,11 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
         }).catch(() => {});
     } else {
       pool.query(
-        `SELECT au.id AS owner_id
+        `SELECT COALESCE(au_id.id, au_tg.id) AS owner_id
          FROM videos v
-         JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
-         WHERE v.message_id = $1 LIMIT 1`,
+         LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+         LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+         WHERE v.message_id = $1 AND COALESCE(au_id.id, au_tg.id) IS NOT NULL LIMIT 1`,
         [message_id]
       ).then((vRes) => {
         const ownerId = vRes.rows[0]?.owner_id;

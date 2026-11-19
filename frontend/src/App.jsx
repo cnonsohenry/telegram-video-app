@@ -1,27 +1,28 @@
-import { useEffect, useState, useCallback, useRef } from "react"; 
+import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
-import Home from "./pages/Home";
-import Explore from "./pages/Explore"; 
-import Profile from "./pages/Profile";
-import AdminDashboard from "./components/AdminDashboard"; 
-import AuthForm from "./components/AuthForm";
-import FullscreenPlayer from "./components/FullscreenPlayer"; 
-import PaywallModal from "./components/PaywallModal"; 
-import LegalPages from "./pages/LegalPages"; 
-import CommentSectionModal from "./components/CommentSectionModal"; 
-import CreatorProfileModal from "./components/CreatorProfileModal";
 import AppToast from "./components/AppToast";
-import ConfirmDialogModal from "./components/ConfirmDialogModal";
-import ShareSheetModal from "./components/ShareSheetModal";
-import LoginPromptModal from "./components/LoginPromptModal";
-import EmailVerificationModal from "./components/EmailVerificationModal";
-import DiscoverCreatorsModal from "./components/DiscoverCreatorsModal";
-import MessagesModal from "./components/MessagesModal";
-import NotificationsModal from "./components/NotificationsModal";
-import InterestOnboardingModal from "./components/InterestOnboardingModal";
 import DirectMessageIcon from "./components/DirectMessageIcon";
 import { useAdZapper } from "./hooks/useAdZapper";
 import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
+
+const Home = lazy(() => import("./pages/Home"));
+const Explore = lazy(() => import("./pages/Explore"));
+const Profile = lazy(() => import("./pages/Profile"));
+const AdminDashboard = lazy(() => import("./components/AdminDashboard"));
+const AuthForm = lazy(() => import("./components/AuthForm"));
+const FullscreenPlayer = lazy(() => import("./components/FullscreenPlayer"));
+const PaywallModal = lazy(() => import("./components/PaywallModal"));
+const LegalPages = lazy(() => import("./pages/LegalPages"));
+const CommentSectionModal = lazy(() => import("./components/CommentSectionModal"));
+const CreatorProfileModal = lazy(() => import("./components/CreatorProfileModal"));
+const ConfirmDialogModal = lazy(() => import("./components/ConfirmDialogModal"));
+const ShareSheetModal = lazy(() => import("./components/ShareSheetModal"));
+const LoginPromptModal = lazy(() => import("./components/LoginPromptModal"));
+const EmailVerificationModal = lazy(() => import("./components/EmailVerificationModal"));
+const DiscoverCreatorsModal = lazy(() => import("./components/DiscoverCreatorsModal"));
+const MessagesModal = lazy(() => import("./components/MessagesModal"));
+const NotificationsModal = lazy(() => import("./components/NotificationsModal"));
+const InterestOnboardingModal = lazy(() => import("./components/InterestOnboardingModal"));
 
 import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "./utils/subscription";
@@ -157,6 +158,11 @@ export default function App() {
     }
     return "100dvh";
   });
+
+  const [visitedTabs, setVisitedTabs] = useState(() => ({ [activeTab]: true }));
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
 
   // 🟢 1. Track the active tab in a Ref so our callbacks can check it without re-rendering
   const activeTabRef = useRef(activeTab);
@@ -1470,15 +1476,19 @@ export default function App() {
           opacity: activeTab === "home" ? 1 : 0,
           pointerEvents: activeTab === "home" ? "auto" : "none"
         }}>
-          <Home 
-            user={user} 
-            isActive={activeTab === "home"}
-            onProfileClick={() => handleTabSwitch("profile")}
-            setHideFooter={handleHomeHideFooter} // 🟢 UPDATED
-            setActiveVideo={handleSetActiveVideo}
-            setShowPaywall={handleSetShowPaywall} 
-            onCreatorClick={handleOpenCreator}
-          />
+          {(visitedTabs.home || activeTab === "home") && (
+            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+              <Home 
+                user={user} 
+                isActive={activeTab === "home"}
+                onProfileClick={() => handleTabSwitch("profile")}
+                setHideFooter={handleHomeHideFooter} // 🟢 UPDATED
+                setActiveVideo={handleSetActiveVideo}
+                setShowPaywall={handleSetShowPaywall} 
+                onCreatorClick={handleOpenCreator}
+              />
+            </Suspense>
+          )}
         </div>
 
         <div style={isMobileViewport ? {
@@ -1490,18 +1500,22 @@ export default function App() {
           opacity: activeTab === "explore" ? 1 : 0,
           pointerEvents: activeTab === "explore" ? "auto" : "none"
         }}>
-          <Explore 
-            user={user} 
-            isActive={activeTab === "explore"}
-            onProfileClick={() => handleTabSwitch("profile")}
-            onNavigateTab={handleTabSwitch}
-            setHideFooter={handleExploreHideFooter} 
-            onVideoClick={handleOpenVideo}
-            onCommentClick={handleOpenComments}
-            onCreatorClick={handleOpenCreator}
-            onOpenDiscoverCreators={handleOpenDiscoverCreators}
-            isAnyModalOpen={!!activeVideo || !!activeCommentVideo || showPaywall || !!activeLegalPage || !!viewingCreator || showDiscoverCreators || activeTab !== "explore"} 
-          />
+          {(visitedTabs.explore || activeTab === "explore") && (
+            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+              <Explore 
+                user={user} 
+                isActive={activeTab === "explore"}
+                onProfileClick={() => handleTabSwitch("profile")}
+                onNavigateTab={handleTabSwitch}
+                setHideFooter={handleExploreHideFooter} 
+                onVideoClick={handleOpenVideo}
+                onCommentClick={handleOpenComments}
+                onCreatorClick={handleOpenCreator}
+                onOpenDiscoverCreators={handleOpenDiscoverCreators}
+                isAnyModalOpen={!!activeVideo || !!activeCommentVideo || showPaywall || !!activeLegalPage || !!viewingCreator || showDiscoverCreators || activeTab !== "explore"} 
+              />
+            </Suspense>
+          )}
         </div>
         
         <div style={isMobileViewport ? {
@@ -1513,38 +1527,44 @@ export default function App() {
           opacity: activeTab === "profile" ? 1 : 0,
           pointerEvents: activeTab === "profile" ? "auto" : "none"
         }}>
-          {isLoggedIn ? (
-            <Profile 
-              user={user} 
-              isActive={activeTab === "profile"}
-              onLogout={onLogout} 
-              setActiveVideo={handleSetActiveVideo} 
-              setHideFooter={handleProfileHideFooter} 
-              setShowPaywall={handleSetShowPaywall} 
-              onUpdateUser={(updated) => setUser(prev => ({ ...prev, ...updated }))}
-              onCreatorClick={handleOpenCreator}
-              onOpenDiscoverCreators={handleOpenDiscoverCreators}
-              onCommentClick={handleOpenComments}
-            />
-          ) : (
-            (activeTab === "profile" && !showAuthModal) ? (
-              <AuthForm 
-                onLoginSuccess={onLoginSuccess} 
-                onClose={() => handleTabSwitch("home")} 
-              />
-            ) : null
+          {(visitedTabs.profile || activeTab === "profile") && (
+            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+              {isLoggedIn ? (
+                <Profile 
+                  user={user} 
+                  isActive={activeTab === "profile"}
+                  onLogout={onLogout} 
+                  setActiveVideo={handleSetActiveVideo} 
+                  setHideFooter={handleProfileHideFooter} 
+                  setShowPaywall={handleSetShowPaywall} 
+                  onUpdateUser={(updated) => setUser(prev => ({ ...prev, ...updated }))}
+                  onCreatorClick={handleOpenCreator}
+                  onOpenDiscoverCreators={handleOpenDiscoverCreators}
+                  onCommentClick={handleOpenComments}
+                />
+              ) : (
+                (activeTab === "profile" && !showAuthModal) ? (
+                  <AuthForm 
+                    onLoginSuccess={onLoginSuccess} 
+                    onClose={() => handleTabSwitch("home")} 
+                  />
+                ) : null
+              )}
+            </Suspense>
           )}
         </div>
       </main>
 
       {activeTab === "admin" && (
-        <AdminDashboard 
-          user={user}
-          onLogout={() => {
-            window.history.replaceState({}, document.title, "/"); 
-            handleTabSwitch("home", true); 
-          }} 
-        />
+        <Suspense fallback={null}>
+          <AdminDashboard 
+            user={user}
+            onLogout={() => {
+              window.history.replaceState({}, document.title, "/"); 
+              handleTabSwitch("home", true); 
+            }} 
+          />
+        </Suspense>
       )}
 
       {activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && !messagesModalState.isOpen && (activeTab !== "profile" || isLoggedIn) && (
@@ -1629,167 +1649,169 @@ export default function App() {
         </nav>
       )}
 
-      {showPaywall && isLoggedIn && (
-        <PaywallModal user={user} onClose={handleClosePaywall} zIndex={paywallZIndex} />
-      )}
+      <Suspense fallback={null}>
+        {showPaywall && isLoggedIn && (
+          <PaywallModal user={user} onClose={handleClosePaywall} zIndex={paywallZIndex} />
+        )}
 
-      {activeLegalPage && (
-        <LegalPages 
-          initialPage={activeLegalPage} 
-          onBack={handleCloseLegal} 
-        />
-      )}
+        {activeLegalPage && (
+          <LegalPages 
+            initialPage={activeLegalPage} 
+            onBack={handleCloseLegal} 
+          />
+        )}
 
-      {activeVideo && (() => {
-        let resolvedNextVideo = null;
-        try {
-          const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
-          if (Array.isArray(list) && list.length > 1) {
-            const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
-            if (idx !== -1) {
-              for (let j = idx + 1; j < list.length; j++) {
-                if (list[j]?.video_url) {
-                  resolvedNextVideo = list[j];
-                  break;
+        {activeVideo && (() => {
+          let resolvedNextVideo = null;
+          try {
+            const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
+            if (Array.isArray(list) && list.length > 1) {
+              const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
+              if (idx !== -1) {
+                for (let j = idx + 1; j < list.length; j++) {
+                  if (list[j]?.video_url) {
+                    resolvedNextVideo = list[j];
+                    break;
+                  }
                 }
               }
             }
-          }
-        } catch (_) {}
-        return (
-          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
-            <FullscreenPlayer 
-              video={activeVideo}
-              nextVideo={resolvedNextVideo}
-              currentUser={user} 
-              onClose={handleCloseVideo} 
-              isDesktop={window.innerWidth > 1024} 
-              onCommentClick={handleOpenComments}
-              onCreatorClick={handleOpenCreator}
-            />
-          </div>
-        );
-      })()}
+          } catch (_) {}
+          return (
+            <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
+              <FullscreenPlayer 
+                video={activeVideo}
+                nextVideo={resolvedNextVideo}
+                currentUser={user} 
+                onClose={handleCloseVideo} 
+                isDesktop={window.innerWidth > 1024} 
+                onCommentClick={handleOpenComments}
+                onCreatorClick={handleOpenCreator}
+              />
+            </div>
+          );
+        })()}
 
-      {/* 🟢 THE FIX: Actually render the Comment Modal when activeCommentVideo is set */}
-      {activeCommentVideo && (
-        <CommentSectionModal 
-          video={activeCommentVideo} 
-          onClose={handleCloseComments} 
-          zIndex={commentZIndex}
+        {/* 🟢 THE FIX: Actually render the Comment Modal when activeCommentVideo is set */}
+        {activeCommentVideo && (
+          <CommentSectionModal 
+            video={activeCommentVideo} 
+            onClose={handleCloseComments} 
+            zIndex={commentZIndex}
+          />
+        )}
+
+        {/* 🌟 DISCOVER CREATORS MODAL */}
+        {showDiscoverCreators && (
+          <DiscoverCreatorsModal 
+            isOpen={showDiscoverCreators}
+            currentUser={user}
+            onClose={handleCloseDiscoverCreators}
+            onCreatorClick={(uname, options) => {
+              handleOpenCreator(uname, options);
+            }}
+            onVideoClick={handleOpenVideo}
+            zIndex={discoverZIndex}
+          />
+        )}
+
+        {/* 🟢 CREATOR PROFILE MODAL */}
+        {viewingCreator && (
+          <CreatorProfileModal 
+            creatorUsername={viewingCreator} 
+            currentUser={user} 
+            autoOpenSubscribe={creatorAutoSubscribe}
+            onClose={handleCloseCreator} 
+            onVideoClick={handleOpenVideo} 
+            setShowPaywall={handleSetShowPaywall} 
+            onSubscriptionUpdated={refreshUser}
+            onCommentClick={handleOpenComments}
+            zIndex={creatorZIndex}
+          />
+        )}
+
+        {/* 🟢 DIRECT MESSAGES MODAL */}
+        {messagesModalState.isOpen && Boolean(isLoggedIn) && (
+          <MessagesModal
+            isOpen={true}
+            initialPartner={messagesModalState.partner}
+            currentUser={user}
+            onClose={handleCloseMessages}
+            onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
+            zIndex={messagesZIndex}
+          />
+        )}
+
+        {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
+        {showNotificationsModal && Boolean(isLoggedIn) && (
+          <NotificationsModal
+            isOpen={true}
+            onClose={() => setShowNotificationsModal(false)}
+            zIndex={notificationsZIndex}
+          />
+        )}
+
+        {/* 🟢 INTERESTS ONBOARDING MODAL */}
+        {showOnboardingModal && Boolean(isLoggedIn) && (
+          <InterestOnboardingModal
+            isOpen={true}
+            user={user}
+            onClose={() => setShowOnboardingModal(false)}
+            onSaved={(updatedSettings) => {
+              setUser((prev) => (prev ? { ...prev, settings: updatedSettings } : prev));
+            }}
+          />
+        )}
+
+        {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
+        <AppToast />
+        <ConfirmDialogModal />
+        <ShareSheetModal />
+
+        {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
+        <LoginPromptModal 
+          isOpen={Boolean(loginPromptAction)} 
+          action={loginPromptAction || "continue"} 
+          onClose={() => setLoginPromptAction(null)} 
+          onLogin={() => {
+            setLoginPromptAction(null);
+            setShowAuthModal(true);
+          }} 
         />
-      )}
 
-      {/* 🌟 DISCOVER CREATORS MODAL */}
-      {showDiscoverCreators && (
-        <DiscoverCreatorsModal 
-          isOpen={showDiscoverCreators}
+        {/* 🟢 APP-NATIVE EMAIL VERIFICATION MODAL */}
+        <EmailVerificationModal
+          isOpen={Boolean(emailVerificationState)}
+          reason={emailVerificationState?.reason || "download"}
+          initialEmail={emailVerificationState?.email || user?.email || ""}
           currentUser={user}
-          onClose={handleCloseDiscoverCreators}
-          onCreatorClick={(uname, options) => {
-            handleOpenCreator(uname, options);
-          }}
-          onVideoClick={handleOpenVideo}
-          zIndex={discoverZIndex}
-        />
-      )}
-
-      {/* 🟢 CREATOR PROFILE MODAL */}
-      {viewingCreator && (
-        <CreatorProfileModal 
-          creatorUsername={viewingCreator} 
-          currentUser={user} 
-          autoOpenSubscribe={creatorAutoSubscribe}
-          onClose={handleCloseCreator} 
-          onVideoClick={handleOpenVideo} 
-          setShowPaywall={handleSetShowPaywall} 
-          onSubscriptionUpdated={refreshUser}
-          onCommentClick={handleOpenComments}
-          zIndex={creatorZIndex}
-        />
-      )}
-
-      {/* 🟢 DIRECT MESSAGES MODAL */}
-      {messagesModalState.isOpen && Boolean(isLoggedIn) && (
-        <MessagesModal
-          isOpen={true}
-          initialPartner={messagesModalState.partner}
-          currentUser={user}
-          onClose={handleCloseMessages}
-          onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
-          zIndex={messagesZIndex}
-        />
-      )}
-
-      {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
-      {showNotificationsModal && Boolean(isLoggedIn) && (
-        <NotificationsModal
-          isOpen={true}
-          onClose={() => setShowNotificationsModal(false)}
-          zIndex={notificationsZIndex}
-        />
-      )}
-
-      {/* 🟢 INTERESTS ONBOARDING MODAL */}
-      {showOnboardingModal && Boolean(isLoggedIn) && (
-        <InterestOnboardingModal
-          isOpen={true}
-          user={user}
-          onClose={() => setShowOnboardingModal(false)}
-          onSaved={(updatedSettings) => {
-            setUser((prev) => (prev ? { ...prev, settings: updatedSettings } : prev));
+          onClose={() => setEmailVerificationState(null)}
+          onVerified={(updatedUser) => {
+            const cb = emailVerificationState?.onVerified;
+            setEmailVerificationState(null);
+            if (cb) cb(updatedUser);
           }}
         />
-      )}
 
-      {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
-      <AppToast />
-      <ConfirmDialogModal />
-      <ShareSheetModal />
-
-      {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
-      <LoginPromptModal 
-        isOpen={Boolean(loginPromptAction)} 
-        action={loginPromptAction || "continue"} 
-        onClose={() => setLoginPromptAction(null)} 
-        onLogin={() => {
-          setLoginPromptAction(null);
-          setShowAuthModal(true);
-        }} 
-      />
-
-      {/* 🟢 APP-NATIVE EMAIL VERIFICATION MODAL */}
-      <EmailVerificationModal
-        isOpen={Boolean(emailVerificationState)}
-        reason={emailVerificationState?.reason || "download"}
-        initialEmail={emailVerificationState?.email || user?.email || ""}
-        currentUser={user}
-        onClose={() => setEmailVerificationState(null)}
-        onVerified={(updatedUser) => {
-          const cb = emailVerificationState?.onVerified;
-          setEmailVerificationState(null);
-          if (cb) cb(updatedUser);
-        }}
-      />
-
-      {/* 🟢 TOP-LEVEL AUTH MODAL (ALWAYS ON TOP OF PLAYERS AND MODALS) */}
-      {showAuthModal && !isLoggedIn && (
-        createPortal(
-          <div 
-            style={{ position: "fixed", inset: 0, zIndex: 1000350 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <AuthForm 
-              onLoginSuccess={(u, t) => {
-                onLoginSuccess(u, t);
-                handleCloseAuthModal();
-              }} 
-              onClose={handleCloseAuthModal} 
-            />
-          </div>,
-          document.body
-        )
-      )}
+        {/* 🟢 TOP-LEVEL AUTH MODAL (ALWAYS ON TOP OF PLAYERS AND MODALS) */}
+        {showAuthModal && !isLoggedIn && (
+          createPortal(
+            <div 
+              style={{ position: "fixed", inset: 0, zIndex: 1000350 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <AuthForm 
+                onLoginSuccess={(u, t) => {
+                  onLoginSuccess(u, t);
+                  handleCloseAuthModal();
+                }} 
+                onClose={handleCloseAuthModal} 
+              />
+            </div>,
+            document.body
+          )
+        )}
+      </Suspense>
       
     </div>
   );

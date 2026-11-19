@@ -964,7 +964,7 @@ function FeedPost({
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                       onDragStart={(e) => e.preventDefault()}
                       poster={item.thumbnail_url} 
-                      preload="metadata" 
+                      preload={isPlaying ? "auto" : (isNear ? "metadata" : "none")} 
                       onLoadedMetadata={handleMediaLoad} 
                     />
                   ) : (
@@ -1164,7 +1164,7 @@ function FeedPost({
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onDragStart={(e) => e.preventDefault()}
                 poster={thumbSrc} 
-                preload={isPlaying ? "auto" : "metadata"} 
+                preload={isPlaying ? "auto" : (isNear ? "metadata" : "none")} 
                 onLoadedMetadata={handleMediaLoad} 
               />
             )}

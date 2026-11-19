@@ -721,23 +721,24 @@ export async function syncTelegramCreators(poolInstance) {
   const db = poolInstance || pool;
   let count = 0;
   try {
-    // 1. Fetch all distinct uploaders from videos & users table
+    // 1. Fetch all distinct uploaders and their top category in a single scan
     const uploadersRes = await db.query(`
-      SELECT DISTINCT 
-        v.uploader_id, 
-        u.username, 
-        u.full_name,
-        (
-          SELECT category 
-          FROM videos v2 
-          WHERE v2.uploader_id = v.uploader_id AND v2.category IS NOT NULL 
-          GROUP BY category 
-          ORDER BY COUNT(*) DESC 
-          LIMIT 1
-        ) as top_category
-      FROM videos v
-      LEFT JOIN users u ON v.uploader_id = u.user_id
-      WHERE v.uploader_id IS NOT NULL
+      WITH TopCats AS (
+        SELECT uploader_id, category,
+               ROW_NUMBER() OVER (PARTITION BY uploader_id ORDER BY COUNT(*) DESC) AS rn
+        FROM videos
+        WHERE uploader_id IS NOT NULL AND category IS NOT NULL
+        GROUP BY uploader_id, category
+      ),
+      DistinctUploaders AS (
+        SELECT DISTINCT uploader_id
+        FROM videos
+        WHERE uploader_id IS NOT NULL
+      )
+      SELECT du.uploader_id, u.username, u.full_name, tc.category AS top_category
+      FROM DistinctUploaders du
+      LEFT JOIN users u ON du.uploader_id = u.user_id
+      LEFT JOIN TopCats tc ON tc.uploader_id = du.uploader_id AND tc.rn = 1
     `);
 
     // Also include any users in users table that might not have videos yet

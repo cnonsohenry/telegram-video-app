@@ -99,7 +99,7 @@ export default function DesktopRightSidebar({
       setInternalHighlightsLoading(true);
       const randomSeed = Math.floor(Math.random() * 9999999);
       const res = await fetch(
-        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=16&seed=${randomSeed}`,
+        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=6&seed=${randomSeed}`,
         { headers: getAuthAndViewerHeaders() }
       );
       if (res.ok) {

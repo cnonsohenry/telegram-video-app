@@ -201,14 +201,15 @@ async function fetchSharedPostsMap(messageRows = []) {
   try {
     const vRes = await pool.query(
       `SELECT v.message_id, v.chat_id, v.caption, v.category, v.views, v.cloudflare_id, v.uploader_id,
-              COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
-              COALESCE(au.username, u.username, 'creator') AS uploader_handle,
-              COALESCE(au.avatar_url, '') AS uploader_avatar,
-              COALESCE(au.is_verified, TRUE) AS uploader_verified
+              COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+              COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+              COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS uploader_avatar,
+              COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS uploader_verified
        FROM videos v
        LEFT JOIN users u ON v.uploader_id = u.user_id
-       LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
-       WHERE v.message_id::text = ANY($1::text[])`,
+       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+       LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+       WHERE v.message_id = ANY($1::text[])`,
       [ids]
     );
     for (const v of vRes.rows) {

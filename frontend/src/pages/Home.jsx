@@ -283,7 +283,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     if (isFetchingPremium.current) return;
     isFetchingPremium.current = true;
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=premium&limit=50&sort=random`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=premium&limit=20&sort=random`, {
         headers: getAuthAndViewerHeaders()
       });
       const data = await res.json();
@@ -302,8 +302,12 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   }, []);
 
   useEffect(() => {
-    fetchMorePremium();
-  }, [fetchMorePremium]);
+    if (!isActive || premiumPool.length > 0) return;
+    const t = setTimeout(() => {
+      fetchMorePremium();
+    }, 600);
+    return () => clearTimeout(t);
+  }, [isActive, premiumPool.length, fetchMorePremium]);
 
   const updateCache = useCallback((category, data) => {
     setCacheOrder(prevOrder => {
@@ -724,7 +728,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   }, [activeGroup, setScrollY]);
 
   useEffect(() => {
-    if (loading || videos.length === 0) return;
+    if (!isActive || loading || videos.length === 0) return;
     const prefetch = async () => {
       const neighbors = [(activeTab + 1) % APP_CONFIG.categories.length, (activeTab - 1 + APP_CONFIG.categories.length) % APP_CONFIG.categories.length];
       for (const idx of neighbors) {
@@ -749,9 +753,9 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
         }
       }
     };
-    const timer = setTimeout(prefetch, 3000);
+    const timer = setTimeout(prefetch, 5000);
     return () => clearTimeout(timer);
-  }, [activeTab, loading, videos, videoCache, updateCache, fetchLimit, trendsTimeframe]);
+  }, [isActive, activeTab, loading, videos, videoCache, updateCache, fetchLimit, trendsTimeframe]);
 
   useEffect(() => {
     const target = isDesktop ? scrollContainerRef.current : window;

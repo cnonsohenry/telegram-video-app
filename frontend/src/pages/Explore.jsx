@@ -25,7 +25,7 @@ import StoryAvatar from "../components/StoryAvatar";
 import DesktopLeftSidebar from "../components/DesktopLeftSidebar";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
 import ActiveStoriesBar from "../components/ActiveStoriesBar";
-import { InstagramSuggestedCreators } from "../components/DiscoverCreatorsSection";
+import { InstagramSuggestedCreators, prefetchFeaturedCreators } from "../components/DiscoverCreatorsSection";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 
@@ -335,11 +335,12 @@ export default function Explore({
   const [highlightLoading, setHighlightLoading] = useState(false);
 
   const fetchHighlights = useCallback(async () => {
+    if (typeof window !== "undefined" && window.innerWidth <= 1024) return;
     try {
       setHighlightLoading(true);
       const randomSeed = Math.floor(Math.random() * 9999999);
       const res = await fetch(
-        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=16&seed=${randomSeed}`,
+        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=6&seed=${randomSeed}`,
         { headers: getAuthAndViewerHeaders() }
       );
       if (res.ok) {
@@ -362,9 +363,30 @@ export default function Explore({
     }
   }, []);
 
+  // Derive desktop sidebar highlights from already-loaded For You feed to avoid duplicate API calls on startup
   useEffect(() => {
-    fetchHighlights();
-  }, [fetchHighlights]);
+    if (typeof window !== "undefined" && window.innerWidth <= 1024) return;
+    if (highlightVideos.length > 0) return;
+    if (forYouFeed.length > 0) {
+      const seen = new Set();
+      const picks = [];
+      for (const v of forYouFeed) {
+        if (!v || !v.thumbnail_url) continue;
+        const id = v.message_id || v.id;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        picks.push(v);
+        if (picks.length >= 4) break;
+      }
+      if (picks.length > 0) {
+        setHighlightVideos(picks);
+        return;
+      }
+    }
+    if (activeTab !== "for_you") {
+      fetchHighlights();
+    }
+  }, [activeTab, forYouFeed, highlightVideos.length, fetchHighlights]);
 
   const handleSelectCategory = (catId) => {
     if (selectedCategory === catId) {
@@ -391,25 +413,16 @@ export default function Explore({
     }
   }, [onOpenDiscoverCreators]);
 
-  const fetchFeaturedCreators = useCallback(async () => {
+  const fetchFeaturedCreators = useCallback(async (force = false) => {
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list`, {
-        headers: getAuthAndViewerHeaders()
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.creators) {
-          // Strictly filter out any web users (gmail, yahoo, hotmail)
-          const tgOnly = data.creators.filter(c => {
-            const email = String(c.email || "").toLowerCase();
-            return !email.includes("@gmail.com") && !email.includes("@yahoo.com") && !email.includes("@hotmail.com");
-          });
-          memoryCachedFeatured = tgOnly;
-          try {
-            sessionStorage.setItem("cached_featured_creators", JSON.stringify(tgOnly));
-          } catch (e) {}
-          setFeaturedCreators(tgOnly);
-        }
+      const creators = await prefetchFeaturedCreators(force);
+      if (Array.isArray(creators) && creators.length > 0) {
+        const tgOnly = creators.filter(c => {
+          const email = String(c.email || "").toLowerCase();
+          return !email.includes("@gmail.com") && !email.includes("@yahoo.com") && !email.includes("@hotmail.com");
+        });
+        memoryCachedFeatured = tgOnly;
+        setFeaturedCreators(tgOnly);
       }
     } catch (e) {}
   }, []);
