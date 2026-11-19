@@ -480,7 +480,7 @@ export async function getPersonalizedForYouVideos(
   const seedIdx = params.length - 1;
   const limitIdx = params.length;
 
-  // Fetch a rich balanced candidate window: high-engagement, recent, and seeded discovery
+  // Fetch an author-balanced candidate window so prolific creators cannot drown out smaller/new creators
   const candidateQuery = `
     WITH DistinctVideos AS (
       SELECT v.*,
@@ -494,10 +494,22 @@ export async function getPersonalizedForYouVideos(
       FROM videos v
       ${whereParts.join(" ")}
     ),
-    CandidatePool AS (
-      SELECT * FROM DistinctVideos
+    AuthorBalanced AS (
+      SELECT *,
+        ROW_NUMBER() OVER(
+          PARTITION BY COALESCE(uploader_id::text, '0')
+          ORDER BY
+            (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
+            (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
+            MD5(id::text || $${seedIdx}) ASC
+        ) AS author_rn
+      FROM DistinctVideos
       WHERE rn = 1
+    ),
+    CandidatePool AS (
+      SELECT * FROM AuthorBalanced
       ORDER BY
+        author_rn ASC,
         (CASE WHEN created_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC,
         (LN(GREATEST(views, 1)) + COALESCE(likes_count, 0) * 2 + COALESCE(saves_count, 0) * 3 + COALESCE(comments_count, 0) * 2) DESC,
         MD5(id::text || $${seedIdx}) ASC
@@ -526,6 +538,13 @@ export async function getPersonalizedForYouVideos(
   profile.creatorAffinityWeights.forEach((val) => {
     if (val > maxCreatorWeight) maxCreatorWeight = val;
   });
+  const topCategorySet = new Set(
+    [...profile.categoryWeights.entries()]
+      .filter(([, w]) => w > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([c]) => c)
+  );
 
   const scored = candidatesRes.rows.map((row) => {
     const cat = String(row.category || "").toLowerCase().trim();
@@ -534,11 +553,13 @@ export async function getPersonalizedForYouVideos(
 
     let score = 0;
 
-    // 1. Follow / VIP subscription affinity
-    const isSubscribed = creatorKey && profile.subscribedCreatorIds.has(creatorKey);
-    const isFollowed = creatorKey && profile.followedCreatorIds.has(creatorKey);
-    if (isSubscribed) score += 38;
-    else if (isFollowed) score += 28;
+    // 1. Discovery-first creator affinity (Following tab owns followed-first; For You highlights new creators)
+    const isSubscribed = Boolean(creatorKey && profile.subscribedCreatorIds.has(creatorKey));
+    const isFollowed = Boolean(creatorKey && profile.followedCreatorIds.has(creatorKey));
+    const isFollowingRelation = isSubscribed || isFollowed;
+    if (!isFollowingRelation) score += 8;
+    else if (isSubscribed) score += 9;
+    else score += 6;
 
     // 2. Category affinity
     const catW = profile.categoryWeights.get(cat) || 0;
@@ -546,10 +567,11 @@ export async function getPersonalizedForYouVideos(
       score += Math.min(30, (catW / maxCatWeight) * 30);
     }
 
-    // 3. Creator behavioral affinity
+    // 3. Creator behavioral affinity (capped tighter on already-followed creators so they don't dominate)
     const crW = creatorKey ? (profile.creatorAffinityWeights.get(creatorKey) || 0) : 0;
     if (crW > 0) {
-      score += Math.min(20, (crW / maxCreatorWeight) * 20);
+      const maxBehavioralBonus = isFollowingRelation ? 4 : 10;
+      score += Math.min(maxBehavioralBonus, (crW / maxCreatorWeight) * maxBehavioralBonus);
     }
 
     // 4. Engagement quality score (likes + saves + comments + views)
@@ -583,38 +605,87 @@ export async function getPersonalizedForYouVideos(
     // 8. Deterministic seeded exploration jitter (keeps infinite scroll pagination stable)
     const jitter = seededUnitHash(row.id, seed) * 14;
     const isWatched = Boolean(watched);
-    const isExploratory = !isFollowed && !isSubscribed && catW <= 0 && !isWatched;
+    const isExploratory =
+      !isFollowingRelation &&
+      !isWatched &&
+      topCategorySet.size > 0 &&
+      (catW <= 0 || !topCategorySet.has(cat));
 
     return {
       row,
+      creatorKey,
       score: score + jitter,
       isWatched,
+      isFollowingRelation,
       isExploratory
     };
   });
 
   scored.sort((a, b) => b.score - a.score);
 
-  // Reserve ~20% diverse/exploratory slots across unseen creators & categories before any already-watched tail
-  const unseenMain = scored.filter((item) => !item.isWatched && !item.isExploratory);
-  const unseenExplore = scored.filter((item) => !item.isWatched && item.isExploratory);
-  const watchedTail = scored.filter((item) => item.isWatched);
-
-  const blended = [];
-  let mIdx = 0;
-  let eIdx = 0;
-  while (mIdx < unseenMain.length || eIdx < unseenExplore.length) {
-    if (blended.length > 0 && blended.length % 5 === 4 && eIdx < unseenExplore.length) {
-      blended.push(unseenExplore[eIdx++].row);
-    } else if (mIdx < unseenMain.length) {
-      blended.push(unseenMain[mIdx++].row);
-    } else if (eIdx < unseenExplore.length) {
-      blended.push(unseenExplore[eIdx++].row);
+  // Progressive per-creator frequency decay so repeated uploads from one creator spread across the feed
+  const creatorRankCounts = new Map();
+  for (const item of scored) {
+    const key = item.creatorKey || `anon_${item.row.id}`;
+    const prevCount = creatorRankCounts.get(key) || 0;
+    creatorRankCounts.set(key, prevCount + 1);
+    if (!item.isWatched && prevCount > 0) {
+      item.score -= prevCount * 28;
     }
   }
-  watchedTail.forEach((item) => blended.push(item.row));
+  scored.sort((a, b) => b.score - a.score);
 
-  const interleaved = interleaveByAuthor(blended, 2);
+  // Separate unseen items into unfollowed discovery, out-of-bubble explore, and followed/subscribed check-ins
+  const unseenDiscovery = [];
+  const unseenExplore = [];
+  const unseenFollowed = [];
+  const watchedTail = [];
+
+  for (const item of scored) {
+    if (item.isWatched) {
+      watchedTail.push(item.row);
+    } else if (item.isFollowingRelation) {
+      unseenFollowed.push(item.row);
+    } else if (item.isExploratory) {
+      unseenExplore.push(item.row);
+    } else {
+      unseenDiscovery.push(item.row);
+    }
+  }
+
+  let dIdx = 0;
+  let eIdx = 0;
+  let fIdx = 0;
+  const pickFrom = (order) => {
+    for (const bucket of order) {
+      if (bucket === "d" && dIdx < unseenDiscovery.length) return unseenDiscovery[dIdx++];
+      if (bucket === "e" && eIdx < unseenExplore.length) return unseenExplore[eIdx++];
+      if (bucket === "f" && fIdx < unseenFollowed.length) return unseenFollowed[fIdx++];
+    }
+    return null;
+  };
+
+  // Discovery-first 10-slot cadence (~70% unfollowed taste, ~10% out-of-bubble explore, ~20% followed/subscribed)
+  // Top slots (0-2) always open with unseen new creators before interleaving followed creators.
+  const unseenBlended = [];
+  while (dIdx < unseenDiscovery.length || eIdx < unseenExplore.length || fIdx < unseenFollowed.length) {
+    const slot = unseenBlended.length % 10;
+    let nextRow = null;
+    if (slot === 3 || slot === 9) {
+      nextRow = pickFrom(["f", "d", "e"]);
+    } else if (slot === 7) {
+      nextRow = pickFrom(["e", "d", "f"]);
+    } else {
+      nextRow = pickFrom(["d", "e", "f"]);
+    }
+    if (!nextRow) break;
+    unseenBlended.push(nextRow);
+  }
+
+  const interleaved = [
+    ...interleaveByAuthor(unseenBlended, 1),
+    ...interleaveByAuthor(watchedTail, 1)
+  ];
   const mappedAll = interleaved.map((v) => mapVideoToResponse(v, apiBaseUrl));
 
   // Save into bounded LRU cache
