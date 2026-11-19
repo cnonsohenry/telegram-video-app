@@ -6,6 +6,7 @@ import { showToast, copyToClipboard, promptLogin, promptEmailVerification, openS
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
+import { submitNotInterested, undoNotInterested } from "../utils/viewer";
 
 export default function PostOptionsModal({
   isOpen,
@@ -118,8 +119,20 @@ export default function PostOptionsModal({
   };
 
   const handleNotInterested = () => {
-    if (onNotInterested) onNotInterested(video);
-    showToast("Got it. We'll show fewer posts like this.", "info");
+    const vid = video;
+    submitNotInterested(vid);
+    if (onNotInterested) onNotInterested(vid);
+    showToast("Got it. We'll show fewer posts like this.", "info", 4200, {
+      actionLabel: "Undo",
+      onAction: async () => {
+        const messageId = vid?.message_id || vid?.id;
+        await undoNotInterested(messageId);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("videoNotInterestedUndo", { detail: vid }));
+        }
+        showToast("Post restored", "info");
+      }
+    });
     handleSafeClose();
   };
 

@@ -161,6 +161,8 @@ const settingsSchema = z.object({
     notif_subs: z.boolean().optional(),
     notif_likes: z.boolean().optional(),
     notif_drops: z.boolean().optional(),
+    preferred_categories: z.array(z.string().max(40)).max(12).optional(),
+    onboarding_completed: z.boolean().optional(),
   })
 });
 

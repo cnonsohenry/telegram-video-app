@@ -22,8 +22,14 @@ import { useScrollLock } from "../utils/scrollLock";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
+import {
+  getPlaybackPrefs,
+  reportWatchProgress,
+  getSavedResumePosition,
+  formatVideoDuration
+} from "../utils/viewer";
 
-export default function FullscreenPlayer({ video, currentUser, onClose, isDesktop, onCommentClick, onCreatorClick }) {
+export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, onCommentClick, onCreatorClick }) {
   const videoRef = useRef(null);
   const containerRef = useRef(null); 
   const hlsRef = useRef(null);
@@ -57,7 +63,14 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
   const [isDragging, setIsDragging] = useState(false); 
   const isDraggingRef = useRef(false);
   const progressBarRef = useRef(null);
-  const [isMuted, setIsMuted] = useState(false); 
+  const [isMuted, setIsMuted] = useState(() => getPlaybackPrefs().muteOnStart);
+  const [resumedFromSec, setResumedFromSec] = useState(0);
+  const didAutoResumeRef = useRef(false);
+  const sessionWatchSecRef = useRef(0);
+  const playStartTsRef = useRef(null);
+  const lastWatchBeaconTsRef = useRef(0);
+  const latestPosRef = useRef(0);
+  const latestDurRef = useRef(Number(video?.duration || 0)); 
   
   // Action States
   const [copied, setCopied] = useState(false); 
@@ -490,7 +503,38 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     setAdState("finished");
   };
 
+  const flushWatchTelemetry = (completed = false, keepalive = false) => {
+    if (!video?.message_id) return;
+    if (playStartTsRef.current) {
+      sessionWatchSecRef.current += Math.max(0, (Date.now() - playStartTsRef.current) / 1000);
+      playStartTsRef.current = isPlaying ? Date.now() : null;
+    }
+    const dur = Number(videoRef.current?.duration || latestDurRef.current || video.duration || 0);
+    const pos = Number(videoRef.current?.currentTime ?? latestPosRef.current ?? 0);
+    if (sessionWatchSecRef.current < 0.8 && !completed && pos < 3) return;
+    reportWatchProgress({
+      message_id: video.message_id,
+      chat_id: video.chat_id,
+      watch_seconds: sessionWatchSecRef.current,
+      duration_seconds: dur,
+      last_position_seconds: pos,
+      completed,
+      keepalive
+    });
+  };
+
+  useEffect(() => {
+    didAutoResumeRef.current = false;
+    setResumedFromSec(0);
+    sessionWatchSecRef.current = 0;
+    playStartTsRef.current = null;
+    lastWatchBeaconTsRef.current = 0;
+    latestPosRef.current = 0;
+    latestDurRef.current = Number(video?.duration || 0);
+  }, [video?.message_id]);
+
   const handleClose = () => {
+    flushWatchTelemetry(false, true);
     if (adVideoRef.current) {
       try { adVideoRef.current.pause(); } catch (_) {}
     }
@@ -499,6 +543,12 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
     }
     onClose();
   };
+
+  useEffect(() => {
+    return () => {
+      flushWatchTelemetry(false, true);
+    };
+  }, [video?.message_id]);
 
   useEffect(() => {
     const videoElement = videoRef.current;
@@ -613,8 +663,15 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
         setIsLoading(false);
       }
       setCurrentTime(videoRef.current.currentTime);
+      latestPosRef.current = videoRef.current.currentTime;
       if (videoRef.current.duration && Number.isFinite(videoRef.current.duration) && videoRef.current.duration !== duration) {
         setDuration(videoRef.current.duration);
+        latestDurRef.current = videoRef.current.duration;
+      }
+      const now = Date.now();
+      if (now - lastWatchBeaconTsRef.current >= 5000) {
+        lastWatchBeaconTsRef.current = now;
+        flushWatchTelemetry(false, false);
       }
     }
   };
@@ -1453,7 +1510,22 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
             }}
             onLoadedMetadata={() => {
               if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
-                setDuration(videoRef.current.duration);
+                const dur = videoRef.current.duration;
+                setDuration(dur);
+                latestDurRef.current = dur;
+                if (!didAutoResumeRef.current && dur >= 30) {
+                  didAutoResumeRef.current = true;
+                  const savedPos = getSavedResumePosition(video.message_id, video.last_position_seconds);
+                  if (savedPos >= 5 && savedPos < dur * 0.9) {
+                    try {
+                      videoRef.current.currentTime = savedPos;
+                      setCurrentTime(savedPos);
+                      latestPosRef.current = savedPos;
+                      setResumedFromSec(savedPos);
+                      setTimeout(() => setResumedFromSec(0), 4500);
+                    } catch (_) {}
+                  }
+                }
               }
             }}
             onWaiting={() => {
@@ -1478,9 +1550,19 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
               setIsLoading(false);
               setIsPlaying(true);
+              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
             }}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
+            onPlay={() => {
+              setIsPlaying(true);
+              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+            }}
+            onPause={() => {
+              setIsPlaying(false);
+              flushWatchTelemetry(false, false);
+            }}
+            onEnded={() => {
+              flushWatchTelemetry(true, false);
+            }}
             onError={(e) => {
               console.warn("[Player] Video error event:", e);
               setIsLoading(false);
@@ -1497,6 +1579,49 @@ export default function FullscreenPlayer({ video, currentUser, onClose, isDeskto
                 WebkitTouchCallout: "none"
             }}
           />
+
+          {adState === "finished" && nextVideo?.video_url && !getPlaybackPrefs().dataSaver && (
+            <video
+              src={nextVideo.video_url}
+              preload="metadata"
+              muted
+              playsInline
+              style={{ display: "none" }}
+            />
+          )}
+
+          {adState === "finished" && resumedFromSec > 0 && (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (videoRef.current) {
+                  videoRef.current.currentTime = 0;
+                  setCurrentTime(0);
+                }
+                setResumedFromSec(0);
+              }}
+              style={{
+                position: "absolute",
+                top: !isDesktop ? "max(74px, env(safe-area-inset-top))" : "24px",
+                left: "50%",
+                transform: "translateX(-50%)",
+                zIndex: 10009,
+                backgroundColor: "rgba(24, 24, 27, 0.9)",
+                backdropFilter: "blur(10px)",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                borderRadius: "9999px",
+                padding: "6px 14px",
+                color: "#f4f4f5",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.45)"
+              }}
+            >
+              Resumed at {formatVideoDuration(resumedFromSec)} · <span style={{ color: "#f43f5e", fontWeight: "700" }}>Restart</span>
+            </div>
+          )}
 
           {adState === "finished" && (
             <>

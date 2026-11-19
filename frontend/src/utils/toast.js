@@ -1,10 +1,16 @@
 // Global App-Native Toast, Confirmation, Share Sheet, and Prompt Utility
 
-export function showToast(message, type = "info", duration = 3200) {
+export function showToast(message, type = "info", duration = 3200, options = {}) {
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("showAppToast", {
-        detail: { message, type, duration }
+        detail: {
+          message,
+          type,
+          duration,
+          actionLabel: options?.actionLabel || null,
+          onAction: typeof options?.onAction === "function" ? options.onAction : null
+        }
       })
     );
   }

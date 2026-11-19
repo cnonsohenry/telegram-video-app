@@ -17,6 +17,8 @@ import LoginPromptModal from "./components/LoginPromptModal";
 import EmailVerificationModal from "./components/EmailVerificationModal";
 import DiscoverCreatorsModal from "./components/DiscoverCreatorsModal";
 import MessagesModal from "./components/MessagesModal";
+import NotificationsModal from "./components/NotificationsModal";
+import InterestOnboardingModal from "./components/InterestOnboardingModal";
 import DirectMessageIcon from "./components/DirectMessageIcon";
 import { useAdZapper } from "./hooks/useAdZapper";
 import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
@@ -26,6 +28,7 @@ import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from
 import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManager";
 import { showToast, promptLogin } from "./utils/toast";
 import { acquireScrollLock, isBackgroundScrollLocked } from "./utils/scrollLock";
+import { claimAnonymousViewer, getAuthAndViewerHeaders } from "./utils/viewer";
 
 export default function App() {
   const [token, setToken] = useState(() => {
@@ -107,6 +110,9 @@ export default function App() {
     messagesModalOpenRef.current = messagesModalState.isOpen;
   }, [messagesModalState.isOpen]);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [notificationsZIndex, setNotificationsZIndex] = useState(1000180);
+  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -229,6 +235,9 @@ export default function App() {
       delete stateData.settingsModal;
       delete stateData.settingsSearch;
       delete stateData.logoutConfirm;
+      delete stateData.notificationsModal;
+      delete stateData.interestOnboarding;
+      setShowNotificationsModal(false);
 
       if (tabName === "home") {
         const cat = stateData.cat || new URLSearchParams(window.location.search).get("cat");
@@ -774,6 +783,20 @@ export default function App() {
       }
     };
 
+    const handleOpenNotificationsEvent = () => {
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        promptLogin("continue");
+        return;
+      }
+      setNotificationsZIndex(getNextZIndex());
+      setShowNotificationsModal(true);
+    };
+
+    const handleOpenOnboardingEvent = () => {
+      setShowOnboardingModal(true);
+    };
+
     window.addEventListener("openCreatorProfile", handleOpenCreatorEvent);
     window.addEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
     window.addEventListener("openDiscoverCreatorsModal", handleOpenDiscoverCreators);
@@ -783,6 +806,8 @@ export default function App() {
     window.addEventListener("openEmailVerification", handleOpenEmailVerification);
     window.addEventListener("openAuthModal", handleOpenAuthModal);
     window.addEventListener("openMessages", handleOpenMessagesEvent);
+    window.addEventListener("openNotifications", handleOpenNotificationsEvent);
+    window.addEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
     window.addEventListener("openSharedVideo", handleOpenSharedVideoEvent);
     return () => {
       window.removeEventListener("openCreatorProfile", handleOpenCreatorEvent);
@@ -795,10 +820,12 @@ export default function App() {
       window.removeEventListener("openSharedVideo", handleOpenSharedVideoEvent);
       window.removeEventListener("openAuthModal", handleOpenAuthModal);
       window.removeEventListener("openMessages", handleOpenMessagesEvent);
+      window.removeEventListener("openNotifications", handleOpenNotificationsEvent);
+      window.removeEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
     };
   }, [handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
 
-  // 🟢 Sync unread direct message count globally across nav & headers
+  // 🟢 Sync unread direct messages & in-app notifications count globally
   useEffect(() => {
     let active = true;
     const syncUnread = async () => {
@@ -807,23 +834,35 @@ export default function App() {
         if (active) {
           setUnreadMessagesCount(0);
           window.__unreadMessagesCount = 0;
+          window.__unreadNotificationsCount = 0;
           window.dispatchEvent(new CustomEvent("unreadMessagesChanged", { detail: { unreadCount: 0 } }));
+          window.dispatchEvent(new CustomEvent("notificationsUnreadChanged", { detail: { unreadCount: 0 } }));
         }
         return;
       }
       try {
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/messages/unread-count`, {
-          headers: { Authorization: `Bearer ${currentToken}` }
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const count = Number(data?.unread_count || 0);
-        if (active) {
+        const [dmRes, notifRes] = await Promise.all([
+          fetch(`${APP_CONFIG.apiUrl}/api/messages/unread-count`, {
+            headers: { Authorization: `Bearer ${currentToken}` }
+          }),
+          fetch(`${APP_CONFIG.apiUrl}/api/notifications/unread-count`, {
+            headers: { Authorization: `Bearer ${currentToken}` }
+          })
+        ]);
+        if (dmRes.ok && active) {
+          const data = await dmRes.json();
+          const count = Number(data?.unread_count || 0);
           setUnreadMessagesCount(count);
           window.__unreadMessagesCount = count;
           window.dispatchEvent(new CustomEvent("unreadMessagesChanged", { detail: { unreadCount: count } }));
         }
-      } catch (e) {}
+        if (notifRes.ok && active) {
+          const nData = await notifRes.json();
+          const nCount = Number(nData?.unread_count || 0);
+          window.__unreadNotificationsCount = nCount;
+          window.dispatchEvent(new CustomEvent("notificationsUnreadChanged", { detail: { unreadCount: nCount } }));
+        }
+      } catch { /* ignore */ }
     };
 
     syncUnread();
@@ -831,11 +870,13 @@ export default function App() {
       if (document.visibilityState === "visible") syncUnread();
     }, 30000);
     window.addEventListener("messagesUnreadUpdated", syncUnread);
+    window.addEventListener("notificationsUpdated", syncUnread);
     window.addEventListener("focus", syncUnread);
     return () => {
       active = false;
       clearInterval(interval);
       window.removeEventListener("messagesUnreadUpdated", syncUnread);
+      window.removeEventListener("notificationsUpdated", syncUnread);
       window.removeEventListener("focus", syncUnread);
     };
   }, [token, user?.id]);
@@ -1236,8 +1277,22 @@ export default function App() {
     setToken(userToken);
     setUser(userData);
     syncVipAdFreeState(userData);
+    claimAnonymousViewer();
     if (userData.settings?.theme) applyTheme(userData.settings.theme);
     window.dispatchEvent(new CustomEvent("refreshUser", { detail: userData }));
+
+    // Trigger lightweight 2-step personalization onboarding once for new/non-onboarded users
+    if (userData?.id && userData?.settings?.onboarding_completed !== true) {
+      const promptKey = `nhm_onboard_prompted_${userData.id}`;
+      if (!localStorage.getItem(promptKey)) {
+        localStorage.setItem(promptKey, "1");
+        setTimeout(() => {
+          if (!viewingCreatorRef.current && !activeVideoRef.current) {
+            setShowOnboardingModal(true);
+          }
+        }, 550);
+      }
+    }
 
     // Never switch tabs away if the user was interacting with a creator profile or watching a video
     if (viewingCreatorRef.current || activeVideoRef.current) {
@@ -1346,8 +1401,7 @@ export default function App() {
         document.querySelectorAll('video').forEach(el => el.pause());
       } catch (_) {}
 
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const headers = getAuthAndViewerHeaders();
 
       if (video.video_url) {
         setActiveVideo({ ...video, video_url: video.video_url });
@@ -1586,18 +1640,36 @@ export default function App() {
         />
       )}
 
-      {activeVideo && (
-        <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
-          <FullscreenPlayer 
-            video={activeVideo}
-            currentUser={user} 
-            onClose={handleCloseVideo} 
-            isDesktop={window.innerWidth > 1024} 
-            onCommentClick={handleOpenComments}
-            onCreatorClick={handleOpenCreator}
-          />
-        </div>
-      )}
+      {activeVideo && (() => {
+        let resolvedNextVideo = null;
+        try {
+          const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
+          if (Array.isArray(list) && list.length > 1) {
+            const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
+            if (idx !== -1) {
+              for (let j = idx + 1; j < list.length; j++) {
+                if (list[j]?.video_url) {
+                  resolvedNextVideo = list[j];
+                  break;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        return (
+          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
+            <FullscreenPlayer 
+              video={activeVideo}
+              nextVideo={resolvedNextVideo}
+              currentUser={user} 
+              onClose={handleCloseVideo} 
+              isDesktop={window.innerWidth > 1024} 
+              onCommentClick={handleOpenComments}
+              onCreatorClick={handleOpenCreator}
+            />
+          </div>
+        );
+      })()}
 
       {/* 🟢 THE FIX: Actually render the Comment Modal when activeCommentVideo is set */}
       {activeCommentVideo && (
@@ -1646,6 +1718,27 @@ export default function App() {
           onClose={handleCloseMessages}
           onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
           zIndex={messagesZIndex}
+        />
+      )}
+
+      {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
+      {showNotificationsModal && Boolean(isLoggedIn) && (
+        <NotificationsModal
+          isOpen={true}
+          onClose={() => setShowNotificationsModal(false)}
+          zIndex={notificationsZIndex}
+        />
+      )}
+
+      {/* 🟢 INTERESTS ONBOARDING MODAL */}
+      {showOnboardingModal && Boolean(isLoggedIn) && (
+        <InterestOnboardingModal
+          isOpen={true}
+          user={user}
+          onClose={() => setShowOnboardingModal(false)}
+          onSaved={(updatedSettings) => {
+            setUser((prev) => (prev ? { ...prev, settings: updatedSettings } : prev));
+          }}
         />
       )}
 

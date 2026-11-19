@@ -13,6 +13,7 @@ import { promptLogin, showToast } from "../utils/toast";
 import { isUserSubscribedToCreator } from "../utils/subscription";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 /**
  * Reusable Desktop Right Sidebar (Twitter/X style: Search, Top Creator, Highlights, Trends, Legal)
@@ -60,9 +61,9 @@ export default function DesktopRightSidebar({
   const fetchFeaturedFallback = useCallback(async () => {
     if (externalFeaturedCreators !== null && externalFeaturedCreators !== undefined) return;
     try {
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list`, { headers });
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list`, {
+        headers: getAuthAndViewerHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         if (data?.creators) {
@@ -97,7 +98,10 @@ export default function DesktopRightSidebar({
     try {
       setInternalHighlightsLoading(true);
       const randomSeed = Math.floor(Math.random() * 9999999);
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=all&sort=random&limit=16&seed=${randomSeed}`);
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=16&seed=${randomSeed}`,
+        { headers: getAuthAndViewerHeaders() }
+      );
       if (res.ok) {
         const data = await res.json();
         if (data?.videos && data.videos.length > 0) {
@@ -170,11 +174,15 @@ export default function DesktopRightSidebar({
     }
   };
 
-  const handleTopicClick = (catId) => {
-    if (onSelectTopic) {
+  const handleTopicClick = (catId, queryTopic = null) => {
+    if (catId && onSelectTopic) {
       onSelectTopic(catId);
-    } else {
+    } else if (!catId && queryTopic && onSearchSubmit) {
+      onSearchSubmit(queryTopic.replace(/^#/, ""));
+    } else if (catId) {
       window.location.href = `/?tab=explore&category=${catId}`;
+    } else if (queryTopic) {
+      window.location.href = `/?tab=explore&q=${encodeURIComponent(queryTopic.replace(/^#/, ""))}`;
     }
   };
 
@@ -200,13 +208,28 @@ export default function DesktopRightSidebar({
     }
   };
 
-  const trendingTopics = [
-    { category: "Entertainment · Trending", topic: "#NaijaKnacks", posts: "24.5K drops", catId: "knacks" },
-    { category: "Trending in Nigeria", topic: "#LagosBaddies", posts: "18.2K drops", catId: "baddies" },
-    { category: "VIP Club · Trending", topic: "#VIPExclusives", posts: "31.9K drops", catId: "premium" },
-    { category: "Campus & College", topic: "#CollegeBabes", posts: "12.4K drops", catId: "college" },
-    { category: "Models · Trending", topic: "#Hotties", posts: "15.7K drops", catId: "hotties" }
-  ];
+  const [liveTrends, setLiveTrends] = useState([
+    { category: "Entertainment · Trending", topic: "#NaijaKnacks", posts: "Trending now", catId: "knacks" },
+    { category: "Trending in Nigeria", topic: "#LagosBaddies", posts: "Popular this week", catId: "baddies" },
+    { category: "VIP Club · Trending", topic: "#VIPExclusives", posts: "Most unlocked", catId: "premium" },
+    { category: "Campus & College", topic: "#CollegeBabes", posts: "Rising fast", catId: "college" },
+    { category: "Models · Trending", topic: "#Hotties", posts: "Hot picks", catId: "hotties" }
+  ]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${APP_CONFIG.apiUrl}/api/trends/live`, { headers: getAuthAndViewerHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.trends) && data.trends.length > 0) {
+          setLiveTrends(data.trends);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [user?.id]);
+
+  const trendingTopics = liveTrends;
 
   return (
     <aside style={{ ...desktopRightRailStyle, ...style }} className="custom-scrollbar">
@@ -613,7 +636,7 @@ export default function DesktopRightSidebar({
           {trendingTopics.map((item) => (
             <div
               key={item.topic}
-              onClick={() => handleTopicClick(item.catId)}
+              onClick={() => handleTopicClick(item.catId, item.query || item.topic)}
               style={desktopTrendItemStyle}
               onMouseEnter={(e) => e.currentTarget.style.background = "rgba(255, 255, 255, 0.03)"}
               onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}

@@ -12,34 +12,30 @@ import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription"; 
 import { showToast, promptLogin } from "../utils/toast"; 
 import { isBackgroundScrollLocked } from "../utils/scrollLock";
+import {
+  getAuthAndViewerHeaders,
+  getInitialHomeCategoryIndex,
+  rememberHomeCategory
+} from "../utils/viewer";
 
 const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
-const CATEGORY_FEED_MODES = ["random", "weekly_best", "recent"];
+const CATEGORY_FEED_MODES = ["for_you", "weekly_best", "recent"];
 
 export default function Home({ user, isActive = true, onProfileClick, setHideFooter, setActiveVideo, setShowPaywall, onCreatorClick }) {
-  // 🟢 Initialize category tab from URL search params (?cat=baddies, ?cat=knacks, etc.) or random default
-  const [activeTab, setActiveTab] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    const catParam = params.get("cat");
-    if (catParam) {
-      const foundIdx = APP_CONFIG.categories.findIndex(c => c.toLowerCase() === catParam.toLowerCase());
-      if (foundIdx !== -1) return foundIdx;
-    }
-    return Math.floor(Math.random() * APP_CONFIG.categories.length);
-  }); 
+  // 🟢 Initialize category tab from URL search params, remembered tab, or user preferred interests
+  const [activeTab, setActiveTab] = useState(() =>
+    getInitialHomeCategoryIndex(APP_CONFIG.categories, user)
+  ); 
   const [trendsTimeframe, setTrendsTimeframe] = useState(() => TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)]);
 
-  // 🟢 Random exploration feed mode for core categories (Knacks, Baddies, Hotties, Amateurs)
-  const [categoryFeedModes, setCategoryFeedModes] = useState(() => {
-    const getRandomMode = () => CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
-    return {
-      knacks: getRandomMode(),
-      baddies: getRandomMode(),
-      hotties: getRandomMode(),
-      amateurs: getRandomMode()
-    };
-  });
+  // 🟢 Personalized default ("for_you") for core categories; reselecting tab cycles modes
+  const [categoryFeedModes, setCategoryFeedModes] = useState(() => ({
+    knacks: "for_you",
+    baddies: "for_you",
+    hotties: "for_you",
+    amateurs: "for_you"
+  }));
 
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [unlockedVideos, setUnlockedVideos] = useState(new Set());
@@ -79,7 +75,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   const categoryForFetch = currentCategory === "trends" 
     ? `${currentCategory}&timeframe=${trendsTimeframe}` 
     : (["knacks", "baddies", "hotties", "amateurs"].includes(currentCategory)
-        ? `${currentCategory}&sort=${categoryFeedModes[currentCategory] || "random"}`
+        ? `${currentCategory}&sort=${categoryFeedModes[currentCategory] || "for_you"}`
         : currentCategory);
 
   const { videos, sidebarSuggestions, loading, loadMore } = useVideos(categoryForFetch, fetchLimit);
@@ -287,7 +283,9 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     if (isFetchingPremium.current) return;
     isFetchingPremium.current = true;
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=premium&limit=50&sort=random`);
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=premium&limit=50&sort=random`, {
+        headers: getAuthAndViewerHeaders()
+      });
       const data = await res.json();
       if (data?.videos && data.videos.length > 0) {
         setPremiumPool(prev => {
@@ -455,6 +453,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     activeCategoryRef.current = index;
     
     const catName = APP_CONFIG.categories[index];
+    rememberHomeCategory(catName);
     if (catName === "trends") {
       const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
       setTrendsTimeframe(newTimeframe);
@@ -607,6 +606,9 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
   const playVideo = async (video) => {
     try {
+      if (typeof window !== "undefined") {
+        window.__activeVideoPlaylist = actualVideosToDisplay;
+      }
       try {
         document.querySelectorAll('video').forEach(el => el.pause());
       } catch (_) {}
@@ -735,8 +737,10 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
               prefetchUrl += `&sort=random`;
             } else if (cat === "trends") {
               prefetchUrl += `&sort=trending`;
+            } else {
+              prefetchUrl += `&sort=for_you`;
             }
-            const res = await fetch(prefetchUrl);
+            const res = await fetch(prefetchUrl, { headers: getAuthAndViewerHeaders() });
             if (res.ok) {
               const data = await res.json();
               updateCache(cat, data.videos);
@@ -848,11 +852,26 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
       setPremiumPool(prevPool => updateList(prevPool));
     };
 
+    const handleVideoNotInterested = (e) => {
+      const targetId = String(e.detail?.message_id || e.detail?.id || "");
+      if (!targetId) return;
+      setVideoCache(prevCache => {
+        const newCache = { ...prevCache };
+        Object.keys(newCache).forEach(cat => {
+          newCache[cat] = newCache[cat].filter(v => String(v.id) !== targetId && String(v.message_id) !== targetId);
+        });
+        return newCache;
+      });
+      setPremiumPool(prevPool => prevPool.filter(v => String(v.id) !== targetId && String(v.message_id) !== targetId));
+    };
+
     window.addEventListener('videoDeleted', handleVideoDeleted);
     window.addEventListener('videoUpdated', handleVideoUpdated);
+    window.addEventListener('videoNotInterested', handleVideoNotInterested);
     return () => {
       window.removeEventListener('videoDeleted', handleVideoDeleted);
       window.removeEventListener('videoUpdated', handleVideoUpdated);
+      window.removeEventListener('videoNotInterested', handleVideoNotInterested);
     };
   }, []);
   

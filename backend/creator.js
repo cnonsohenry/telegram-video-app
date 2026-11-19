@@ -29,6 +29,8 @@ import { purgeVideoAndInteractions } from "./admin.js";
 import { isAiRefusal } from "./sanitizer.js";
 import { purgeAvatarCache } from "./avatarCache.js";
 import { queueBackgroundPrewatermark } from "./watermark.js";
+import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
+import { resolveViewerIdentity, getUserAffinityProfile } from "./personalization.js";
 import crmService from "./services/crmService.js";
 
 const router = express.Router();
@@ -143,6 +145,7 @@ const mapCreatorVideoRow = (v, { creatorDisplayName, creatorUsername, creatorAva
   comments_count: Number(v.comments_count || 0),
   shares_count: Number(v.shares_count || 0),
   saves_count: Number(v.saves_count || 0),
+  duration: v.duration ? Number(v.duration) : null,
   thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
   video_url: null,
   is_group: isGroupOverride !== null ? isGroupOverride : Number(v.group_count || 1) > 1,
@@ -953,10 +956,10 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
     // 5. Insert video record into database (flagged as is_community = TRUE for web creators)
     const insertRes = await pool.query(
       `INSERT INTO videos (
-         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, created_at
+         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, NOW())
-       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, created_at, views, likes_count, comments_count`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
+       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
       [
         "internal",
         internalId,
@@ -964,7 +967,8 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
         creator.id,
         safeCategory,
         sanitizedCaption,
-        savedCloudflareId
+        savedCloudflareId,
+        videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null
       ]
     );
 
@@ -979,6 +983,16 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
     const videoUrl = r2Result.staticUrl;
 
+    notifyFollowersOfNewDrop(pool, {
+      creatorId: creator.id,
+      creatorUsername: creator.username,
+      creatorName: creator.display_name || creator.username,
+      messageId: newVideo.message_id,
+      caption: newVideo.caption,
+      thumbnailUrl,
+      isPremium: isVip
+    });
+
     return res.status(201).json({
       success: true,
       message: isVip ? "VIP Exclusive video published to R2!" : "Public video published to R2!",
@@ -991,6 +1005,7 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
         category: newVideo.category,
         is_community: true,
         caption: newVideo.caption,
+        duration: newVideo.duration ? Number(newVideo.duration) : null,
         views: 0,
         likes_count: 0,
         comments_count: 0,
@@ -1167,10 +1182,10 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     // Insert video record into database (flagged as is_community = TRUE for web creators)
     const insertRes = await pool.query(
       `INSERT INTO videos (
-         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, created_at
+         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, NOW())
-       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, created_at, views, likes_count, comments_count`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
+       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
       [
         "internal",
         internalId,
@@ -1178,7 +1193,8 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
         creator.id,
         safeCategory,
         sanitizedCaption,
-        savedCloudflareId
+        savedCloudflareId,
+        clientDuration > 0 ? Math.round(clientDuration * 10) / 10 : null
       ]
     );
 
@@ -1187,6 +1203,16 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
     const videoUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
+
+    notifyFollowersOfNewDrop(pool, {
+      creatorId: creator.id,
+      creatorUsername: creator.username,
+      creatorName: creator.display_name || creator.username,
+      messageId: newVideo.message_id,
+      caption: newVideo.caption,
+      thumbnailUrl,
+      isPremium: isVip
+    });
 
     return res.status(201).json({
       success: true,
@@ -1200,6 +1226,7 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
         category: newVideo.category,
         is_community: true,
         caption: newVideo.caption,
+        duration: newVideo.duration ? Number(newVideo.duration) : null,
         views: 0,
         likes_count: 0,
         comments_count: 0,
@@ -2929,6 +2956,25 @@ router.post("/:username/follow", authenticateOwnerOrApiKey, async (req, res) => 
         [followerId, creatorId]
       );
       isFollowing = true;
+
+      if (!req.isApiKey) {
+        pool.query(
+          "SELECT username, COALESCE(display_name, username) AS display_name FROM app_users WHERE id = $1 LIMIT 1",
+          [followerId]
+        ).then((fMeta) => {
+          const fname = fMeta.rows[0]?.display_name || fMeta.rows[0]?.username || "Someone";
+          const fhandle = fMeta.rows[0]?.username || null;
+          createNotification(pool, {
+            userId: creatorId,
+            actorId: followerId,
+            type: "follow",
+            title: `${fname} started following you`,
+            body: fhandle ? `@${fhandle}` : "",
+            entityId: fhandle || String(followerId),
+            creatorUsername: fhandle
+          });
+        }).catch(() => {});
+      }
     }
 
     const totalRes = await pool.query(
@@ -3035,6 +3081,23 @@ router.post("/:username/subscribe", authenticateToken, async (req, res) => {
         [subscriberId, creatorId]
       );
       isSubscribed = true;
+
+      pool.query(
+        "SELECT username, COALESCE(display_name, username) AS display_name FROM app_users WHERE id = $1 LIMIT 1",
+        [subscriberId]
+      ).then((sMeta) => {
+        const sname = sMeta.rows[0]?.display_name || sMeta.rows[0]?.username || "A fan";
+        const shandle = sMeta.rows[0]?.username || null;
+        createNotification(pool, {
+          userId: creatorId,
+          actorId: subscriberId,
+          type: "subscribe",
+          title: `${sname} subscribed to your VIP`,
+          body: shandle ? `@${shandle}` : "New VIP fan unlocked your content",
+          entityId: shandle || String(subscriberId),
+          creatorUsername: shandle
+        });
+      }).catch(() => {});
     }
 
     const totalRes = await pool.query(
@@ -3072,48 +3135,133 @@ let cachedFeaturedCreators = null;
 let cachedFeaturedTime = 0;
 const FEATURED_CACHE_TTL = 90 * 1000;
 
+async function rankFeaturedCreatorsForViewer(pool, viewer, creators, { limit = 24, categoriesFilter = [], excludeFollowing = false } = {}) {
+  if (!Array.isArray(creators) || creators.length === 0) return [];
+  const profile = await getUserAffinityProfile(pool, viewer);
+
+  // Lookalike boost: creators followed by users who follow the same creators as the viewer
+  const lookalikeScores = new Map();
+  if (viewer?.userId && profile.followedCreatorIds.size > 0) {
+    try {
+      const followedNums = Array.from(profile.followedCreatorIds)
+        .map((x) => Number(x))
+        .filter((n) => Number.isFinite(n))
+        .slice(0, 30);
+      if (followedNums.length > 0) {
+        const lookRes = await pool.query(
+          `SELECT cf2.creator_id, COUNT(*)::INT AS overlap_cnt
+           FROM creator_follows cf1
+           JOIN creator_follows cf2 ON cf1.follower_id = cf2.follower_id
+           WHERE cf1.creator_id = ANY($1::BIGINT[])
+             AND cf2.follower_id != $2
+             AND NOT (cf2.creator_id = ANY($1::BIGINT[]))
+           GROUP BY cf2.creator_id
+           ORDER BY overlap_cnt DESC
+           LIMIT 40`,
+          [followedNums, viewer.userId]
+        );
+        lookRes.rows.forEach((r) => lookalikeScores.set(String(r.creator_id), Number(r.overlap_cnt || 0)));
+      }
+    } catch (_) {}
+  }
+
+  let unviewedStoryUsernames = null;
+  if (viewer?.userId) {
+    try {
+      const viewedRes = await pool.query(
+        `SELECT DISTINCT LOWER(s.username) AS username
+         FROM creator_stories s
+         LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $1)
+         WHERE s.is_active = TRUE AND s.expires_at > NOW() AND v.id IS NULL`,
+        [viewer.userId]
+      );
+      unviewedStoryUsernames = new Set(viewedRes.rows.map((r) => r.username));
+    } catch (_) {}
+  }
+
+  const filterCatSet = new Set(categoriesFilter.map((c) => String(c || "").toLowerCase().trim()).filter(Boolean));
+
+  const enriched = creators.map((c) => {
+    const unameLower = String(c.username || "").toLowerCase();
+    const isFollowing = Boolean(
+      viewer?.userId &&
+      (profile.followedCreatorIds.has(String(c.id)) ||
+        (c.telegram_user_id && profile.followedCreatorIds.has(String(c.telegram_user_id))))
+    );
+    const hasViewedStory = unviewedStoryUsernames
+      ? Boolean(c.has_active_story && !unviewedStoryUsernames.has(unameLower))
+      : Boolean(c.has_viewed_story);
+
+    const creatorCats = new Set();
+    if (c.creator_category) creatorCats.add(String(c.creator_category).toLowerCase().trim());
+    (c.sample_videos || []).forEach((sv) => {
+      if (sv?.category) creatorCats.add(String(sv.category).toLowerCase().trim());
+    });
+
+    let score = 0;
+    // Unfollowed discovery priority
+    if (!isFollowing) score += 25;
+    else if (excludeFollowing) score -= 200;
+
+    // Explicit requested categories (e.g. onboarding step)
+    creatorCats.forEach((cat) => {
+      if (filterCatSet.has(cat)) score += 35;
+      const cw = profile.categoryWeights.get(cat) || 0;
+      if (cw > 0) score += Math.min(25, cw * 2);
+      const nw = profile.negativeCategoryWeights.get(cat) || 0;
+      if (nw > 0) score -= Math.min(18, nw * 2);
+    });
+
+    // Behavioral creator affinity & negative penalty
+    const crAff = profile.creatorAffinityWeights.get(String(c.id)) || (c.telegram_user_id ? profile.creatorAffinityWeights.get(String(c.telegram_user_id)) : 0) || 0;
+    score += Math.min(20, crAff * 2);
+    const negCr = profile.negativeCreatorWeights.get(String(c.id)) || 0;
+    score -= Math.min(35, negCr * 3);
+
+    // Lookalike overlap
+    const lookCnt = lookalikeScores.get(String(c.id)) || (c.telegram_user_id ? lookalikeScores.get(String(c.telegram_user_id)) : 0) || 0;
+    if (lookCnt > 0) score += Math.min(22, lookCnt * 4);
+
+    // Active unviewed story & content richness
+    if (c.has_active_story && !hasViewedStory) score += 12;
+    if (c.sample_videos && c.sample_videos.length > 0) score += 10;
+    score += Math.min(10, Math.log10(Math.max(10, Number(c.followers_count || 0))) * 3);
+    score += Math.random() * 6; // Keep mild dynamic freshness
+
+    return {
+      ...c,
+      is_following: isFollowing,
+      has_viewed_story: hasViewedStory,
+      _score: score
+    };
+  });
+
+  const filtered = excludeFollowing ? enriched.filter((c) => !c.is_following) : enriched;
+  filtered.sort((a, b) => b._score - a._score);
+  return filtered.slice(0, limit).map(({ _score, ...rest }) => rest);
+}
+
 router.get("/featured/list", optionalAuth, async (req, res) => {
   try {
-    const currentUserId = req.user?.id || null;
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
+    const currentUserId = viewer.userId || null;
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 24, 1), 150);
     const search = req.query.q || req.query.search || null;
+    const categoriesParam = String(req.query.categories || "").trim();
+    const categoriesFilter = categoriesParam ? categoriesParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const excludeFollowing = req.query.exclude_following === "1";
 
     // Fast-path: In-memory cache for default discover list (no search query)
     if (!search && cachedFeaturedCreators && (Date.now() - cachedFeaturedTime < FEATURED_CACHE_TTL)) {
-      let myFollows = new Set();
-      let viewedStoryUsernames = new Set();
-      if (currentUserId) {
-        try {
-          const [followRes, viewedRes] = await Promise.all([
-            pool.query(
-              "SELECT creator_id FROM creator_follows WHERE follower_id = $1",
-              [currentUserId]
-            ),
-            pool.query(
-              `SELECT DISTINCT LOWER(s.username) as username 
-               FROM creator_stories s
-               LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $1)
-               WHERE s.is_active = TRUE 
-                 AND s.expires_at > NOW()
-                 AND v.id IS NULL`,
-              [currentUserId]
-            )
-          ]);
-          myFollows = new Set(followRes.rows.map(r => String(r.creator_id)));
-          const unviewedStoryUsernames = new Set(viewedRes.rows.map(r => r.username));
-          const result = cachedFeaturedCreators.slice(0, limit).map(c => {
-            const unameLower = String(c.username || '').toLowerCase();
-            return {
-              ...c,
-              is_following: currentUserId ? Boolean(myFollows.has(String(c.id)) || (c.telegram_user_id && myFollows.has(String(c.telegram_user_id)))) : false,
-              has_viewed_story: currentUserId ? Boolean(c.has_active_story && !unviewedStoryUsernames.has(unameLower)) : false
-            };
-          });
-
-          return res.json({ creators: result });
-        } catch (fErr) {}
-      }
+      const personalized = await rankFeaturedCreatorsForViewer(pool, viewer, cachedFeaturedCreators, {
+        limit,
+        categoriesFilter,
+        excludeFollowing
+      });
+      return res.json({ creators: personalized });
     }
+
+    const fetchLimit = (!search) ? Math.max(limit, 80) : limit;
 
     // Return exclusively genuine Telegram creators with randomized dynamic rotation
     // Strictly filter out any web user accounts
@@ -3156,7 +3304,7 @@ router.get("/featured/list", optionalAuth, async (req, res) => {
       query += ` ORDER BY RANDOM()`;
     }
 
-    params.push(limit);
+    params.push(fetchLimit);
     query += ` LIMIT $${params.length}`;
 
     const creatorsRes = await pool.query(query, params);
@@ -3293,16 +3441,23 @@ router.get("/featured/list", optionalAuth, async (req, res) => {
         const bCount = (b.sample_videos && b.sample_videos.length > 0) ? 1 : 0;
         return bCount - aCount;
       });
-      // Store in memory cache for subsequent requests (without user-specific following/viewed flags)
+      // Store full pool in memory cache for subsequent requests (without user-specific flags)
       cachedFeaturedCreators = creators.map(c => ({
         ...c,
         is_following: false,
         has_viewed_story: false
       }));
       cachedFeaturedTime = Date.now();
+
+      const personalized = await rankFeaturedCreatorsForViewer(pool, viewer, creators, {
+        limit,
+        categoriesFilter,
+        excludeFollowing
+      });
+      return res.json({ creators: personalized });
     }
 
-    res.json({ creators });
+    res.json({ creators: creators.slice(0, limit) });
   } catch (err) {
     console.error("[FEATURED CREATORS ERROR]", err);
     res.status(500).json({ error: "Failed to fetch featured creators" });

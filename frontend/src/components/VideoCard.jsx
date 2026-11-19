@@ -7,6 +7,7 @@ import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getPlaybackPrefs, formatVideoDuration, getSavedResumePosition } from "../utils/viewer";
 
 // Global loaded image cache to guarantee 0ms instant display without blink on re-mounts/scroll
 export const loadedThumbnailsCache = new Set();
@@ -17,6 +18,24 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
   const [isVisible, setIsVisible] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
+  const [playbackPrefs, setPlaybackPrefs] = useState(() => getPlaybackPrefs());
+
+  useEffect(() => {
+    const onPrefChange = () => setPlaybackPrefs(getPlaybackPrefs());
+    window.addEventListener("playbackSettingsChanged", onPrefChange);
+    return () => window.removeEventListener("playbackSettingsChanged", onPrefChange);
+  }, []);
+
+  const durationText = useMemo(() => formatVideoDuration(video.duration), [video.duration]);
+  const resumeRatio = useMemo(() => {
+    const dur = Number(video.duration || 0);
+    if (dur < 10) return 0;
+    const savedPos = getSavedResumePosition(video.message_id, video.last_position_seconds);
+    if (savedPos < 3) return 0;
+    const ratio = savedPos / dur;
+    if (ratio >= 0.92) return 0;
+    return Math.min(0.95, Math.max(0.04, ratio));
+  }, [video.duration, video.message_id, video.last_position_seconds]);
 
   const thumbSrc = useMemo(() => {
     let url = video.thumbnail_url;
@@ -72,7 +91,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
     const el = videoRef.current;
     if (!el || !video.video_url) return;
 
-    if (isVisible && isHovered) {
+    if (isVisible && isHovered && playbackPrefs.autoplayVideos && !playbackPrefs.dataSaver) {
       if (video.video_url.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
         if (!hlsRef.current) {
           hlsRef.current = new window.Hls({ startLevel: 0 });
@@ -103,7 +122,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
         hlsRef.current = null;
       }
     };
-  }, [isVisible, isHovered, video.video_url]);
+  }, [isVisible, isHovered, video.video_url, playbackPrefs.autoplayVideos, playbackPrefs.dataSaver]);
 
   return (
     <a
@@ -269,6 +288,44 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, onCrea
             <span style={{ color: "#d4d4d8", fontSize: "11px", fontWeight: "700", textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
               {Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0))}
             </span>
+          </div>
+        )}
+
+        {durationText && (
+          <div style={{
+            position: "absolute",
+            bottom: 8,
+            right: 8,
+            zIndex: 10,
+            background: "rgba(9, 9, 11, 0.72)",
+            color: "#e4e4e7",
+            padding: "2px 6px",
+            borderRadius: "5px",
+            fontSize: "10.5px",
+            fontWeight: "700",
+            letterSpacing: "0.2px",
+            pointerEvents: "none"
+          }}>
+            {durationText}
+          </div>
+        )}
+
+        {resumeRatio > 0 && (
+          <div style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: "3px",
+            background: "rgba(255, 255, 255, 0.18)",
+            zIndex: 12,
+            pointerEvents: "none"
+          }}>
+            <div style={{
+              height: "100%",
+              width: `${Math.round(resumeRatio * 100)}%`,
+              background: "#e11d48"
+            }} />
           </div>
         )}
       </div>

@@ -6,6 +6,7 @@ import { showToast, promptLogin } from "../utils/toast";
 import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow, saveSuggestedScroll, getSuggestedScroll } from "../utils/creatorProfileCache";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 // 🌟 IN-MEMORY & LOCAL STORAGE CACHE (INSTANT 0MS APPEARANCE)
 let memoryFeaturedCreators = null;
@@ -27,8 +28,7 @@ export const prefetchFeaturedCreators = async (force = false) => {
     return memoryFeaturedCreators;
   }
   try {
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const headers = getAuthAndViewerHeaders();
     const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list?limit=24`, { headers });
     if (res.ok) {
       const data = await res.json();

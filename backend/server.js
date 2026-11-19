@@ -31,6 +31,17 @@ import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
 import creatorRoutes from "./creator.js";
 import messageRoutes from "./messages.js";
+import { createNotificationsRouter, createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
+import {
+  ensurePersonalizationSchema,
+  createPersonalizationRouter,
+  resolveViewerIdentity,
+  buildNegativeFeedbackClause,
+  getUserAffinityProfile,
+  getPersonalizedForYouVideos,
+  attachWatchStateToVideos,
+  recordSearchQuery
+} from "./personalization.js";
 import { avatarUrlCache, avatarBufferCache, purgeAvatarCache } from "./avatarCache.js";
 import pool from "./db.js";
 import { fetchTelegramChat } from "./telegramCreatorSync.js";
@@ -532,6 +543,8 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_sender_recipient ON direct_messages(sender_id, recipient_id, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_recipient_unread ON direct_messages(recipient_id, is_read, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id), id DESC)`);
+
+      await ensurePersonalizationSchema(pool);
       
       console.log("✅ Database initialized (Admins, App_Users, Videos, Transactions, Stories & Interactions)");
 
@@ -564,6 +577,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/creator", creatorRoutes);
 app.use("/api/creators", creatorRoutes);
 app.use("/api/messages", messageRoutes);
+app.use("/api/notifications", createNotificationsRouter(pool));
 
 app.post("/api/verify-payment", authenticateToken, requireEmailVerified, (req, res) => verifyPayment(req, res, pool));
 app.post("/api/crypto/create", authenticateToken, requireEmailVerified, (req, res) => createCryptoPayment(req, res, pool));
@@ -874,9 +888,10 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       savedCloudflareId = cfResult.uid;
     }
 
+    const roundedDuration = videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null;
     await pool.query(
-      `INSERT INTO videos (chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, media_group_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8)`,
+      `INSERT INTO videos (chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, media_group_id, duration)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, $9)`,
       [
         "internal", 
         internalId, 
@@ -885,13 +900,24 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
         safeCategory, 
         cleanCaption, 
         savedCloudflareId,
-        media_group_id || null 
+        media_group_id || null,
+        roundedDuration
       ]
     );
 
     fs.unlinkSync(videoFile.path);
 
     queueBackgroundPrewatermark({ cloudflare_id: savedCloudflareId, message_id: internalId });
+
+    notifyFollowersOfNewDrop(pool, {
+      creatorId: finalUploaderId,
+      creatorUsername: targetUsername,
+      creatorName: finalDisplayName,
+      messageId: internalId,
+      caption: cleanCaption,
+      thumbnailUrl: `${process.env.API_BASE_URL || "https://naijahomemade.com"}/api/thumbnail?chat_id=internal&message_id=${encodeURIComponent(internalId)}`,
+      isPremium: safeCategory === "premium"
+    });
 
     res.json({ 
       success: true, 
@@ -1018,20 +1044,15 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
 
 app.get("/api/stories/active", async (req, res) => {
   try {
-    let currentUserId = null;
-    const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith("Bearer ")) {
-      try {
-        const decoded = jwt.verify(authHeader.split(" ")[1], JWT_SECRET);
-        currentUserId = decoded?.id || null;
-      } catch (e) {}
-    }
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
+    const currentUserId = viewer.userId || null;
 
     let activeRes;
     if (currentUserId) {
       activeRes = await pool.query(
         `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url, 
                 s.duration, s.sound_title, s.created_at, s.expires_at,
+                u.creator_category, u.telegram_user_id,
                 COALESCE(u.display_name, s.username) as display_name,
                 COALESCE(u.avatar_url, '/assets/default-avatar.png') as avatar_url,
                 COALESCE(u.is_verified, TRUE) as is_verified,
@@ -1047,6 +1068,7 @@ app.get("/api/stories/active", async (req, res) => {
       activeRes = await pool.query(
         `SELECT s.id, s.creator_id, s.username, NULL as video_url, s.thumbnail_url, 
                 s.duration, s.sound_title, s.created_at, s.expires_at,
+                u.creator_category, u.telegram_user_id,
                 COALESCE(u.display_name, s.username) as display_name,
                 COALESCE(u.avatar_url, '/assets/default-avatar.png') as avatar_url,
                 COALESCE(u.is_verified, TRUE) as is_verified,
@@ -1059,20 +1081,44 @@ app.get("/api/stories/active", async (req, res) => {
       );
     }
 
+    const affinity = await getUserAffinityProfile(pool, viewer);
+
     // Group stories by creator
     const creatorsMap = {};
     activeRes.rows.forEach(row => {
       const uname = String(row.username || '').toLowerCase();
       if (!creatorsMap[uname]) {
+        const cidStr = row.creator_id ? String(row.creator_id) : "";
+        const tgStr = row.telegram_user_id ? String(row.telegram_user_id) : "";
+        const isSubscribed = Boolean(
+          (cidStr && affinity.subscribedCreatorIds.has(cidStr)) ||
+          (tgStr && affinity.subscribedCreatorIds.has(tgStr))
+        );
+        const isFollowing = Boolean(
+          (cidStr && affinity.followedCreatorIds.has(cidStr)) ||
+          (tgStr && affinity.followedCreatorIds.has(tgStr))
+        );
+        const catWeight = row.creator_category
+          ? (affinity.categoryWeights.get(String(row.creator_category).toLowerCase().trim()) || 0)
+          : 0;
+
         creatorsMap[uname] = {
           creator_id: row.creator_id,
           username: row.username,
           display_name: row.display_name,
           avatar_url: row.avatar_url,
           is_verified: row.is_verified,
+          is_following: isFollowing,
+          is_subscribed: isSubscribed,
+          _cat_weight: catWeight,
+          _latest_ms: 0,
           stories: [],
           has_viewed_all: true
         };
+      }
+      const createdMs = row.created_at ? new Date(row.created_at).getTime() : 0;
+      if (createdMs > creatorsMap[uname]._latest_ms) {
+        creatorsMap[uname]._latest_ms = createdMs;
       }
       creatorsMap[uname].stories.push({
         id: row.id,
@@ -1094,9 +1140,23 @@ app.get("/api/stories/active", async (req, res) => {
       }
     });
 
+    // Prioritize: unviewed stories first -> subscribed/followed -> category affinity -> newest story
+    const sortedCreators = Object.values(creatorsMap)
+      .sort((a, b) => {
+        if (a.has_viewed_all !== b.has_viewed_all) {
+          return a.has_viewed_all ? 1 : -1;
+        }
+        const aRel = a.is_subscribed ? 2 : a.is_following ? 1 : 0;
+        const bRel = b.is_subscribed ? 2 : b.is_following ? 1 : 0;
+        if (aRel !== bRel) return bRel - aRel;
+        if (a._cat_weight !== b._cat_weight) return b._cat_weight - a._cat_weight;
+        return b._latest_ms - a._latest_ms;
+      })
+      .map(({ _cat_weight, _latest_ms, ...rest }) => rest);
+
     return res.json({
-      count: Object.keys(creatorsMap).length,
-      creators: Object.values(creatorsMap),
+      count: sortedCreators.length,
+      creators: sortedCreators,
       stories: activeRes.rows
     });
   } catch (err) {
@@ -1930,6 +1990,7 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
     comments_count: Number(v.comments_count || 0),
     shares_count: Number(v.shares_count || 0),
     saves_count: Number(v.saves_count || 0),
+    duration: v.duration ? Number(v.duration) : null,
     x_score: v.x_score !== undefined ? Number(v.x_score) : undefined
   };
 };
@@ -1979,25 +2040,152 @@ const interleaveByAuthor = (items, maxConsecutive = 2) => {
 const countCache = new Map();
 const COUNT_CACHE_TTL = 60 * 1000;
 
+app.use(
+  "/api",
+  createPersonalizationRouter({
+    pool,
+    jwtSecret: JWT_SECRET,
+    mapVideoToResponse,
+    interleaveByAuthor,
+    VIDEO_SAFE_SQL
+  })
+);
+
 /* =====================
    List videos
 ===================== */
 app.get("/api/videos", async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.max(1, Math.min(50, Number(req.query.limit || 12)));
     const offset = (page - 1) * limit;
 
-    // 🟢 Extract sort and seed parameters
+    // 🟢 Extract feed, sort and seed parameters
+    const feed = (req.query.feed || "").toLowerCase().trim();
     const sort = (req.query.sort || "").toLowerCase().trim();
-    const isRandom = sort === "random" || sort === "algo" || sort === "x" || sort === "for_you" || sort === "algorithm" || sort === "explore" || req.query.random === "true";
     const seed = req.query.seed ? String(req.query.seed).trim() : Math.floor(Math.random() * 1000000).toString();
+    const rawCategory = req.query.category ? String(req.query.category).toLowerCase().trim() : "";
+    const isCommunity = req.query.community === "true" || rawCategory === "community";
+    const apiBaseUrl = process.env.API_BASE_URL;
+
+    // 1. Personalized "Following" Feed (Creators user follows or subscribes to)
+    if (feed === "following" || sort === "following") {
+      if (!viewer.userId) {
+        return res.json({
+          page,
+          limit,
+          total: 0,
+          hasMore: false,
+          requires_auth: true,
+          videos: [],
+          suggestions: []
+        });
+      }
+
+      const affinity = await getUserAffinityProfile(pool, viewer);
+      const followedSet = new Set([...affinity.followedCreatorIds, ...affinity.subscribedCreatorIds]);
+      const followedTexts = Array.from(followedSet).filter(Boolean);
+
+      if (followedTexts.length === 0) {
+        return res.json({
+          page,
+          limit,
+          total: 0,
+          hasMore: false,
+          following_count: 0,
+          videos: [],
+          suggestions: []
+        });
+      }
+
+      const fParams = [followedTexts];
+      const negSql = buildNegativeFeedbackClause(viewer, fParams, "v");
+      fParams.push(limit, offset);
+      const limIdx = fParams.length - 1;
+      const offIdx = fParams.length;
+
+      const followingQuery = `
+        WITH DistinctFollowed AS (
+          SELECT v.*,
+            ROW_NUMBER() OVER(
+              PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+              ORDER BY v.created_at ASC
+            ) AS rn,
+            COUNT(*) OVER(
+              PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+            ) AS group_count
+          FROM videos v
+          WHERE v.uploader_id::text = ANY($1::TEXT[])
+            AND ${VIDEO_SAFE_SQL}
+            ${negSql}
+        ),
+        PagedFollowed AS (
+          SELECT * FROM DistinctFollowed WHERE rn = 1 ORDER BY created_at DESC LIMIT $${limIdx} OFFSET $${offIdx}
+        )
+        SELECT v.*,
+          COALESCE(au.display_name, au.username, u.username, 'Member') AS uploader_name,
+          COALESCE(au.username, u.username, 'creator') AS uploader_handle,
+          COALESCE(au.avatar_url, '') AS avatar_url,
+          COALESCE(au.is_verified, TRUE) AS is_verified,
+          COALESCE(au.subscription_price, 0) AS subscription_price
+        FROM PagedFollowed v
+        LEFT JOIN users u ON v.uploader_id = u.user_id
+        LEFT JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+        ORDER BY v.created_at DESC
+      `;
+
+      const fRes = await pool.query(followingQuery, fParams);
+      const rawFollowed = interleaveByAuthor(fRes.rows, 2).map((v) => mapVideoToResponse(v, apiBaseUrl));
+      const enriched = await attachWatchStateToVideos(pool, viewer, rawFollowed);
+
+      return res.json({
+        page,
+        limit,
+        total: enriched.length < limit ? offset + enriched.length : offset + enriched.length + limit,
+        hasMore: fRes.rows.length === limit,
+        following_count: followedTexts.length,
+        videos: enriched,
+        suggestions: []
+      });
+    }
+
+    // 2. Personalized "For You" Hybrid Ranker
+    const isForYouPersonalized =
+      sort === "for_you" || sort === "algo" || sort === "algorithm" || sort === "personalized" || sort === "x";
+
+    if (isForYouPersonalized) {
+      const catArg = rawCategory && rawCategory !== "trends" ? rawCategory : "all";
+      const ranked = await getPersonalizedForYouVideos(pool, {
+        viewer,
+        category: catArg,
+        page,
+        limit,
+        seed,
+        isCommunity,
+        apiBaseUrl,
+        mapVideoToResponse,
+        interleaveByAuthor,
+        VIDEO_SAFE_SQL
+      });
+
+      return res.json({
+        page,
+        limit,
+        total: ranked.total,
+        hasMore: ranked.hasMore,
+        personalized: true,
+        videos: ranked.videos,
+        suggestions: []
+      });
+    }
+
+    const isRandom = sort === "random" || sort === "explore" || req.query.random === "true";
     
     // 🟢 Extract timeframe from query (defaults to all_time, or weekly if sort is weekly_best/weekly)
     const timeframe = req.query.timeframe || (sort === "weekly_best" || sort === "weekly" ? "weekly" : "all_time");
     
-    const rawCategory = req.query.category ? String(req.query.category).toLowerCase().trim() : "";
     const isTrends = rawCategory === "trends";
     const isTrending = sort === "weekly_best" || sort === "weekly" || sort === "trending" || sort === "views" || sort === "most_viewed" || isTrends;
     const isRecent = sort === "recent" || sort === "latest" || sort === "newest";
@@ -2005,37 +2193,31 @@ app.get("/api/videos", async (req, res) => {
     // 🟢 "trends" is a feed mode across all videos, NOT a physical database category
     const category = (!isTrends && rawCategory) ? rawCategory : (isRandom || isTrending || isRecent ? "all" : "hotties");
     
-    const isCommunity = req.query.community === "true" || category === "community";
     const communityCondition = isCommunity 
       ? `(v.is_community = TRUE AND ${VIDEO_SAFE_SQL})` 
       : (category === "amateurs" || category === "amateur")
         ? `(${VIDEO_SAFE_SQL})`
         : `(v.is_community IS NOT TRUE AND ${VIDEO_SAFE_SQL})`;
-    
-    const apiBaseUrl = process.env.API_BASE_URL;
 
     let query;
-    let queryValues;
-    let timeFilter = `WHERE ${communityCondition}`;
+    let queryValues = [];
+    let countTimeFilter = `WHERE ${communityCondition}`;
 
     const hasCategory = category && category !== "all" && category !== "community" && category !== "trends";
-    const catFilter = hasCategory 
-      ? `WHERE (category = $1 OR ($1 = 'amateurs' AND category = 'amateur')) AND ${communityCondition}` 
-      : `WHERE ${communityCondition}`;
 
     if (isRandom) {
-      // 🟢 Purely random sorting across all catalog videos with deterministic seed for seamless infinite scrolling
-      let limitOffsetPlaceholders;
-      let seedParam;
+      // 🟢 Random sorting across catalog videos with deterministic seed + negative feedback filtering
+      const whereParts = [`WHERE ${communityCondition}`];
       if (hasCategory) {
-        queryValues = [category, seed, limit, offset];
-        seedParam = "$2";
-        limitOffsetPlaceholders = "LIMIT $3 OFFSET $4";
-      } else {
-        queryValues = [seed, limit, offset];
-        seedParam = "$1";
-        limitOffsetPlaceholders = "LIMIT $2 OFFSET $3";
+        queryValues.push(category);
+        whereParts.push(`AND (category = $${queryValues.length} OR ($${queryValues.length} = 'amateurs' AND category = 'amateur'))`);
       }
+      const negSql = buildNegativeFeedbackClause(viewer, queryValues, "v");
+      if (negSql) whereParts.push(negSql);
+
+      queryValues.push(seed, limit, offset);
+      const seedParam = `$${queryValues.length - 2}`;
+      const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
 
       query = `
         WITH DistinctVideos AS (
@@ -2049,7 +2231,7 @@ app.get("/api/videos", async (req, res) => {
               PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
             ) as group_count
           FROM videos v
-          ${catFilter}
+          ${whereParts.join(" ")}
         ),
         PagedIds AS (
           SELECT id, group_count, MD5(id::text || ${seedParam}) as rnd
@@ -2082,19 +2264,26 @@ app.get("/api/videos", async (req, res) => {
         timeInterval = null;
       }
 
+      const whereParts = [`WHERE ${communityCondition}`];
       if (hasCategory) {
-        timeFilter = timeInterval
+        queryValues.push(category);
+        whereParts.push(`AND (category = $${queryValues.length} OR ($${queryValues.length} = 'amateurs' AND category = 'amateur'))`);
+        countTimeFilter = timeInterval
           ? `WHERE (category = $1 OR ($1 = 'amateurs' AND category = 'amateur')) AND v.created_at >= NOW() - INTERVAL '${timeInterval}' AND ${communityCondition}`
           : `WHERE (category = $1 OR ($1 = 'amateurs' AND category = 'amateur')) AND ${communityCondition}`;
-        queryValues = [category, limit, offset];
       } else {
-        timeFilter = timeInterval
+        countTimeFilter = timeInterval
           ? `WHERE v.created_at >= NOW() - INTERVAL '${timeInterval}' AND ${communityCondition}`
           : `WHERE ${communityCondition}`;
-        queryValues = [limit, offset];
       }
+      if (timeInterval) {
+        whereParts.push(`AND v.created_at >= NOW() - INTERVAL '${timeInterval}'`);
+      }
+      const negSql = buildNegativeFeedbackClause(viewer, queryValues, "v");
+      if (negSql) whereParts.push(negSql);
 
-      const limitOffsetPlaceholders = hasCategory ? "LIMIT $2 OFFSET $3" : "LIMIT $1 OFFSET $2";
+      queryValues.push(limit, offset);
+      const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
 
       query = `
         WITH GroupedVideos AS (
@@ -2102,7 +2291,7 @@ app.get("/api/videos", async (req, res) => {
             ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.views DESC) as rn,
             COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
           FROM videos v 
-          ${timeFilter}
+          ${whereParts.join(" ")}
         ),
         PagedVideos AS (
           SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY views DESC ${limitOffsetPlaceholders}
@@ -2119,13 +2308,16 @@ app.get("/api/videos", async (req, res) => {
         ORDER BY v.views DESC
       `;
     } else {
+      const whereParts = [`WHERE ${communityCondition}`];
       if (hasCategory) {
-        queryValues = [category, limit, offset];
-      } else {
-        queryValues = [limit, offset];
+        queryValues.push(category);
+        whereParts.push(`AND (category = $${queryValues.length} OR ($${queryValues.length} = 'amateurs' AND category = 'amateur'))`);
       }
+      const negSql = buildNegativeFeedbackClause(viewer, queryValues, "v");
+      if (negSql) whereParts.push(negSql);
 
-      const limitOffsetPlaceholders = hasCategory ? "LIMIT $2 OFFSET $3" : "LIMIT $1 OFFSET $2";
+      queryValues.push(limit, offset);
+      const limitOffsetPlaceholders = `LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`;
 
       query = `
         WITH GroupedVideos AS (
@@ -2133,7 +2325,7 @@ app.get("/api/videos", async (req, res) => {
             ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
             COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
           FROM videos v 
-          ${catFilter}
+          ${whereParts.join(" ")}
         ),
         PagedVideos AS (
           SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC ${limitOffsetPlaceholders}
@@ -2159,7 +2351,7 @@ app.get("/api/videos", async (req, res) => {
       let countValues;
       let cacheKey;
       if (isTrending) {
-        countQuery = `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END) FROM videos v ${timeFilter}`;
+        countQuery = `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END) FROM videos v ${countTimeFilter}`;
         countValues = hasCategory ? [category] : [];
         cacheKey = `count:trends:${hasCategory ? category : 'all'}:${timeframe}:${isCommunity}`;
       } else if (hasCategory) {
@@ -2220,13 +2412,18 @@ app.get("/api/videos", async (req, res) => {
     ]);
 
     const rawVideos = isRandom ? interleaveByAuthor(videosRes.rows, 2) : videosRes.rows;
+    const mappedVideos = await attachWatchStateToVideos(
+      pool,
+      viewer,
+      rawVideos.map(v => mapVideoToResponse(v, apiBaseUrl))
+    );
 
     res.json({
       page,
       limit,
       total,
       hasMore: (offset + videosRes.rows.length) < total,
-      videos: rawVideos.map(v => mapVideoToResponse(v, apiBaseUrl)),
+      videos: mappedVideos,
       suggestions: suggestions.map(v => mapVideoToResponse(v, apiBaseUrl))
     });
   } catch (err) {
@@ -2242,6 +2439,7 @@ app.get("/api/videos", async (req, res) => {
 app.get("/api/community/videos", async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.max(1, Math.min(50, Number(req.query.limit || 12)));
     const offset = (page - 1) * limit;
@@ -2258,6 +2456,7 @@ app.get("/api/community/videos", async (req, res) => {
       queryValues = [limit, offset, `%${q}%`];
       countValues = [`%${q}%`];
     }
+    const negSql = buildNegativeFeedbackClause(viewer, queryValues, "v");
 
     const query = `
       WITH DistinctCommunity AS (
@@ -2275,6 +2474,7 @@ app.get("/api/community/videos", async (req, res) => {
         ${searchJoin}
         WHERE ${IS_COMMUNITY_SQL}
         ${searchClause}
+        ${negSql}
       ),
       PagedCommunity AS (
         SELECT id, group_count
@@ -2328,6 +2528,7 @@ app.get("/api/community/videos", async (req, res) => {
     if (!q && videos.length > 2) {
       videos = interleaveByAuthor(videos, 2);
     }
+    videos = await attachWatchStateToVideos(pool, viewer, videos);
     const hasMore = offset + videosRes.rows.length < total;
 
     return res.json({
@@ -2409,17 +2610,13 @@ app.get("/api/search", async (req, res) => {
     const apiBaseUrl = process.env.API_BASE_URL; 
     const offset = (page - 1) * limit;
 
-    // Optional user token identification for is_following check
-    let currentUserId = null;
-    const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith("Bearer ")) {
-      try {
-        const decoded = jwt.verify(authHeader.split(" ")[1], JWT_SECRET);
-        currentUserId = decoded.id || null;
-      } catch (e) {}
-    }
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
+    const currentUserId = viewer.userId || null;
 
     const cleanQ = q.replace(/^@/, "").trim();
+    if (page === 1 && cleanQ.length >= 2) {
+      recordSearchQuery(pool, viewer, cleanQ);
+    }
     const searchParam = `%${cleanQ}%`;
     const tokens = cleanQ.split(/\s+/).filter(w => w.length > 0);
 
@@ -2552,6 +2749,7 @@ app.get("/api/search", async (req, res) => {
         ? `(${videoTokenConditions.join(" AND ")})`
         : `CONCAT_WS(' ', v.caption, v.search_phrase, v.seo_description, v.category, au.username, au.display_name, u.username) ILIKE $1`;
 
+      const negSql = buildNegativeFeedbackClause(viewer, videoParams, "v");
       const vLimitIdx = videoParams.length + 1;
       const vOffsetIdx = videoParams.length + 2;
       videoParams.push(limit, offset);
@@ -2567,6 +2765,7 @@ app.get("/api/search", async (req, res) => {
         LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
         WHERE ${communityCondition}
           AND (${videoMatchCondition})
+          ${negSql}
         ORDER BY 
           CASE 
             WHEN v.caption ILIKE $1 THEN 1
@@ -2580,7 +2779,11 @@ app.get("/api/search", async (req, res) => {
       `;
       
       const { rows } = await pool.query(searchQuery, videoParams);
-      formattedVideos = rows.map(v => mapVideoToResponse(v, apiBaseUrl));
+      formattedVideos = await attachWatchStateToVideos(
+        pool,
+        viewer,
+        rows.map(v => mapVideoToResponse(v, apiBaseUrl))
+      );
     }
 
     if (type === "creators") {
@@ -2784,6 +2987,31 @@ app.post("/api/interactions/like", authenticateToken, requireEmailVerified, asyn
       await pool.query("INSERT INTO likes (user_id, message_id) VALUES ($1, $2)", [user_id, message_id]);
       await pool.query("UPDATE videos SET likes_count = likes_count + 1 WHERE message_id=$1", [message_id]);
       res.json({ liked: true });
+
+      Promise.all([
+        pool.query("SELECT username, COALESCE(display_name, username) AS display_name FROM app_users WHERE id=$1 LIMIT 1", [user_id]),
+        pool.query(
+          `SELECT au.id AS owner_id, v.chat_id, v.caption
+           FROM videos v
+           JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+           WHERE v.message_id = $1 LIMIT 1`,
+          [message_id]
+        )
+      ]).then(([actorRes, ownerRes]) => {
+        const ownerId = ownerRes.rows[0]?.owner_id;
+        if (!ownerId || ownerId === user_id) return;
+        const actorName = actorRes.rows[0]?.display_name || actorRes.rows[0]?.username || "Someone";
+        const actorHandle = actorRes.rows[0]?.username || null;
+        createNotification(pool, {
+          userId: ownerId,
+          actorId: user_id,
+          type: "like",
+          title: `${actorName} liked your post`,
+          body: ownerRes.rows[0]?.caption ? String(ownerRes.rows[0].caption).slice(0, 120) : "",
+          entityId: message_id,
+          creatorUsername: actorHandle
+        });
+      }).catch(() => {});
     }
   } catch (err) {
     res.status(500).json({ error: "Like toggle failed" });
@@ -2867,6 +3095,47 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
     const user = await pool.query("SELECT username, COALESCE(display_name, username) AS display_name, avatar_url FROM app_users WHERE id=$1", [user_id]);
     
     res.json({ success: true, comment: { ...result.rows[0], ...user.rows[0], user_liked: false, likes_count: 0 } });
+
+    const actorName = user.rows[0]?.display_name || user.rows[0]?.username || "Someone";
+    const actorHandle = user.rows[0]?.username || null;
+    if (parentIdVal) {
+      pool.query("SELECT user_id FROM comments WHERE id = $1 LIMIT 1", [parentIdVal])
+        .then((pRes) => {
+          const parentOwner = pRes.rows[0]?.user_id;
+          if (parentOwner && parentOwner !== user_id) {
+            createNotification(pool, {
+              userId: parentOwner,
+              actorId: user_id,
+              type: "comment_reply",
+              title: `${actorName} replied to your comment`,
+              body: cleanContent.slice(0, 140),
+              entityId: message_id,
+              creatorUsername: actorHandle
+            });
+          }
+        }).catch(() => {});
+    } else {
+      pool.query(
+        `SELECT au.id AS owner_id
+         FROM videos v
+         JOIN app_users au ON (v.uploader_id::text = au.id::text OR v.uploader_id::text = au.telegram_user_id::text)
+         WHERE v.message_id = $1 LIMIT 1`,
+        [message_id]
+      ).then((vRes) => {
+        const ownerId = vRes.rows[0]?.owner_id;
+        if (ownerId && ownerId !== user_id) {
+          createNotification(pool, {
+            userId: ownerId,
+            actorId: user_id,
+            type: "comment",
+            title: `${actorName} commented on your post`,
+            body: cleanContent.slice(0, 140),
+            entityId: message_id,
+            creatorUsername: actorHandle
+          });
+        }
+      }).catch(() => {});
+    }
   } catch (err) {
     res.status(500).json({ error: "Failed to post comment" });
   }

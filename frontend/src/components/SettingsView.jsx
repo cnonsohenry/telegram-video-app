@@ -25,12 +25,15 @@ import {
   Film,
   Info,
   Smartphone,
-  Search
+  Search,
+  Sparkles,
+  Clock
 } from "lucide-react";
 import LegalFooter from "./LegalFooter";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
-import { showToast, promptEmailVerification, openShareSheet } from "../utils/toast";
+import { showToast, promptEmailVerification, openShareSheet, showConfirm } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
+import { notifyPlaybackPrefsChanged, getAuthAndViewerHeaders } from "../utils/viewer";
 
 // IMPORT CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
@@ -149,6 +152,7 @@ export default function SettingsView({
     const next = !autoplayVideos;
     setAutoplayVideos(next);
     localStorage.setItem("autoplay_videos", String(next));
+    notifyPlaybackPrefsChanged();
     syncSettingsToBackend({ autoplay_videos: next });
     showToast(next ? "Autoplay enabled" : "Autoplay disabled", "info");
   };
@@ -157,6 +161,7 @@ export default function SettingsView({
     const next = !dataSaver;
     setDataSaver(next);
     localStorage.setItem("data_saver", String(next));
+    notifyPlaybackPrefsChanged();
     syncSettingsToBackend({ data_saver: next });
     showToast(next ? "Data saver enabled" : "Data saver disabled", "info");
   };
@@ -165,8 +170,30 @@ export default function SettingsView({
     const next = !muteOnStart;
     setMuteOnStart(next);
     localStorage.setItem("mute_start", String(next));
+    notifyPlaybackPrefsChanged();
     syncSettingsToBackend({ mute_start: next });
     showToast(next ? "Videos start muted" : "Videos start unmuted", "info");
+  };
+
+  const handleClearWatchHistory = async () => {
+    const ok = await showConfirm({
+      title: "Clear watch history?",
+      message: "Resetting your watch history clears recently watched clips and resume positions.",
+      confirmText: "Clear",
+      destructive: true
+    });
+    if (!ok) return;
+    try {
+      await fetch(`${APP_CONFIG.apiUrl}/api/interactions/history`, {
+        method: "DELETE",
+        headers: getAuthAndViewerHeaders()
+      });
+      localStorage.removeItem("nhm_resume_positions");
+      window.dispatchEvent(new CustomEvent("watchHistoryCleared"));
+      showToast("Watch history cleared", "success");
+    } catch {
+      showToast("Could not clear watch history", "error");
+    }
   };
 
   const togglePrivateProfile = () => {
@@ -389,6 +416,27 @@ export default function SettingsView({
         icon: DollarSign,
         suggested: false,
         action: () => openSubViewFromSearch("privacy")
+      },
+      {
+        id: "interests",
+        title: "Feed interests & personalization",
+        subtitle: "Choose categories and creators you want more of",
+        keywords: "interests personalization for you categories preferences feed algorithm",
+        icon: Sparkles,
+        suggested: true,
+        action: () => runDirectActionFromSearch(() => {
+          onBack?.();
+          setTimeout(() => window.dispatchEvent(new CustomEvent("openInterestOnboarding")), 80);
+        })
+      },
+      {
+        id: "watch_history",
+        title: "Clear watch history",
+        subtitle: "Playback and media · Reset recently watched clips",
+        keywords: "watch history recently watched resume progress clear",
+        icon: Clock,
+        suggested: false,
+        action: () => openSubViewFromSearch("media")
       },
       {
         id: "clear_cache",
@@ -618,6 +666,19 @@ export default function SettingsView({
                 icon={Bell}
                 label="Notifications"
                 onClick={() => setActiveSubView("notifications")}
+              />
+              <SettingsMenuRow
+                icon={Sparkles}
+                label="Feed interests & personalization"
+                value={
+                  Array.isArray(user?.settings?.preferred_categories) && user.settings.preferred_categories.length > 0
+                    ? `${user.settings.preferred_categories.length} topics`
+                    : "Customize"
+                }
+                onClick={() => {
+                  onBack?.();
+                  setTimeout(() => window.dispatchEvent(new CustomEvent("openInterestOnboarding")), 80);
+                }}
               />
               <SettingsMenuRow
                 icon={Smartphone}
@@ -925,6 +986,11 @@ export default function SettingsView({
                     onClick={toggleDataSaver}
                   />
                   <div style={sectionSpacerStyle} />
+                  <SettingsMenuRow
+                    icon={Clock}
+                    label="Clear watch history"
+                    onClick={handleClearWatchHistory}
+                  />
                   <SettingsMenuRow
                     icon={Trash2}
                     label="Clear app cache"

@@ -19,7 +19,7 @@ export default function AppToast() {
   useEffect(() => {
     const handleToast = (e) => {
       if (!e.detail) return;
-      const { message, type = "info", duration = 3000 } = e.detail;
+      const { message, type = "info", duration = 3000, actionLabel = null, onAction = null } = e.detail;
 
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       if (removeTimerRef.current) clearTimeout(removeTimerRef.current);
@@ -29,6 +29,8 @@ export default function AppToast() {
         id: Date.now(),
         message,
         type,
+        actionLabel,
+        onAction
       });
 
       hideTimerRef.current = setTimeout(() => {
@@ -68,6 +70,29 @@ export default function AppToast() {
         <div style={textStyle}>
           {toast.message}
         </div>
+
+        {toast.actionLabel && toast.onAction && (
+          <button
+            type="button"
+            onClick={() => {
+              try { toast.onAction(); } catch (_) {}
+              startExit();
+            }}
+            style={{
+              background: "rgba(228, 228, 231, 0.14)",
+              color: "#f4f4f5",
+              border: "none",
+              borderRadius: "9999px",
+              padding: "4px 10px",
+              fontSize: "12px",
+              fontWeight: "700",
+              cursor: "pointer",
+              flexShrink: 0
+            }}
+          >
+            {toast.actionLabel}
+          </button>
+        )}
 
         <button 
           onClick={startExit}

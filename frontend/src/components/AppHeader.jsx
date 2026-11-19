@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Search, X, ArrowLeft, Flame, TrendingUp, Play, Clock, Users } from "lucide-react";
+import { Search, X, ArrowLeft, Flame, TrendingUp, Play, Clock, Users, Bell } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
@@ -10,6 +10,8 @@ import { APP_CONFIG } from "../config";
 import { getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { useScrollLock } from "../utils/scrollLock";
+import { getAuthAndViewerHeaders } from "../utils/viewer";
+import { promptLogin } from "../utils/toast";
 
 export default function AppHeader({ 
   isDesktop, searchTerm, setSearchTerm, 
@@ -51,6 +53,37 @@ export default function AppHeader({
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
+  const [liveTrendingKeywords, setLiveTrendingKeywords] = useState(APP_CONFIG.searchKeywords || []);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(() =>
+    typeof window !== "undefined" ? Number(window.__unreadNotificationsCount || 0) : 0
+  );
+
+  useEffect(() => {
+    const onNotifChanged = (e) => {
+      setUnreadNotificationsCount(Number(e?.detail?.unreadCount ?? window.__unreadNotificationsCount ?? 0));
+    };
+    window.addEventListener("notificationsUnreadChanged", onNotifChanged);
+    return () => window.removeEventListener("notificationsUnreadChanged", onNotifChanged);
+  }, []);
+
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    fetch(`${APP_CONFIG.apiUrl}/api/search/suggestions?q=${encodeURIComponent(searchTerm || "")}`, {
+      headers: getAuthAndViewerHeaders()
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        if (Array.isArray(data.trending) && data.trending.length > 0) {
+          setLiveTrendingKeywords(data.trending.map((t) => String(t).replace(/^#/, "")));
+        }
+        if (Array.isArray(data.recent) && data.recent.length > 0 && recentSearches.length === 0) {
+          setRecentSearches(data.recent);
+          try { localStorage.setItem("recent_searches", JSON.stringify(data.recent)); } catch {}
+        }
+      })
+      .catch(() => {});
+  }, [isSearchOpen]);
 
   const isSearchOpenRef = useRef(false);
   useEffect(() => {
@@ -144,9 +177,9 @@ export default function AppHeader({
 
     const delayDebounceFn = setTimeout(async () => {
       try {
-        const token = localStorage.getItem("token");
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/search?q=${encodeURIComponent(searchTerm)}&page=1&limit=15`, { headers });
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/search?q=${encodeURIComponent(searchTerm)}&page=1&limit=15`, {
+          headers: getAuthAndViewerHeaders()
+        });
         if (res.ok) {
           const data = await res.json();
           setSearchResults(data.videos || []);
@@ -306,9 +339,12 @@ export default function AppHeader({
                 )}
 
                 <div style={sectionStyle}>
+                  <h3 style={{ ...sectionTitleStyle, fontSize: "14px", color: "#a1a1aa", marginBottom: "10px" }}>
+                    <TrendingUp size={15} color="#f43f5e" />
+                    Trending Now
+                  </h3>
                   <div style={keywordGridStyle}>
-                    {/* 🟢 THE FIX: Dynamic search keywords */}
-                    {APP_CONFIG.searchKeywords.map(kw => (
+                    {liveTrendingKeywords.map(kw => (
                       <button key={kw} onClick={() => handleKeywordClick(kw)} style={keywordPillStyle}>
                         <TrendingUp size={14} color="#8e8e8e" />
                         {kw}
@@ -529,6 +565,53 @@ export default function AppHeader({
                 {searchTerm || APP_CONFIG.searchPlaceholder}
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isLoggedIn) {
+                  promptLogin("continue");
+                  return;
+                }
+                window.dispatchEvent(new CustomEvent("openNotifications"));
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                padding: "6px",
+                cursor: "pointer",
+                position: "relative",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center"
+              }}
+              title="Notifications"
+              aria-label="Notifications"
+            >
+              <Bell size={20} color="#d4d4d8" />
+              {unreadNotificationsCount > 0 && (
+                <span style={{
+                  position: "absolute",
+                  top: "-1px",
+                  right: "-2px",
+                  minWidth: "16px",
+                  height: "16px",
+                  padding: "0 4px",
+                  borderRadius: "999px",
+                  backgroundColor: "#e11d48",
+                  color: "#ffffff",
+                  fontSize: "9.5px",
+                  fontWeight: "800",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  border: "1.5px solid #09090b",
+                  lineHeight: 1
+                }}>
+                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
             
             <button onClick={onProfileClick} style={profileBtnStyle}>
               {isLoggedIn ? (
@@ -557,7 +640,52 @@ export default function AppHeader({
             <span style={{ color: "var(--primary-color)" }}>{APP_CONFIG.appNameSuffix}</span>
           </h1>
           <div style={{ display: "flex", alignItems: "center", gap: "15px" }}>
-            <Search size={22} color="#d4d4d8" onClick={handleOpenSearch} />
+            <Search size={22} color="#d4d4d8" onClick={handleOpenSearch} style={{ cursor: "pointer" }} />
+            <button
+              type="button"
+              onClick={() => {
+                if (!isLoggedIn) {
+                  promptLogin("continue");
+                  return;
+                }
+                window.dispatchEvent(new CustomEvent("openNotifications"));
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                padding: 0,
+                cursor: "pointer",
+                position: "relative",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center"
+              }}
+              aria-label="Notifications"
+            >
+              <Bell size={21} color="#d4d4d8" />
+              {unreadNotificationsCount > 0 && (
+                <span style={{
+                  position: "absolute",
+                  top: "-5px",
+                  right: "-6px",
+                  minWidth: "15px",
+                  height: "15px",
+                  padding: "0 3px",
+                  borderRadius: "999px",
+                  backgroundColor: "#e11d48",
+                  color: "#ffffff",
+                  fontSize: "9.5px",
+                  fontWeight: "800",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  border: "1.5px solid #09090b",
+                  lineHeight: 1
+                }}>
+                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
             <button onClick={onProfileClick} style={profileBtnStyle}>
               {isLoggedIn ? (
                 <img 

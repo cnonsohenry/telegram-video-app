@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config"; 
+import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 export function useVideos(currentCategory, limit = 12) {
   const [videos, setVideos] = useState([]);
@@ -20,7 +21,7 @@ export function useVideos(currentCategory, limit = 12) {
 
     try {
       let url;
-      const headers = {};
+      const headers = getAuthAndViewerHeaders();
       if (currentCategory === "likes") {
         const token = localStorage.getItem("token");
         if (!token) {
@@ -31,7 +32,6 @@ export function useVideos(currentCategory, limit = 12) {
           return;
         }
         url = `${APP_CONFIG.apiUrl}/api/interactions/liked?page=${targetPage}&limit=${limit}`;
-        headers["Authorization"] = `Bearer ${token}`;
       } else if (currentCategory === "saved") {
         const token = localStorage.getItem("token");
         if (!token) {
@@ -42,17 +42,17 @@ export function useVideos(currentCategory, limit = 12) {
           return;
         }
         url = `${APP_CONFIG.apiUrl}/api/interactions/saved?page=${targetPage}&limit=${limit}`;
-        headers["Authorization"] = `Bearer ${token}`;
+      } else if (currentCategory === "history") {
+        url = `${APP_CONFIG.apiUrl}/api/interactions/history?page=${targetPage}&limit=${limit}`;
       } else {
-        // 🟢 THE FIX: Swap the hardcoded domain for your dynamic config URL
         url = `${APP_CONFIG.apiUrl}/api/videos?page=${targetPage}&limit=${limit}&category=${currentCategory}`;
         
-        // 🟢 Check if this is the "trends" category or randomized category sort
         if (currentCategory === "trends" || currentCategory.startsWith("trends")) {
           if (!url.includes("sort=")) url += `&sort=trending`;
-        } else if (currentCategory === "premium" || url.includes("sort=random")) {
+        } else if (currentCategory === "premium" || url.includes("sort=random") || url.includes("sort=for_you")) {
           if (!url.includes("seed=")) {
-            url += url.includes("sort=random") ? `&seed=${sessionSeed.current}` : `&sort=random&seed=${sessionSeed.current}`;
+            const sep = url.includes("sort=") ? `&seed=${sessionSeed.current}` : `&sort=for_you&seed=${sessionSeed.current}`;
+            url += sep;
           }
         }
       }
@@ -102,6 +102,26 @@ export function useVideos(currentCategory, limit = 12) {
     fetchData(1, true);
     
   }, [currentCategory, fetchData]);
+
+  useEffect(() => {
+    const handleNotInterested = (e) => {
+      const targetId = String(e.detail?.message_id || e.detail?.id || "");
+      if (!targetId) return;
+      setVideos((prev) => prev.filter((v) => String(v.message_id || v.id) !== targetId));
+    };
+    const handleHistoryCleared = () => {
+      if (currentCategory === "history") {
+        setVideos([]);
+        setHasMore(false);
+      }
+    };
+    window.addEventListener("videoNotInterested", handleNotInterested);
+    window.addEventListener("watchHistoryCleared", handleHistoryCleared);
+    return () => {
+      window.removeEventListener("videoNotInterested", handleNotInterested);
+      window.removeEventListener("watchHistoryCleared", handleHistoryCleared);
+    };
+  }, [currentCategory]);
 
   return { 
     videos, 

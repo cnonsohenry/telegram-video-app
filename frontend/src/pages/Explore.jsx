@@ -24,8 +24,10 @@ import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
 import StoryAvatar from "../components/StoryAvatar";
 import DesktopLeftSidebar from "../components/DesktopLeftSidebar";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
+import ActiveStoriesBar from "../components/ActiveStoriesBar";
 import { InstagramSuggestedCreators } from "../components/DiscoverCreatorsSection";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
+import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 // 🌟 UNIFIED CREATOR SEARCH CARD
 const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowing, isLoadingFollow }) => {
@@ -180,11 +182,8 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
 let memoryCachedFeatured = null;
 let memoryCachedCommunity = null;
 
-// 🟢 3 Randomized Exploration Feed Modes (mirrors the randomized Trends architecture in Home.jsx)
-// 1. "random": Random feed (present one)
-// 2. "weekly_best": Best performing post for the week (top views from last 7 days)
-// 3. "recent": Most recent posts (chronological newest catalog uploads)
-const EXPLORE_FEED_MODES = ["random", "weekly_best", "recent"];
+// 🟢 Explore defaults to true personalized For You ranking, with optional fallback modes on explicit cycle
+const EXPLORE_FEED_MODES = ["for_you", "weekly_best", "recent"];
 
 // 🟢 EXPLORE COMPONENT
 export default function Explore({ 
@@ -199,18 +198,19 @@ export default function Explore({
   onCreatorClick,
   onOpenDiscoverCreators
 }) {
-  // 🟢 Randomized Exploration Mode: defaults randomly on navigation
-  const [feedMode, setFeedMode] = useState(() => EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)]);
+  // 🟢 Personalized Default Mode: starts on "for_you" (real affinity ranker)
+  const [feedMode, setFeedMode] = useState("for_you");
   const feedModeRef = useRef(feedMode);
   useEffect(() => {
     feedModeRef.current = feedMode;
   }, [feedMode]);
 
-  // 🟢 TWO TABS: "for_you" (platform content) & "community" (web creator content)
+  // 🟢 THREE TABS: "for_you" | "following" | "community"
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get("explore_tab");
     if (tabParam === "community") return "community";
+    if (tabParam === "following") return "following";
     return "for_you";
   });
 
@@ -231,6 +231,15 @@ export default function Explore({
   const forYouPageRef = useRef(1);
   const isFetchingForYouRef = useRef(false);
   const sessionSeedRef = useRef(Math.floor(Math.random() * 1000000).toString());
+
+  // 🟢 FOLLOWING FEED STATE (Creators followed/subscribed by user)
+  const [followingFeed, setFollowingFeed] = useState([]);
+  const [followingLoading, setFollowingLoading] = useState(false);
+  const [followingLoadingMore, setFollowingLoadingMore] = useState(false);
+  const [followingPage, setFollowingPage] = useState(1);
+  const [hasMoreFollowing, setHasMoreFollowing] = useState(true);
+  const [followingRequiresAuth, setFollowingRequiresAuth] = useState(false);
+  const isFetchingFollowingRef = useRef(false);
 
   // 🟢 COMMUNITY FEED STATE (Contents posted by web creators only)
   const [communityFeed, setCommunityFeed] = useState(() => memoryCachedCommunity?.videos || []);
@@ -287,6 +296,7 @@ export default function Explore({
     if (!v) return;
     const videoId = v.message_id || v.id;
     setForYouFeed(prev => prev.filter(item => (item.message_id || item.id) !== videoId));
+    setFollowingFeed(prev => prev.filter(item => (item.message_id || item.id) !== videoId));
     setCommunityFeed(prev => prev.filter(item => (item.message_id || item.id) !== videoId));
     setSearchFeed(prev => prev.filter(item => (item.message_id || item.id) !== videoId));
   }, []);
@@ -328,7 +338,10 @@ export default function Explore({
     try {
       setHighlightLoading(true);
       const randomSeed = Math.floor(Math.random() * 9999999);
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?category=all&sort=random&limit=16&seed=${randomSeed}`);
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/videos?category=all&sort=for_you&limit=16&seed=${randomSeed}`,
+        { headers: getAuthAndViewerHeaders() }
+      );
       if (res.ok) {
         const data = await res.json();
         if (data?.videos && data.videos.length > 0) {
@@ -380,9 +393,9 @@ export default function Explore({
 
   const fetchFeaturedCreators = useCallback(async () => {
     try {
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list`, { headers });
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/featured/list`, {
+        headers: getAuthAndViewerHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         if (data?.creators) {
@@ -408,8 +421,8 @@ export default function Explore({
   // Sync explore_tab in URL without page reload
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (activeTab === "community") {
-      url.searchParams.set("explore_tab", "community");
+    if (activeTab === "community" || activeTab === "following") {
+      url.searchParams.set("explore_tab", activeTab);
     } else {
       url.searchParams.delete("explore_tab");
     }
@@ -483,15 +496,33 @@ export default function Explore({
       });
 
       setForYouFeed(prev => updateList(prev));
+      setFollowingFeed(prev => updateList(prev));
       setCommunityFeed(prev => updateList(prev));
       setSearchFeed(prev => updateList(prev));
     };
 
+    const handlePersonalizationUpdated = () => {
+      forYouPageRef.current = 1;
+      setForYouPage(1);
+      setHasMoreForYou(true);
+      loadForYouFeed(false, selectedCategory, 1, "for_you");
+      fetchFeaturedCreators();
+    };
+
+    const handleUndoNotInterested = () => {
+      forYouPageRef.current = 1;
+      loadForYouFeed(false, selectedCategory, 1, feedModeRef.current || "for_you");
+    };
+
     window.addEventListener('videoDeleted', handleVideoDeleted);
     window.addEventListener('videoUpdated', handleVideoUpdated);
+    window.addEventListener('personalizationUpdated', handlePersonalizationUpdated);
+    window.addEventListener('videoNotInterestedUndo', handleUndoNotInterested);
     return () => {
       window.removeEventListener('videoDeleted', handleVideoDeleted);
       window.removeEventListener('videoUpdated', handleVideoUpdated);
+      window.removeEventListener('personalizationUpdated', handlePersonalizationUpdated);
+      window.removeEventListener('videoNotInterestedUndo', handleUndoNotInterested);
     };
   }, []);
 
@@ -572,8 +603,17 @@ export default function Explore({
     if (curY > 0) {
       scrollPositionRef.current = curY;
     }
+    if (typeof window !== "undefined") {
+      window.__activeVideoPlaylist = searchQuery.trim()
+        ? searchFeed
+        : activeTab === "following"
+          ? followingFeed
+          : activeTab === "community"
+            ? communityFeed
+            : forYouFeed;
+    }
     if (onVideoClick) onVideoClick(video, e);
-  }, [onVideoClick, getScrollY]);
+  }, [onVideoClick, getScrollY, searchQuery, searchFeed, activeTab, followingFeed, communityFeed, forYouFeed]);
 
   // 🟢 LOAD FOR YOU FEED (Randomly defaults to: Random Feed, Best of Week, or Most Recent)
   const loadForYouFeed = useCallback(async (isLoadMore = false, cat = selectedCategory, pageOverride = null, modeOverride = null) => {
@@ -606,12 +646,11 @@ export default function Explore({
       } else if (currentMode === "recent") {
         url = `${APP_CONFIG.apiUrl}/api/videos?sort=recent&page=${targetPage}&limit=12${categoryParam}`;
       } else {
-        // "random" mode (present one)
         const seedParam = `&seed=${sessionSeedRef.current}`;
-        url = `${APP_CONFIG.apiUrl}/api/videos?sort=random&page=${targetPage}&limit=12${categoryParam}${seedParam}`;
+        url = `${APP_CONFIG.apiUrl}/api/videos?sort=for_you&page=${targetPage}&limit=12${categoryParam}${seedParam}`;
       }
 
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: getAuthAndViewerHeaders() });
       if (res.ok) {
         const data = await res.json();
         const fetched = data.videos || [];
@@ -653,6 +692,46 @@ export default function Explore({
     }
   }, [selectedCategory]);
 
+  // 🟢 LOAD FOLLOWING FEED (Creators the user follows or subscribes to)
+  const loadFollowingFeed = useCallback(async (pageNum = 1, isLoadMore = false) => {
+    if (isFetchingFollowingRef.current) return;
+    isFetchingFollowingRef.current = true;
+    if (isLoadMore) {
+      setFollowingLoadingMore(true);
+    } else {
+      setFollowingLoading(true);
+    }
+
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?feed=following&page=${pageNum}&limit=12`, {
+        headers: getAuthAndViewerHeaders()
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const safeVideos = data.videos || [];
+        setFollowingRequiresAuth(Boolean(data.requires_auth));
+        setHasMoreFollowing(Boolean(data.hasMore));
+        setFollowingPage(pageNum);
+
+        if (isLoadMore) {
+          setFollowingFeed(prev => {
+            const existingIds = new Set(prev.map(v => String(v.message_id || v.id)));
+            const unique = safeVideos.filter(v => !existingIds.has(String(v.message_id || v.id)));
+            return [...prev, ...unique];
+          });
+        } else {
+          setFollowingFeed(safeVideos);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to load following feed", err);
+    } finally {
+      isFetchingFollowingRef.current = false;
+      setFollowingLoading(false);
+      setFollowingLoadingMore(false);
+    }
+  }, []);
+
   // 🟢 LOAD COMMUNITY FEED (Exclusively contents posted by web creators)
   const loadCommunityFeed = useCallback(async (pageNum = 1, isLoadMore = false, q = "", silent = false) => {
     if (isFetchingCommunityRef.current) return;
@@ -665,7 +744,9 @@ export default function Explore({
 
     try {
       const searchParam = q ? `&q=${encodeURIComponent(q)}` : "";
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/community/videos?page=${pageNum}&limit=12${searchParam}`);
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/community/videos?page=${pageNum}&limit=12${searchParam}`, {
+        headers: getAuthAndViewerHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         const safeVideos = data.videos || [];
@@ -718,12 +799,10 @@ export default function Explore({
     try {
       const communityParam = activeTab === "community" ? "&community=true" : "";
       const typeParam = subTab === "creators" ? "&type=creators" : subTab === "videos" ? "&type=videos" : "&type=all";
-      const token = localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
       const res = await fetch(
         `${APP_CONFIG.apiUrl}/api/search?q=${encodeURIComponent(term)}&limit=15&page=${pageNum}${communityParam}${typeParam}`,
-        { headers }
+        { headers: getAuthAndViewerHeaders() }
       );
       if (res.ok) {
         const data = await res.json();
@@ -924,23 +1003,18 @@ export default function Explore({
     }
   }, [loadForYouFeed, loadCommunityFeed, selectedCategory]);
 
-  // 🟢 Randomize feed mode whenever user navigates into Explore from another tab (just like Trends tab in Home.jsx)
+  // 🟢 Keep initial load smart when switching into Following or For You
   const wasActiveRef = useRef(isActive);
   useEffect(() => {
     if (isActive && !wasActiveRef.current) {
-      if (activeTab === "for_you") {
-        const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-        setFeedMode(nextMode);
-        feedModeRef.current = nextMode;
-        forYouPageRef.current = 1;
-        setForYouPage(1);
-        setHasMoreForYou(true);
-        setScrollY(0);
-        loadForYouFeed(false, selectedCategory, 1, nextMode);
+      if (activeTab === "following") {
+        loadFollowingFeed(1, false);
+      } else if (activeTab === "for_you" && forYouFeed.length === 0) {
+        loadForYouFeed(false, selectedCategory, 1, "for_you");
       }
     }
     wasActiveRef.current = isActive;
-  }, [isActive, activeTab, selectedCategory, loadForYouFeed]);
+  }, [isActive, activeTab, selectedCategory, loadForYouFeed, loadFollowingFeed, forYouFeed.length]);
 
   // 🟢 AUTO-SEARCH DEBOUNCE
   useEffect(() => {
@@ -967,46 +1041,52 @@ export default function Explore({
     if (tab === activeTab) {
       setScrollY(0, true);
       if (tab === "for_you") {
-        const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-        setFeedMode(nextMode);
-        feedModeRef.current = nextMode;
+        setFeedMode("for_you");
+        feedModeRef.current = "for_you";
         forYouPageRef.current = 1;
         setForYouPage(1);
         setHasMoreForYou(true);
-        loadForYouFeed(false, selectedCategory, 1, nextMode);
+        loadForYouFeed(false, selectedCategory, 1, "for_you");
+      } else if (tab === "following") {
+        setFollowingPage(1);
+        setHasMoreFollowing(true);
+        loadFollowingFeed(1, false);
       } else if (tab === "community") {
         loadCommunityFeed(1, false);
       }
       return;
     }
     setActiveTab(tab);
+    if (tab === "following") {
+      loadFollowingFeed(1, false);
+    }
     if (tab === "community" && communityFeed.length === 0 && !communityLoading) {
       loadCommunityFeed(1, false);
     }
     if (tab === "for_you" && forYouFeed.length === 0 && !forYouLoading) {
-      const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-      setFeedMode(nextMode);
-      feedModeRef.current = nextMode;
+      setFeedMode("for_you");
+      feedModeRef.current = "for_you";
       forYouPageRef.current = 1;
       setForYouPage(1);
       setHasMoreForYou(true);
-      loadForYouFeed(false, selectedCategory, 1, nextMode);
+      loadForYouFeed(false, selectedCategory, 1, "for_you");
     }
   };
 
-  // 🟢 Reselecting Explore in bottom navigation scrolls to top and re-randomizes feed mode
+  // 🟢 Reselecting Explore in bottom navigation scrolls to top and refreshes personalized feed
   useEffect(() => {
     const handleReselect = (e) => {
       if (e.detail === "explore") {
         setScrollY(0, true);
         if (activeTab === "for_you") {
-          const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-          setFeedMode(nextMode);
-          feedModeRef.current = nextMode;
+          setFeedMode("for_you");
+          feedModeRef.current = "for_you";
           forYouPageRef.current = 1;
           setForYouPage(1);
           setHasMoreForYou(true);
-          loadForYouFeed(false, selectedCategory, 1, nextMode);
+          loadForYouFeed(false, selectedCategory, 1, "for_you");
+        } else if (activeTab === "following") {
+          loadFollowingFeed(1, false);
         } else if (activeTab === "community") {
           loadCommunityFeed(1, false);
         }
@@ -1014,7 +1094,7 @@ export default function Explore({
     };
     window.addEventListener("tabReselected", handleReselect);
     return () => window.removeEventListener("tabReselected", handleReselect);
-  }, [activeTab, loadForYouFeed, loadCommunityFeed, selectedCategory]);
+  }, [activeTab, loadForYouFeed, loadFollowingFeed, loadCommunityFeed, selectedCategory]);
 
   // 🟢 INFINITE SCROLL OBSERVER
   const observer = useRef();
@@ -1022,6 +1102,8 @@ export default function Explore({
     const isSearching = Boolean(searchQuery.trim());
     if (isSearching) {
       if (searchLoading || searchLoadingMore) return;
+    } else if (activeTab === "following") {
+      if (followingLoading || followingLoadingMore || !hasMoreFollowing || isFetchingFollowingRef.current) return;
     } else if (activeTab === "community") {
       if (communityLoading || communityLoadingMore) return;
     } else {
@@ -1034,6 +1116,10 @@ export default function Explore({
       if (entries[0].isIntersecting) {
         if (isSearching) {
           if (hasMoreSearch) loadSearchFeed(searchPage + 1, true);
+        } else if (activeTab === "following") {
+          if (hasMoreFollowing && !isFetchingFollowingRef.current) {
+            loadFollowingFeed(followingPage + 1, true);
+          }
         } else if (activeTab === "community") {
           if (hasMoreCommunity) loadCommunityFeed(communityPage + 1, true);
         } else {
@@ -1048,7 +1134,8 @@ export default function Explore({
     if (node) observer.current.observe(node);
   }, [
     searchQuery, searchLoading, searchLoadingMore, hasMoreSearch, searchPage, loadSearchFeed,
-    activeTab, communityLoading, communityLoadingMore, hasMoreCommunity, communityPage, loadCommunityFeed,
+    activeTab, followingLoading, followingLoadingMore, hasMoreFollowing, followingPage, loadFollowingFeed,
+    communityLoading, communityLoadingMore, hasMoreCommunity, communityPage, loadCommunityFeed,
     forYouLoading, forYouLoadingMore, hasMoreForYou, loadForYouFeed, selectedCategory
   ]);
 
@@ -1215,7 +1302,98 @@ export default function Explore({
       );
     }
 
-    // 2. Community Tab View (Web creator uploads only)
+    // 2. Following Tab View (Creators the user follows or subscribes to)
+    if (activeTab === "following") {
+      if (followingLoading && followingFeed.length === 0) {
+        return [...Array(5)].map((_, i) => (
+          <div key={i} style={postStyle}>
+            <div style={avatarColumnStyle}><div style={skeletonAvatar} /></div>
+            <div style={contentColumnStyle}>
+              <div style={skeletonTextBase} />
+              <div style={{ ...skeletonTextBase, width: "80%", marginTop: "6px", marginBottom: "12px" }} />
+              <div style={skeletonVideo} />
+            </div>
+          </div>
+        ));
+      }
+      if (followingRequiresAuth || !localStorage.getItem("token")) {
+        return (
+          <div>
+            <ActiveStoriesBar user={user} isDesktop={isDesktop} />
+            <div style={communityEmptyWrapper}>
+              <div style={communityEmptyIconBox}>
+                <Users size={30} color="#d4d4d8" />
+              </div>
+              <h3 style={communityEmptyTitle}>Sign in for your Following feed</h3>
+              <p style={communityEmptySubtitle}>
+                Follow your favorite creators so their latest drops appear in one chronological timeline.
+              </p>
+              <button
+                type="button"
+                onClick={() => promptLogin("follow")}
+                style={communityEmptyActionBtn}
+              >
+                <span>Log In to See Following</span>
+              </button>
+            </div>
+            {featuredCreators.length > 0 && (
+              <InstagramSuggestedCreators
+                creators={featuredCreators.slice(0, 8)}
+                onCreatorClick={onCreatorClick}
+                onSeeAll={handleOpenDiscover}
+                user={user}
+              />
+            )}
+          </div>
+        );
+      }
+      if (followingFeed.length === 0) {
+        return (
+          <div>
+            <ActiveStoriesBar user={user} isDesktop={isDesktop} />
+            <div style={communityEmptyWrapper}>
+              <div style={communityEmptyIconBox}>
+                <Users size={30} color="#d4d4d8" />
+              </div>
+              <h3 style={communityEmptyTitle}>Your Following feed is quiet</h3>
+              <p style={communityEmptySubtitle}>
+                Follow or subscribe to creators below to see their newest videos right here.
+              </p>
+            </div>
+            {featuredCreators.length > 0 && (
+              <InstagramSuggestedCreators
+                creators={featuredCreators.slice(0, 12)}
+                onCreatorClick={onCreatorClick}
+                onSeeAll={handleOpenDiscover}
+                user={user}
+              />
+            )}
+          </div>
+        );
+      }
+      return (
+        <div>
+          <ActiveStoriesBar user={user} isDesktop={isDesktop} />
+          {followingFeed.map((video, idx) => (
+            <FeedPost
+              key={`follow-${video.message_id || video.id}-${idx}`}
+              video={video}
+              isLast={followingFeed.length === idx + 1}
+              lastElementRef={lastElementRef}
+              onVideoClick={handleFeedVideoClick}
+              onCommentClick={handleCommentClick}
+              isAnyModalOpen={isAnyModalOpen}
+              onCreatorClick={onCreatorClick}
+              onReportClick={handleOpenReport}
+              onOptionsClick={handleOpenOptions}
+              user={user}
+            />
+          ))}
+        </div>
+      );
+    }
+
+    // 3. Community Tab View (Web creator uploads only)
     if (activeTab === "community") {
       if (communityLoading && communityFeed.length === 0) {
         return [...Array(5)].map((_, i) => (
@@ -1304,51 +1482,56 @@ export default function Explore({
         </div>
       );
     }
-    return forYouFeed.map((video, idx) => {
-      const isLast = forYouFeed.length === idx + 1;
-      const isFirstSuggestedSpot = featuredCreators.length > 0 && !selectedCategory && (
-        (idx === suggestedIndex) ||
-        (idx === forYouFeed.length - 1 && forYouFeed.length <= suggestedIndex)
-      );
-      const isSecondSuggestedSpot = featuredCreators.length > 8 && !selectedCategory && (
-        forYouFeed.length > 15 && idx === suggestedIndex + 14
-      );
+    return (
+      <div>
+        {!selectedCategory && <ActiveStoriesBar user={user} isDesktop={isDesktop} />}
+        {forYouFeed.map((video, idx) => {
+          const isLast = forYouFeed.length === idx + 1;
+          const isFirstSuggestedSpot = featuredCreators.length > 0 && !selectedCategory && (
+            (idx === suggestedIndex) ||
+            (idx === forYouFeed.length - 1 && forYouFeed.length <= suggestedIndex)
+          );
+          const isSecondSuggestedSpot = featuredCreators.length > 8 && !selectedCategory && (
+            forYouFeed.length > 15 && idx === suggestedIndex + 14
+          );
 
-      return (
-        <React.Fragment key={`for-you-${video.message_id || video.id}-${idx}`}>
-          <FeedPost 
-            video={video}
-            isLast={isLast}
-            lastElementRef={lastElementRef}
-            onVideoClick={handleFeedVideoClick}
-            onCommentClick={handleCommentClick} 
-            isAnyModalOpen={isAnyModalOpen} 
-            onCreatorClick={onCreatorClick}
-            onReportClick={handleOpenReport}
-            onOptionsClick={handleOpenOptions}
-            user={user}
-          />
+          return (
+            <React.Fragment key={`for-you-${video.message_id || video.id}-${idx}`}>
+              <FeedPost 
+                video={video}
+                isLast={isLast}
+                lastElementRef={lastElementRef}
+                onVideoClick={handleFeedVideoClick}
+                onCommentClick={handleCommentClick} 
+                isAnyModalOpen={isAnyModalOpen} 
+                onCreatorClick={onCreatorClick}
+                onReportClick={handleOpenReport}
+                onOptionsClick={handleOpenOptions}
+                user={user}
+              />
 
-          {isFirstSuggestedSpot && (
-            <InstagramSuggestedCreators 
-              creators={featuredCreators.slice(0, 8)}
-              onCreatorClick={onCreatorClick}
-              onSeeAll={handleOpenDiscover}
-              user={user}
-            />
-          )}
+              {isFirstSuggestedSpot && (
+                <InstagramSuggestedCreators 
+                  creators={featuredCreators.slice(0, 8)}
+                  onCreatorClick={onCreatorClick}
+                  onSeeAll={handleOpenDiscover}
+                  user={user}
+                />
+              )}
 
-          {isSecondSuggestedSpot && (
-            <InstagramSuggestedCreators 
-              creators={featuredCreators.slice(8, 16)}
-              onCreatorClick={onCreatorClick}
-              onSeeAll={handleOpenDiscover}
-              user={user}
-            />
-          )}
-        </React.Fragment>
-      );
-    });
+              {isSecondSuggestedSpot && (
+                <InstagramSuggestedCreators 
+                  creators={featuredCreators.slice(8, 16)}
+                  onCreatorClick={onCreatorClick}
+                  onSeeAll={handleOpenDiscover}
+                  user={user}
+                />
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+    );
   };
 
   return (
@@ -1567,6 +1750,23 @@ export default function Explore({
 
                   <button
                     type="button"
+                    onClick={() => handleTabSwitch("following")}
+                    style={exploreTabBtnStyle}
+                  >
+                    <span style={{
+                      fontSize: "14.5px",
+                      fontWeight: activeTab === "following" ? "700" : "500",
+                      color: activeTab === "following" ? "#d4d4d8" : "#71767b",
+                      letterSpacing: "0.2px",
+                      transition: "color 0.2s ease, font-weight 0.15s ease"
+                    }}>
+                      Following
+                    </span>
+                    {activeTab === "following" && <div style={exploreTabActivePillStyle} />}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => handleTabSwitch("community")}
                     style={exploreTabBtnStyle}
                   >
@@ -1610,27 +1810,30 @@ export default function Explore({
                   setSearchPage(1);
                   setHasMoreSearch(true);
                   await loadSearchFeed(1, false);
+                } else if (activeTab === "following") {
+                  setFollowingPage(1);
+                  setHasMoreFollowing(true);
+                  await loadFollowingFeed(1, false);
                 } else if (activeTab === "community") {
                   setCommunityPage(1);
                   setHasMoreCommunity(true);
                   await loadCommunityFeed(1, false);
                 } else {
-                  const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-                  setFeedMode(nextMode);
-                  feedModeRef.current = nextMode;
+                  setFeedMode("for_you");
+                  feedModeRef.current = "for_you";
                   forYouPageRef.current = 1;
                   setForYouPage(1);
                   setHasMoreForYou(true);
                   setSuggestedIndex(Math.floor(Math.random() * 4) + 2);
                   fetchFeaturedCreators();
-                  await loadForYouFeed(false, selectedCategory, 1, nextMode);
+                  await loadForYouFeed(false, selectedCategory, 1, "for_you");
                 }
               }}
             >
               <div style={feedWrapper}>
                 {renderTimelineContent()}
 
-                {(isSearching ? searchLoadingMore : (activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
+                {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
                   <div style={{ padding: "20px", display: "flex", justifyContent: "center", color: "#d4d4d8" }}>
                     <Loader2 className="animate-spin" size={24} />
                   </div>
@@ -1713,18 +1916,21 @@ export default function Explore({
                   <button
                     type="button"
                     onClick={async () => {
-                      if (activeTab === "community") {
+                      if (activeTab === "following") {
+                        setFollowingPage(1);
+                        setHasMoreFollowing(true);
+                        await loadFollowingFeed(1, false);
+                      } else if (activeTab === "community") {
                         setCommunityPage(1);
                         setHasMoreCommunity(true);
                         await loadCommunityFeed(1, false);
                       } else {
-                        const nextMode = EXPLORE_FEED_MODES[Math.floor(Math.random() * EXPLORE_FEED_MODES.length)];
-                        setFeedMode(nextMode);
-                        feedModeRef.current = nextMode;
+                        setFeedMode("for_you");
+                        feedModeRef.current = "for_you";
                         forYouPageRef.current = 1;
                         setForYouPage(1);
                         setHasMoreForYou(true);
-                        await loadForYouFeed(false, selectedCategory, 1, nextMode);
+                        await loadForYouFeed(false, selectedCategory, 1, "for_you");
                       }
                       fetchHighlights();
                     }}
@@ -1735,7 +1941,7 @@ export default function Explore({
                   </button>
                 </div>
 
-                {/* Explore Tabs (For You / Community) */}
+                {/* Explore Tabs (For You / Following / Community) */}
                 {!isSearching && (
                   <div style={desktopTabsNavInner}>
                     <button
@@ -1755,6 +1961,25 @@ export default function Explore({
                         For You
                       </span>
                       {activeTab === "for_you" && <div style={desktopTabActivePillStyle} />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectCategory(null);
+                        handleTabSwitch("following");
+                      }}
+                      style={desktopTabBtnStyle}
+                    >
+                      <span style={{
+                        fontSize: "15px",
+                        fontWeight: activeTab === "following" ? "700" : "500",
+                        color: activeTab === "following" ? "#d4d4d8" : "#71767b",
+                        transition: "color 0.2s ease"
+                      }}>
+                        Following
+                      </span>
+                      {activeTab === "following" && <div style={desktopTabActivePillStyle} />}
                     </button>
 
                     <button
@@ -1844,7 +2069,7 @@ export default function Explore({
                 {renderTimelineContent()}
 
                 {/* Load More Spinners */}
-                {(isSearching ? searchLoadingMore : (activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
+                {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
                   <div style={{ padding: "24px", display: "flex", justifyContent: "center", color: "#d4d4d8" }}>
                     <Loader2 className="animate-spin" size={26} />
                   </div>

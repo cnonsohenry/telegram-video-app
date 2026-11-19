@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { 
   ArrowLeft, Settings, Grid3X3, Heart, Lock, Share2,
   Camera, Sparkles, Edit3, MapPin, Globe, Award, ExternalLink, ShieldCheck, Eye,
-  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2
+  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Bell
 } from "lucide-react"; 
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
 import DirectMessageIcon from "../components/DirectMessageIcon"; 
@@ -30,8 +30,9 @@ import { useVideos } from "../hooks/useVideos";
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
-import { showToast, promptLogin, openShareSheet } from "../utils/toast";
+import { showToast, promptLogin, openShareSheet, showConfirm } from "../utils/toast";
 import { handleAvatarError } from "../utils/avatar";
+import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 export default function Profile({ 
   user, 
@@ -340,6 +341,7 @@ export default function Profile({
 
   const { videos: liked, loading: likedLoading, hasMore: hasMoreLiked, loadMore: loadMoreLiked, refresh: refreshLiked } = useVideos("likes", fetchLimit);
   const { videos: saved, loading: savedLoading, hasMore: hasMoreSaved, loadMore: loadMoreSaved, refresh: refreshSaved } = useVideos("saved", fetchLimit);
+  const { videos: history, loading: historyLoading, hasMore: hasMoreHistory, loadMore: loadMoreHistory, refresh: refreshHistory } = useVideos("history", fetchLimit);
 
   // User/Creator's own posts state
   const [creatorPosts, setCreatorPosts] = useState([]);
@@ -474,6 +476,11 @@ export default function Profile({
     loading = savedLoading;
     hasMore = hasMoreSaved;
     loadMore = loadMoreSaved;
+  } else if (activeTab === "history") {
+    rawVideosToDisplay = history || [];
+    loading = historyLoading;
+    hasMore = hasMoreHistory;
+    loadMore = loadMoreHistory;
   }
 
   // 🟢 Pull to Refresh handler
@@ -520,22 +527,57 @@ export default function Profile({
         if (refreshLiked) await refreshLiked();
       } else if (activeTab === "saved") {
         if (refreshSaved) await refreshSaved();
+      } else if (activeTab === "history") {
+        if (refreshHistory) await refreshHistory();
       }
     } catch (err) {
       console.error("Profile pull-to-refresh error:", err);
     }
-  }, [user?.username, user?.is_creator, activeTab, fetchCreatorPosts, fetchCreatorPremiumPosts, refreshLiked, refreshSaved, onUpdateUser]);
+  }, [user?.username, user?.is_creator, activeTab, fetchCreatorPosts, fetchCreatorPremiumPosts, refreshLiked, refreshSaved, refreshHistory, onUpdateUser]);
+
+  const handleClearWatchHistory = async () => {
+    const ok = await showConfirm({
+      title: "Clear watch history?",
+      message: "All videos in your watch history will be removed.",
+      confirmText: "Clear",
+      destructive: true
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/interactions/history`, {
+        method: "DELETE",
+        headers: getAuthAndViewerHeaders()
+      });
+      if (res.ok) {
+        window.dispatchEvent(new CustomEvent("watchHistoryCleared"));
+        if (refreshHistory) refreshHistory();
+        showToast("Watch history cleared", "success");
+      }
+    } catch {
+      showToast("Failed to clear watch history", "error");
+    }
+  };
 
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(() =>
     typeof window !== "undefined" ? Number(window.__unreadMessagesCount || 0) : 0
+  );
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(() =>
+    typeof window !== "undefined" ? Number(window.__unreadNotificationsCount || 0) : 0
   );
 
   useEffect(() => {
     const onUnreadChanged = (e) => {
       setUnreadMessagesCount(Number(e?.detail?.unreadCount ?? window.__unreadMessagesCount ?? 0));
     };
+    const onNotifChanged = (e) => {
+      setUnreadNotificationsCount(Number(e?.detail?.unreadCount ?? window.__unreadNotificationsCount ?? 0));
+    };
     window.addEventListener("unreadMessagesChanged", onUnreadChanged);
-    return () => window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+    window.addEventListener("notificationsUnreadChanged", onNotifChanged);
+    return () => {
+      window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+      window.removeEventListener("notificationsUnreadChanged", onNotifChanged);
+    };
   }, []);
 
   useEffect(() => {
@@ -739,6 +781,9 @@ export default function Profile({
     }
 
     try {
+      if (typeof window !== "undefined") {
+        window.__activeVideoPlaylist = videosToDisplay;
+      }
       // Pause any existing feed videos to release HTTP range-request socket locks
       try {
         document.querySelectorAll('video').forEach(el => el.pause());
@@ -1373,6 +1418,16 @@ export default function Profile({
             icon={<Bookmark size={isDesktop ? 16 : 22} />} 
             label="SAVED" 
           />
+          <TabButton 
+            isDesktop={isDesktop} 
+            active={activeTab === "history"} 
+            onClick={() => {
+              setActiveTab("history");
+              if (refreshHistory) refreshHistory();
+            }} 
+            icon={<Clock size={isDesktop ? 16 : 22} />} 
+            label="HISTORY" 
+          />
           {!user?.is_creator && (
             <TabButton 
               isDesktop={isDesktop} 
@@ -1523,24 +1578,53 @@ export default function Profile({
                   ))}
                 </div>
               ) : (
-                <div style={{ 
-                  display: "grid", 
-                  gridTemplateColumns: isDesktop ? "repeat(4, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", 
-                  gap: isDesktop ? "16px" : "4px",
-                  alignItems: "start",
-                  animation: "fadeIn 0.3s ease-out",
-                  width: "100%"
-                }}>
-                  {videosToDisplay.map((v, idx) => (
-                    <VideoCard 
-                      key={`${v.chat_id}:${v.message_id}`} 
-                      video={v} 
-                      priority={idx < 2}
-                      onOpen={(vData, e) => handleOpenVideo(vData, e)} 
-                      showDetails={false}
-                    />
-                  ))}
-                </div>
+                <>
+                  {activeTab === "history" && videosToDisplay.length > 0 && (
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 4px 12px 4px" }}>
+                      <span style={{ fontSize: "12.5px", color: "#a1a1aa", fontWeight: "600" }}>
+                        Recently Watched ({videosToDisplay.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearWatchHistory}
+                        style={{
+                          background: "#27272a",
+                          color: "#e4e4e7",
+                          border: "none",
+                          borderRadius: "9999px",
+                          padding: "6px 12px",
+                          fontSize: "12px",
+                          fontWeight: "600",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "5px",
+                          cursor: "pointer"
+                        }}
+                      >
+                        <Trash2 size={13} />
+                        <span>Clear history</span>
+                      </button>
+                    </div>
+                  )}
+                  <div style={{ 
+                    display: "grid", 
+                    gridTemplateColumns: isDesktop ? "repeat(4, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", 
+                    gap: isDesktop ? "16px" : "4px",
+                    alignItems: "start",
+                    animation: "fadeIn 0.3s ease-out",
+                    width: "100%"
+                  }}>
+                    {videosToDisplay.map((v, idx) => (
+                      <VideoCard 
+                        key={`${v.chat_id}:${v.message_id}`} 
+                        video={v} 
+                        priority={idx < 2}
+                        onOpen={(vData, e) => handleOpenVideo(vData, e)} 
+                        showDetails={false}
+                      />
+                    ))}
+                  </div>
+                </>
               )}
               
               {loading && !activeGroup && (
@@ -1554,6 +1638,8 @@ export default function Profile({
                       <Heart size={28} color="#555" />
                     ) : activeTab === "saved" ? (
                       <Bookmark size={28} color="#555" />
+                    ) : activeTab === "history" ? (
+                      <Clock size={28} color="#555" />
                     ) : activeTab === "premium" ? (
                       <Lock size={28} color="#555" />
                     ) : (
@@ -1565,6 +1651,8 @@ export default function Profile({
                       ? "No Liked Videos Yet" 
                       : activeTab === "saved"
                       ? "No Saved Videos Yet"
+                      : activeTab === "history"
+                      ? "No Watch History Yet"
                       : activeTab === "premium"
                       ? "No VIP Exclusive Posts"
                       : "Share Your First Video"}
@@ -1574,6 +1662,8 @@ export default function Profile({
                       ? "Videos you like will appear here." 
                       : activeTab === "saved"
                       ? "Videos you bookmark will appear here for easy access."
+                      : activeTab === "history"
+                      ? "Videos you watch will appear here so you can easily resume or rewatch them."
                       : activeTab === "premium"
                       ? "Exclusive paywalled content for your subscribers will be displayed here."
                       : "Upload videos and reels to your profile. Want to set a subscription price and monetize? Complete Email & Identity KYC."}
@@ -1767,6 +1857,35 @@ export default function Profile({
             </div>
             <div style={{ minHeight: "24px" }} />
             <div style={{ display: "flex", gap: "14px", justifyContent: "flex-end", flex: 1, alignItems: "center" }}>
+              <button
+                onClick={() => window.dispatchEvent(new CustomEvent("openNotifications"))}
+                style={{ ...headerIconButton, position: "relative" }}
+                title="Notifications"
+              >
+                <Bell size={20} color="#d4d4d8" strokeWidth={2} />
+                {unreadNotificationsCount > 0 && (
+                  <span style={{
+                    position: "absolute",
+                    top: "-4px",
+                    right: "-6px",
+                    minWidth: "16px",
+                    height: "16px",
+                    padding: "0 4px",
+                    borderRadius: "999px",
+                    backgroundColor: "#e11d48",
+                    color: "#ffffff",
+                    fontSize: "10px",
+                    fontWeight: "800",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    border: "1.5px solid #09090b",
+                    lineHeight: 1
+                  }}>
+                    {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
               <button
                 onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
                 style={{ ...headerIconButton, position: "relative" }}

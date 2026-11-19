@@ -3,6 +3,8 @@ import {
   Home, 
   Compass, 
   Users, 
+  UserCheck,
+  Bell,
   Sparkles, 
   User, 
   MoreHorizontal
@@ -45,13 +47,23 @@ export default function DesktopLeftSidebar({
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(() =>
     typeof window !== "undefined" ? Number(window.__unreadMessagesCount || 0) : 0
   );
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(() =>
+    typeof window !== "undefined" ? Number(window.__unreadNotificationsCount || 0) : 0
+  );
 
   useEffect(() => {
     const onUnreadChanged = (e) => {
       setUnreadMessagesCount(Number(e?.detail?.unreadCount ?? window.__unreadMessagesCount ?? 0));
     };
+    const onNotifUnreadChanged = (e) => {
+      setUnreadNotificationsCount(Number(e?.detail?.unreadCount ?? window.__unreadNotificationsCount ?? 0));
+    };
     window.addEventListener("unreadMessagesChanged", onUnreadChanged);
-    return () => window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+    window.addEventListener("notificationsUnreadChanged", onNotifUnreadChanged);
+    return () => {
+      window.removeEventListener("unreadMessagesChanged", onUnreadChanged);
+      window.removeEventListener("notificationsUnreadChanged", onNotifUnreadChanged);
+    };
   }, []);
 
   const handleHome = () => {
@@ -78,7 +90,17 @@ export default function DesktopLeftSidebar({
     }
   };
 
+  const handleFollowing = () => {
+    if (onTabSwitch) {
+      if (onSelectCategory) onSelectCategory(null);
+      onTabSwitch("following");
+    } else {
+      window.location.href = "/?tab=explore&explore_tab=following";
+    }
+  };
+
   const isExploreActive = activeNav === "explore" && !selectedCategory && activeTab === "for_you";
+  const isFollowingActive = activeNav === "explore" && !selectedCategory && activeTab === "following";
   const isCommunityActive = (activeNav === "explore" && activeTab === "community") || activeNav === "community";
   const isProfileActive = activeNav === "profile";
   const isHomeActive = activeNav === "home";
@@ -158,6 +180,33 @@ export default function DesktopLeftSidebar({
               color: isExploreActive ? "#f4f4f5" : "#d4d4d8"
             }}>
               Explore
+            </span>
+          </button>
+
+          {/* Following */}
+          <button
+            type="button"
+            onClick={handleFollowing}
+            style={{
+              ...desktopNavBtnStyle,
+              background: isFollowingActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+            }}
+            onMouseEnter={(e) => {
+              if (!isFollowingActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+            }}
+            onMouseLeave={(e) => {
+              if (!isFollowingActive) e.currentTarget.style.background = "transparent";
+            }}
+          >
+            <div style={desktopNavIconBox}>
+              <UserCheck size={20} color="#a1a1aa" strokeWidth={isFollowingActive ? 2.2 : 1.8} />
+            </div>
+            <span style={{
+              ...desktopNavLabelStyle,
+              fontWeight: isFollowingActive ? "800" : "600",
+              color: isFollowingActive ? "#f4f4f5" : "#d4d4d8"
+            }}>
+              Following
             </span>
           </button>
 
@@ -266,6 +315,54 @@ export default function DesktopLeftSidebar({
                 textAlign: "center"
               }}>
                 {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+              </span>
+            )}
+          </button>
+
+          {/* Notifications */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isLoggedIn) {
+                promptLogin("continue");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("openNotifications"));
+            }}
+            style={{
+              ...desktopNavBtnStyle,
+              background: "transparent"
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+            }}
+          >
+            <div style={desktopNavIconBox}>
+              <Bell size={20} color="#a1a1aa" strokeWidth={1.85} />
+            </div>
+            <span style={{
+              ...desktopNavLabelStyle,
+              fontWeight: "600",
+              color: "#d4d4d8"
+            }}>
+              Notifications
+            </span>
+            {unreadNotificationsCount > 0 && (
+              <span style={{
+                marginLeft: "auto",
+                background: "#e11d48",
+                color: "#ffffff",
+                fontSize: "10px",
+                fontWeight: "800",
+                padding: "2px 6px",
+                borderRadius: "10px",
+                minWidth: "18px",
+                textAlign: "center"
+              }}>
+                {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
               </span>
             )}
           </button>

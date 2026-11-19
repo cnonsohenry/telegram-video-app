@@ -12,6 +12,12 @@ import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import { loadedThumbnailsCache } from "./VideoCard";
+import {
+  getPlaybackPrefs,
+  reportWatchProgress,
+  formatVideoDuration,
+  getSavedResumePosition
+} from "../utils/viewer";
 
 export const postStyle = { 
   padding: "10px 14px 8px 14px", 
@@ -308,6 +314,30 @@ function FeedPost({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNear, setIsNear] = useState(false);
   const [videoUrl, setVideoUrl] = useState(video.video_url || null);
+  const [playbackPrefs, setPlaybackPrefs] = useState(() => getPlaybackPrefs());
+  const [detectedDuration, setDetectedDuration] = useState(() => Number(video.duration || 0));
+  const playStartedAtRef = useRef(null);
+  const accumulatedWatchRef = useRef(0);
+
+  useEffect(() => {
+    const onPrefChange = () => setPlaybackPrefs(getPlaybackPrefs());
+    window.addEventListener("playbackSettingsChanged", onPrefChange);
+    return () => window.removeEventListener("playbackSettingsChanged", onPrefChange);
+  }, []);
+
+  const shouldAutoplayFeed = playbackPrefs.autoplayVideos && !playbackPrefs.dataSaver;
+  const durationBadgeText = React.useMemo(
+    () => formatVideoDuration(detectedDuration || video.duration),
+    [detectedDuration, video.duration]
+  );
+  const resumeRatio = React.useMemo(() => {
+    const dur = Number(detectedDuration || video.duration || 0);
+    if (dur < 10) return 0;
+    const pos = getSavedResumePosition(video.message_id, video.last_position_seconds);
+    if (pos < 3) return 0;
+    const ratio = pos / dur;
+    return ratio >= 0.92 ? 0 : Math.min(0.95, Math.max(0.04, ratio));
+  }, [detectedDuration, video.duration, video.message_id, video.last_position_seconds]);
   
   // Track vertical vs landscape orientation. Default to true (portrait card).
   const [isPortrait, setIsPortrait] = useState(true);
@@ -484,6 +514,21 @@ function FeedPost({
   useEffect(() => {
     let cancelled = false;
 
+    if (!shouldAutoplayFeed) {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.removeAttribute("src");
+          videoRef.current.load();
+        } catch (_) {}
+      }
+      return;
+    }
+
     if ((isNear || isPlaying) && isUnlocked) {
       if (video.video_url) {
         if (videoUrl !== video.video_url) {
@@ -520,12 +565,12 @@ function FeedPost({
     }
 
     return () => { cancelled = true; };
-  }, [isNear, isPlaying, isUnlocked, video.chat_id, video.message_id, video.video_url, videoUrl]);
+  }, [isNear, isPlaying, isUnlocked, shouldAutoplayFeed, video.chat_id, video.message_id, video.video_url, videoUrl]);
 
   // Attach HLS or video src whenever videoUrl is available
   useEffect(() => {
     const el = videoRef.current;
-    if (!videoUrl || !el) return;
+    if (!videoUrl || !el || !shouldAutoplayFeed) return;
 
     if (videoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       if (hlsRef.current) {
@@ -584,28 +629,47 @@ function FeedPost({
         hlsRef.current = null;
       }
     };
-  }, [videoUrl]);
+  }, [videoUrl, shouldAutoplayFeed]);
 
-  // Control playback: pause when offscreen or modal open; play when onscreen & no modal
+  // Control playback & feed dwell watch telemetry
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !videoUrl) return;
+    if (!el || !videoUrl || !shouldAutoplayFeed) return;
 
     if (isPlaying && !isAnyModalOpen) {
       el.muted = true;
+      if (!playStartedAtRef.current) playStartedAtRef.current = Date.now();
       const playPromise = el.play();
       if (playPromise !== undefined) {
         playPromise.catch(() => {});
       }
     } else {
       el.pause();
+      if (playStartedAtRef.current) {
+        const delta = (Date.now() - playStartedAtRef.current) / 1000;
+        playStartedAtRef.current = null;
+        if (delta > 0) accumulatedWatchRef.current += delta;
+      }
+      if (!isPlaying && accumulatedWatchRef.current >= 1.2) {
+        const watchedSec = accumulatedWatchRef.current;
+        const pos = Number(el.currentTime || 0);
+        const dur = Number(el.duration || detectedDuration || video.duration || 0);
+        accumulatedWatchRef.current = 0;
+        reportWatchProgress({
+          message_id: video.message_id,
+          chat_id: video.chat_id,
+          watch_seconds: watchedSec,
+          duration_seconds: dur,
+          last_position_seconds: pos
+        });
+      }
       if (!isPlaying) {
         try {
           el.currentTime = 0;
         } catch (e) {}
       }
     }
-  }, [isPlaying, isAnyModalOpen, videoUrl]);
+  }, [isPlaying, isAnyModalOpen, videoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
 
   const handleLike = async (e) => {
     e.stopPropagation();
@@ -681,6 +745,9 @@ function FeedPost({
     const h = e.target.naturalHeight || e.target.videoHeight;
     if (w && h) {
       setIsPortrait(h > w);
+    }
+    if (e.target.duration && Number.isFinite(e.target.duration) && e.target.duration > 0) {
+      setDetectedDuration(e.target.duration);
     }
   };
 
@@ -884,7 +951,7 @@ function FeedPost({
                   style={albumVideoCardStyle}
                 >
                   {/* Thumbnail / Video */}
-                  {idx === 0 && isPlaying && videoUrl && isUnlocked ? (
+                  {idx === 0 && isPlaying && shouldAutoplayFeed && videoUrl && isUnlocked ? (
                     <video 
                       ref={videoRef} 
                       style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" }} 
@@ -923,7 +990,7 @@ function FeedPost({
                   </div>
 
                   {/* Unlocked Play Icon Overlay */}
-                  {isUnlocked && (!isPlaying || idx !== 0 || isAnyModalOpen) && (
+                  {isUnlocked && (!isPlaying || !shouldAutoplayFeed || idx !== 0 || isAnyModalOpen) && (
                     <div style={playOverlayStyle}>
                       <Play size={24} fill="#d4d4d8" strokeWidth={0} />
                     </div>
@@ -1069,7 +1136,7 @@ function FeedPost({
             />
 
             {/* Video preview layered smoothly on top of image */}
-            {isUnlocked && (
+            {isUnlocked && shouldAutoplayFeed && (
               <video 
                 ref={videoRef} 
                 style={{ 
@@ -1139,7 +1206,7 @@ function FeedPost({
               </div>
             ) : (
               <>
-                {(!isPlaying || isAnyModalOpen) && (
+                {(!isPlaying || !shouldAutoplayFeed || isAnyModalOpen) && (
                   <div style={playOverlayStyle}>
                     <Play size={24} fill="#d4d4d8" strokeWidth={0} />
                   </div>
@@ -1147,6 +1214,41 @@ function FeedPost({
                 {isPremium && (
                   <div style={vipUnlockedBadgeStyle}>
                     <span>VIP</span>
+                  </div>
+                )}
+                {durationBadgeText && (
+                  <div style={{
+                    position: "absolute",
+                    bottom: "10px",
+                    right: "10px",
+                    background: "rgba(9, 9, 11, 0.72)",
+                    color: "#e4e4e7",
+                    padding: "3px 7px",
+                    borderRadius: "6px",
+                    fontSize: "11px",
+                    fontWeight: "700",
+                    zIndex: 11,
+                    pointerEvents: "none"
+                  }}>
+                    {durationBadgeText}
+                  </div>
+                )}
+                {resumeRatio > 0 && (
+                  <div style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: "3px",
+                    background: "rgba(255, 255, 255, 0.16)",
+                    zIndex: 12,
+                    pointerEvents: "none"
+                  }}>
+                    <div style={{
+                      height: "100%",
+                      width: `${Math.round(resumeRatio * 100)}%`,
+                      background: "#e11d48"
+                    }} />
                   </div>
                 )}
               </>
