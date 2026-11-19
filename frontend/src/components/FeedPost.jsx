@@ -15,7 +15,6 @@ import { loadedThumbnailsCache } from "./VideoCard";
 import {
   getPlaybackPrefs,
   reportWatchProgress,
-  formatVideoDuration,
   getSavedResumePosition
 } from "../utils/viewer";
 
@@ -326,10 +325,6 @@ function FeedPost({
   }, []);
 
   const shouldAutoplayFeed = playbackPrefs.autoplayVideos && !playbackPrefs.dataSaver;
-  const durationBadgeText = React.useMemo(
-    () => formatVideoDuration(detectedDuration || video.duration),
-    [detectedDuration, video.duration]
-  );
   const resumeRatio = React.useMemo(() => {
     const dur = Number(detectedDuration || video.duration || 0);
     if (dur < 10) return 0;
@@ -1225,23 +1220,6 @@ function FeedPost({
                 {isPremium && (
                   <div style={vipUnlockedBadgeStyle}>
                     <span>VIP</span>
-                  </div>
-                )}
-                {durationBadgeText && (
-                  <div style={{
-                    position: "absolute",
-                    bottom: "10px",
-                    right: "10px",
-                    background: "rgba(9, 9, 11, 0.72)",
-                    color: "#e4e4e7",
-                    padding: "3px 7px",
-                    borderRadius: "6px",
-                    fontSize: "11px",
-                    fontWeight: "700",
-                    zIndex: 11,
-                    pointerEvents: "none"
-                  }}>
-                    {durationBadgeText}
                   </div>
                 )}
                 {resumeRatio > 0 && (
