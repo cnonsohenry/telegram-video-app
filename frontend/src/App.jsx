@@ -679,7 +679,14 @@ export default function App() {
       });
       if (res.ok) {
         const data = await res.json();
-        setUser(data);
+        setUser((prev) => {
+          if (!prev) return data;
+          try {
+            return JSON.stringify(prev) === JSON.stringify(data) ? prev : data;
+          } catch (_) {
+            return data;
+          }
+        });
       }
     } catch (e) {
       console.error("Failed to refresh user subscriptions:", e);
@@ -950,6 +957,10 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
+  const hasFullscreenOverlayRef = useRef(false);
+  const lastWakeupAtRef = useRef(0);
+  const lastWakeupRefreshAtRef = useRef(0);
+
   useEffect(() => {
     const updateDimensions = (force = false) => {
       if (typeof window === "undefined") return;
@@ -962,25 +973,38 @@ export default function App() {
          document.activeElement.tagName === "TEXTAREA" || 
          document.activeElement.isContentEditable);
 
-      // Recalculate if:
-      // 1. Force update (e.g. on tab wakeup / visibilitychange / pageshow)
-      // 2. Width changed (device rotation / window resize)
-      // 3. Height changed AND no input is currently focused (not an on-screen keyboard opening)
-      if (force || w !== windowWidth.current || !isInputFocused) {
-        setAppHeight(`${h}px`);
+      // Mobile viewports use CSS minHeight: 100dvh; only desktop shell needs pixel appHeight updates.
+      const widthChanged = w !== windowWidth.current;
+      const nextIsMobile = w <= 1024;
+      const prevWasMobile = windowWidth.current <= 1024;
+      if (widthChanged || nextIsMobile !== prevWasMobile) {
         windowWidth.current = w;
-        setIsMobileViewport(w <= 1024);
+        setIsMobileViewport(nextIsMobile);
+      }
+
+      if (!nextIsMobile && (force || widthChanged || !isInputFocused)) {
+        setAppHeight(`${h}px`);
       }
     };
 
     const handleResize = () => updateDimensions(false);
     window.addEventListener('resize', handleResize);
 
-    // 🟢 Tab Wakeup & Visibility Recovery (Prevents blank/black screen when returning after a long time)
+    // 🟢 Tab Wakeup & Visibility Recovery (Debounced so visibilitychange+pageshow+focus don't thrash layers)
     const handleWakeup = () => {
-      if (document.visibilityState === "visible") {
-        updateDimensions(true);
-        // Force GPU compositor re-rasterization to restore unpainted tile textures
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastWakeupAtRef.current < 350) return;
+      lastWakeupAtRef.current = now;
+
+      updateDimensions(true);
+
+      // Never toggle #root.style.transform while an overlay/scrollLock is open — transforming #root shifts
+      // position:fixed descendants inside #root and forces GPU layer teardown/flash on mobile.
+      const isOverlayActive =
+        hasFullscreenOverlayRef.current ||
+        document.body.classList.contains("overlay-scroll-locked");
+      if (!isOverlayActive) {
         requestAnimationFrame(() => {
           const root = document.getElementById("root");
           if (root) {
@@ -990,7 +1014,11 @@ export default function App() {
             });
           }
         });
-        // Gracefully refresh user auth and subscriptions
+      }
+
+      // Throttle auth refresh on rapid app switching
+      if (now - lastWakeupRefreshAtRef.current > 15000) {
+        lastWakeupRefreshAtRef.current = now;
         refreshUser();
       }
     };
@@ -1082,6 +1110,7 @@ export default function App() {
     loginPromptAction ||
     emailVerificationState
   );
+  hasFullscreenOverlayRef.current = hasFullscreenOverlay;
 
   const [isGlobalScrollLocked, setIsGlobalScrollLocked] = useState(() => isBackgroundScrollLocked());
 
@@ -1677,7 +1706,7 @@ export default function App() {
               }
             }
           } catch (_) {}
-          return (
+          const playerOverlay = (
             <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
               <FullscreenPlayer 
                 video={activeVideo}
@@ -1690,11 +1719,15 @@ export default function App() {
               />
             </div>
           );
+          return typeof document !== "undefined"
+            ? createPortal(playerOverlay, document.body)
+            : playerOverlay;
         })()}
 
         {/* 🟢 THE FIX: Actually render the Comment Modal when activeCommentVideo is set */}
         {activeCommentVideo && (
           <CommentSectionModal 
+            key={activeCommentVideo.message_id}
             video={activeCommentVideo} 
             onClose={handleCloseComments} 
             zIndex={commentZIndex}

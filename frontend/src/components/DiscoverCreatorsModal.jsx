@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { 
   X, ArrowLeft, Search, 
   Users, Play 
@@ -282,7 +283,7 @@ export default function DiscoverCreatorsModal({
 
   if (!isOpen) return null;
 
-  return (
+  const modalContent = (
     <div style={{ ...backdropStyle, zIndex: zIndex || 1000060 }} onClick={handleSafeClose}>
       <div 
         style={isDesktop ? desktopModalStyle : mobileModalStyle} 
@@ -555,6 +556,10 @@ export default function DiscoverCreatorsModal({
       `}</style>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }
 
 // 🎨 Styles

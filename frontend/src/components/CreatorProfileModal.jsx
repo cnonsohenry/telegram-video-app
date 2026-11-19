@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import { 
   ArrowLeft, Share2, Heart, Lock, Grid3X3, 
   MapPin, Globe, Sparkles, Send, Play, Loader2,
@@ -1570,7 +1571,7 @@ export default function CreatorProfileModal({
     </>
   );
 
-  return (
+  const profileModalContent = (
     <div
       ref={!isDesktop ? mobileScrollRef : null}
       onScroll={!isDesktop ? handleProfileScroll : undefined}
@@ -2114,6 +2115,10 @@ export default function CreatorProfileModal({
       `}</style>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(profileModalContent, document.body)
+    : profileModalContent;
 }
 
 // 🖌 Styles (Clean AMOLED Instagram Dark Theme)
