@@ -31,7 +31,8 @@ import { useVideos } from "../hooks/useVideos";
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
 import { showToast, promptLogin, openShareSheet, showConfirm } from "../utils/toast";
-import { handleAvatarError } from "../utils/avatar";
+import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 
 export default function Profile({ 
@@ -106,6 +107,7 @@ export default function Profile({
 
   // 🟢 NEW: Scroll Tracking State
   const [isUIHidden, setIsUIHidden] = useState(false);
+  const [showScrolledHeader, setShowScrolledHeader] = useState(false);
   
   const loaderRef = useRef(null);
   const scrollContainerRef = useRef(null); 
@@ -693,6 +695,14 @@ export default function Profile({
     };
   }, [loading, loadMore, activeGroup, hasMore]);
 
+  const scrollToProfileTop = useCallback(() => {
+    if (isDesktop && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, [isDesktop]);
+
   // 🟢 Scroll Listener
   useEffect(() => {
     const target = isDesktop ? scrollContainerRef.current : window;
@@ -703,6 +713,8 @@ export default function Profile({
       const currentY = isDesktop
         ? (scrollContainerRef.current?.scrollTop || 0)
         : (window.scrollY || document.documentElement.scrollTop || 0);
+
+      setShowScrolledHeader(currentY > 105);
 
       if (currentY < 50) {
         setIsUIHidden(false);
@@ -715,9 +727,10 @@ export default function Profile({
       lastScrollY.current = currentY;
     };
 
+    handleScroll();
     target.addEventListener("scroll", handleScroll, { passive: true });
     return () => target.removeEventListener("scroll", handleScroll);
-  }, [isDesktop, isActive]);
+  }, [isDesktop, isActive, currentView]);
 
   const handleOpenVideo = useCallback(async (video, e) => {
     if (e && typeof e.preventDefault === "function") {
@@ -1385,8 +1398,7 @@ export default function Profile({
           justifyContent: isDesktop ? "center" : "space-around",
           gap: isDesktop ? "50px" : "0",
           borderTop: "1px solid #262626",
-          top: isDesktop ? "0" : (shouldHideUI ? "0px" : "48px"),
-          transition: "top 0.3s cubic-bezier(0.4, 0, 0.2, 1)"
+          top: isDesktop ? "53px" : "48px"
         }}>
           <TabButton 
             isDesktop={isDesktop} 
@@ -1730,6 +1742,145 @@ export default function Profile({
     </>
   );
 
+  const renderTopBarUnreadBadge = (count) => {
+    if (!count || count <= 0) return null;
+    return (
+      <span
+        style={{
+          position: "absolute",
+          top: "-5px",
+          right: "-6px",
+          minWidth: "16px",
+          height: "16px",
+          padding: "0 4px",
+          borderRadius: "999px",
+          backgroundColor: "#e11d48",
+          color: "#ffffff",
+          fontSize: "10px",
+          fontWeight: "800",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          border: "1.5px solid #09090b",
+          lineHeight: 1,
+          pointerEvents: "none"
+        }}
+      >
+        {count > 99 ? "99+" : count}
+      </span>
+    );
+  };
+
+  const renderScrolledHeaderIdentity = (compact = false) => {
+    const displayName = user?.display_name || user?.username || "Profile";
+    const handle = String(user?.username || "").replace(/^@/, "").trim();
+    const avatarSrc = resolveAvatar(user?.avatar_url, displayName, user?.id || user?.username);
+    const avatarDim = compact ? 28 : 30;
+    const isVerified = Boolean(user?.is_creator || user?.is_verified);
+
+    return (
+      <div
+        onClick={scrollToProfileTop}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: compact ? "8px" : "9px",
+          minWidth: 0,
+          cursor: "pointer",
+          opacity: showScrolledHeader ? 1 : 0,
+          transform: showScrolledHeader ? "translate3d(0, 0, 0)" : "translate3d(0, 6px, 0)",
+          pointerEvents: showScrolledHeader ? "auto" : "none",
+          transition: "opacity 0.18s ease, transform 0.18s ease"
+        }}
+      >
+        <img
+          src={avatarSrc}
+          onError={(e) => handleAvatarError(e, displayName, user?.id || user?.username)}
+          alt={displayName}
+          referrerPolicy="no-referrer-when-downgrade"
+          style={{
+            width: `${avatarDim}px`,
+            height: `${avatarDim}px`,
+            borderRadius: "50%",
+            objectFit: "cover",
+            backgroundColor: "#27272a",
+            border: "1px solid rgba(255, 255, 255, 0.14)",
+            flexShrink: 0
+          }}
+        />
+        <span
+          style={getCreatorDisplayNameStyle(handle, displayName, {
+            fontSize: compact ? "15px" : "16px",
+            fontWeight: "800",
+            color: "#f4f4f5",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis"
+          })}
+        >
+          {displayName}
+        </span>
+        {isVerified && (
+          <TwitterVerifiedBadge size={compact ? 14 : 15} style={{ flexShrink: 0 }} />
+        )}
+      </div>
+    );
+  };
+
+  const renderHeaderActionButtons = (desktopVariant = false) => {
+    const btnStyle = desktopVariant ? desktopHeaderIconBtnStyle : headerIconButton;
+    const iconSize = desktopVariant ? 18 : 22;
+    const iconBoxDim = desktopVariant ? 20 : 24;
+    const iconWrapStyle = {
+      position: "relative",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: `${iconBoxDim}px`,
+      height: `${iconBoxDim}px`
+    };
+
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: desktopVariant ? "8px" : "4px", flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("openNotifications"))}
+          style={btnStyle}
+          title="Notifications"
+          aria-label="Notifications"
+        >
+          <span style={iconWrapStyle}>
+            <Bell size={iconSize} color="#d4d4d8" strokeWidth={2} />
+            {renderTopBarUnreadBadge(unreadNotificationsCount)}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
+          style={btnStyle}
+          title="Messages"
+          aria-label="Messages"
+        >
+          <span style={iconWrapStyle}>
+            <DirectMessageIcon size={iconSize} color="#d4d4d8" strokeWidth={2} />
+            {renderTopBarUnreadBadge(unreadMessagesCount)}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={handleOpenSettings}
+          style={btnStyle}
+          title="Settings"
+          aria-label="Settings"
+        >
+          <span style={iconWrapStyle}>
+            <Settings size={iconSize} color="#d4d4d8" strokeWidth={2} />
+          </span>
+        </button>
+      </div>
+    );
+  };
+
   return (
     <>
       {isDesktop ? (
@@ -1761,52 +1912,10 @@ export default function Profile({
             >
               {/* Desktop Sticky Header */}
               <div style={desktopProfileStickyHeaderStyle}>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span style={desktopProfileHeaderTitleStyle}>
-                    {user?.display_name || user?.username || "Profile"}
-                  </span>
-                  {(user?.is_creator || user?.is_verified) && (
-                    <TwitterVerifiedBadge size={16} />
-                  )}
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
+                  {renderScrolledHeaderIdentity(false)}
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <button
-                    onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
-                    style={{ ...desktopHeaderIconBtnStyle, position: "relative" }}
-                    title="Messages"
-                  >
-                    <DirectMessageIcon size={18} color="#d4d4d8" strokeWidth={2} />
-                    {unreadMessagesCount > 0 && (
-                      <span style={{
-                        position: "absolute",
-                        top: "-3px",
-                        right: "-3px",
-                        minWidth: "16px",
-                        height: "16px",
-                        padding: "0 4px",
-                        borderRadius: "999px",
-                        backgroundColor: "#e11d48",
-                        color: "#ffffff",
-                        fontSize: "10px",
-                        fontWeight: "800",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        border: "1.5px solid #09090b",
-                        lineHeight: 1
-                      }}>
-                        {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
-                      </span>
-                    )}
-                  </button>
-                  <button 
-                    onClick={handleOpenSettings} 
-                    style={desktopHeaderIconBtnStyle} 
-                    title="Settings"
-                  >
-                    <Settings size={18} color="#d4d4d8" />
-                  </button>
-                </div>
+                {renderHeaderActionButtons(true)}
               </div>
 
               {/* Profile Body with Pull to Refresh */}
@@ -1841,84 +1950,27 @@ export default function Profile({
           }}
         >
           {/* TOP NAV BAR (Mobile) */}
-          <div style={{
-            ...navGridStyle,
-            transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease",
-            transform: shouldHideUI ? "translateY(-100%)" : "translateY(0)",
-            opacity: shouldHideUI ? 0 : 1,
-            pointerEvents: shouldHideUI ? "none" : "auto"
-          }}>
-            <div style={{ width: "36px" }}>
+          <div style={navGridStyle}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
               {activeGroup && (
-                <button onClick={handleCloseGroup} style={headerIconButton} aria-label="Back">
-                  <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+                <button
+                  type="button"
+                  onClick={handleCloseGroup}
+                  style={{
+                    ...headerIconButton,
+                    minWidth: "40px",
+                    width: "40px",
+                    height: "40px",
+                    marginLeft: "-8px"
+                  }}
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
                 </button>
               )}
+              {renderScrolledHeaderIdentity(true)}
             </div>
-            <div style={{ minHeight: "24px" }} />
-            <div style={{ display: "flex", gap: "14px", justifyContent: "flex-end", flex: 1, alignItems: "center" }}>
-              <button
-                onClick={() => window.dispatchEvent(new CustomEvent("openNotifications"))}
-                style={{ ...headerIconButton, position: "relative" }}
-                title="Notifications"
-              >
-                <Bell size={20} color="#d4d4d8" strokeWidth={2} />
-                {unreadNotificationsCount > 0 && (
-                  <span style={{
-                    position: "absolute",
-                    top: "-4px",
-                    right: "-6px",
-                    minWidth: "16px",
-                    height: "16px",
-                    padding: "0 4px",
-                    borderRadius: "999px",
-                    backgroundColor: "#e11d48",
-                    color: "#ffffff",
-                    fontSize: "10px",
-                    fontWeight: "800",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    border: "1.5px solid #09090b",
-                    lineHeight: 1
-                  }}>
-                    {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
-                  </span>
-                )}
-              </button>
-              <button
-                onClick={() => window.dispatchEvent(new CustomEvent("openMessages", { detail: null }))}
-                style={{ ...headerIconButton, position: "relative" }}
-                title="Messages"
-              >
-                <DirectMessageIcon size={21} color="#d4d4d8" strokeWidth={2} />
-                {unreadMessagesCount > 0 && (
-                  <span style={{
-                    position: "absolute",
-                    top: "-4px",
-                    right: "-6px",
-                    minWidth: "16px",
-                    height: "16px",
-                    padding: "0 4px",
-                    borderRadius: "999px",
-                    backgroundColor: "#e11d48",
-                    color: "#ffffff",
-                    fontSize: "10px",
-                    fontWeight: "800",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    border: "1.5px solid #09090b",
-                    lineHeight: 1
-                  }}>
-                    {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
-                  </span>
-                )}
-              </button>
-              <button onClick={handleOpenSettings} style={headerIconButton} title="Settings">
-                <Settings size={21} color="#d4d4d8" />
-              </button>
-            </div>
+            {renderHeaderActionButtons(false)}
           </div>
 
           {/* Profile Body with Pull to Refresh */}
@@ -2157,14 +2209,6 @@ const desktopProfileStickyHeaderStyle = {
   boxSizing: "border-box"
 };
 
-const desktopProfileHeaderTitleStyle = {
-  fontSize: "18px",
-  fontWeight: "800",
-  color: "#f4f4f5",
-  letterSpacing: "-0.3px",
-  margin: 0
-};
-
 const desktopHeaderIconBtnStyle = {
   background: "rgba(255, 255, 255, 0.06)",
   border: "1px solid rgba(255, 255, 255, 0.1)",
@@ -2179,7 +2223,21 @@ const desktopHeaderIconBtnStyle = {
 };
 
 const desktopInnerWrapper = { maxWidth: "935px", margin: "0 auto", width: "100%" };
-const navGridStyle = { display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center", padding: "6px 16px", minHeight: "44px", borderBottom: "1px solid rgba(255, 255, 255, 0.08)", position: "sticky", top: 0, background: "#09090b", zIndex: 100, backdropFilter: "blur(20px)" };
+const navGridStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  height: "48px",
+  padding: "0 10px 0 16px",
+  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  position: "sticky",
+  top: 0,
+  backgroundColor: "rgba(9, 9, 11, 0.94)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
+  zIndex: 100,
+  boxSizing: "border-box"
+};
 const centerTitleContainer = { display: "flex", alignItems: "center", cursor: "pointer" };
 const usernameStyle = { fontSize: "16px", fontWeight: "700", margin: 0, color: "#d4d4d8" };
 const tabsContainerStyle = { display: "flex", position: "sticky", background: "#09090b", zIndex: 90 };
@@ -2200,13 +2258,16 @@ const groupTitleStyle = {
 const headerIconButton = { 
   background: "none", 
   border: "none", 
-  display: "flex", 
+  display: "inline-flex", 
   alignItems: "center", 
   justifyContent: "center", 
   cursor: "pointer", 
-  minWidth: "44px",
-  minHeight: "44px",
-  padding: "4px",
+  minWidth: "40px",
+  minHeight: "40px",
+  width: "40px",
+  height: "40px",
+  borderRadius: "50%",
+  padding: 0,
   outline: "none",
   touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
