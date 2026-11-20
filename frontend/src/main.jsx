@@ -6,6 +6,9 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import "./index.css";
 
 window.__appMounted = true;
+try {
+  sessionStorage.removeItem("nh_boot_recover");
+} catch (_) {}
 ReactDOM.createRoot(document.getElementById("root")).render(
   <ErrorBoundary>
     <StoryProvider>
