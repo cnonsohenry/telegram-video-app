@@ -30,6 +30,7 @@ import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManage
 import { showToast, promptLogin } from "./utils/toast";
 import { acquireScrollLock, isBackgroundScrollLocked } from "./utils/scrollLock";
 import { claimAnonymousViewer, getAuthAndViewerHeaders } from "./utils/viewer";
+import { resolveAvatar, handleAvatarError } from "./utils/avatar";
 
 export default function App() {
   const [token, setToken] = useState(() => {
@@ -1667,7 +1668,32 @@ export default function App() {
             onClick={() => handleTabSwitch("profile")} 
             style={{...btnStyle, color: activeTab === 'profile' ? '#d4d4d8' : '#71717a'}}
           >
-            <User size={24} strokeWidth={activeTab === 'profile' ? 2.5 : 2} fill={activeTab === 'profile' ? 'currentColor' : 'none'} />
+            {isLoggedIn && user ? (
+              <img
+                src={resolveAvatar(
+                  user.avatar_url,
+                  user.display_name || user.username,
+                  user.id || user.username
+                )}
+                alt={user.display_name || user.username || "Profile"}
+                referrerPolicy="no-referrer-when-downgrade"
+                onError={(e) => handleAvatarError(e, user.display_name || user.username, user.id || user.username)}
+                style={{
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "50%",
+                  objectFit: "cover",
+                  backgroundColor: "#18181b",
+                  display: "block",
+                  border: activeTab === "profile"
+                    ? "2px solid #f4f4f5"
+                    : "1.5px solid rgba(255, 255, 255, 0.25)",
+                  boxSizing: "border-box"
+                }}
+              />
+            ) : (
+              <User size={24} strokeWidth={activeTab === 'profile' ? 2.5 : 2} fill={activeTab === 'profile' ? 'currentColor' : 'none'} />
+            )}
             <span style={labelStyle}>Profile</span>
           </button>
 

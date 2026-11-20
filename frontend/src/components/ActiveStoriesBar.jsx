@@ -29,6 +29,12 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
 
   if (orderedCreators.length === 0) return null;
 
+  // Match Highlight circle & spacing proportions in CreatorProfileModal (72px mobile / 82px desktop)
+  const circleSize = isDesktop ? 82 : 72;
+  const titleMaxWidth = isDesktop ? 88 : 78;
+  const titleFontSize = isDesktop ? "13px" : "12px";
+  const trayGap = isDesktop ? "18px" : "15px";
+
   const scrollByAmount = (dir) => {
     if (!trackRef.current) return;
     trackRef.current.scrollBy({ left: dir * 240, behavior: "smooth" });
@@ -52,7 +58,7 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
             style={{
               position: "absolute",
               left: "8px",
-              top: "38%",
+              top: "40%",
               transform: "translateY(-50%)",
               zIndex: 5,
               width: "28px",
@@ -76,7 +82,7 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
             style={{
               position: "absolute",
               right: "8px",
-              top: "38%",
+              top: "40%",
               transform: "translateY(-50%)",
               zIndex: 5,
               width: "28px",
@@ -103,9 +109,9 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
           display: "flex",
           flexDirection: "row",
           alignItems: "flex-start",
-          gap: "14px",
+          gap: trayGap,
           overflowX: "auto",
-          padding: "0 14px",
+          padding: "0 16px",
           WebkitOverflowScrolling: "touch",
           scrollbarWidth: "none"
         }}
@@ -126,8 +132,8 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
-                gap: "5px",
-                width: "68px",
+                gap: "6px",
+                width: `${titleMaxWidth}px`,
                 flexShrink: 0
               }}
             >
@@ -136,16 +142,16 @@ export default function ActiveStoriesBar({ isDesktop = false }) {
                 avatarUrl={creator.avatar_url}
                 displayName={displayName}
                 userId={creator.creator_id || creator.username}
-                size={58}
-                borderWidth={2.5}
+                size={circleSize}
+                borderWidth={3}
               />
               <span
                 style={{
                   ...getCreatorDisplayNameStyle(creator.username || displayName),
-                  fontSize: "11.5px",
+                  fontSize: titleFontSize,
                   fontWeight: viewed ? "500" : "600",
                   color: viewed ? "#71717a" : "#e4e4e7",
-                  maxWidth: "66px",
+                  maxWidth: `${titleMaxWidth}px`,
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",

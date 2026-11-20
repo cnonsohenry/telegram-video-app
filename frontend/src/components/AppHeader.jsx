@@ -8,7 +8,6 @@ import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
 import { getPostDisplayName } from "../utils/date";
-import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { useScrollLock } from "../utils/scrollLock";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 import { promptLogin } from "../utils/toast";
@@ -285,6 +284,63 @@ export default function AppHeader({
     localStorage.setItem("recent_searches", JSON.stringify(updated));
   };
 
+  const renderNotificationsButton = (iconSize, hitSize) => (
+    <button
+      type="button"
+      onClick={() => {
+        if (!isLoggedIn) {
+          promptLogin("continue");
+          return;
+        }
+        window.dispatchEvent(new CustomEvent("openNotifications"));
+      }}
+      style={{
+        background: "none",
+        border: "none",
+        padding: 0,
+        minWidth: `${hitSize}px`,
+        minHeight: `${hitSize}px`,
+        width: `${hitSize}px`,
+        height: `${hitSize}px`,
+        borderRadius: "50%",
+        cursor: "pointer",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        touchAction: "manipulation",
+        WebkitTapHighlightColor: "transparent"
+      }}
+      title="Notifications"
+      aria-label="Notifications"
+    >
+      <span style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+        <Bell size={iconSize} strokeWidth={2.1} color="#d4d4d8" />
+        {unreadNotificationsCount > 0 && (
+          <span style={{
+            position: "absolute",
+            top: "-5px",
+            right: "-6px",
+            minWidth: "17px",
+            height: "17px",
+            padding: "0 4px",
+            borderRadius: "999px",
+            backgroundColor: "#e11d48",
+            color: "#ffffff",
+            fontSize: "10px",
+            fontWeight: "800",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            border: "1.5px solid #09090b",
+            lineHeight: 1
+          }}>
+            {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+
   return (
     <>
       {isSearchOpen && createPortal(
@@ -558,7 +614,7 @@ export default function AppHeader({
             </h1>
           </div>
           
-          <div style={{ display: "flex", alignItems: "center", gap: "25px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
             <div style={searchBarStyle} onClick={handleOpenSearch}>
               <Search size={18} color="#8e8e8e" />
               <div style={{ ...inputStyle, color: searchTerm ? "#d4d4d8" : "#8e8e8e", cursor: "text" }}>
@@ -566,67 +622,7 @@ export default function AppHeader({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!isLoggedIn) {
-                  promptLogin("continue");
-                  return;
-                }
-                window.dispatchEvent(new CustomEvent("openNotifications"));
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                padding: "6px",
-                cursor: "pointer",
-                position: "relative",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center"
-              }}
-              title="Notifications"
-              aria-label="Notifications"
-            >
-              <Bell size={20} color="#d4d4d8" />
-              {unreadNotificationsCount > 0 && (
-                <span style={{
-                  position: "absolute",
-                  top: "-1px",
-                  right: "-2px",
-                  minWidth: "16px",
-                  height: "16px",
-                  padding: "0 4px",
-                  borderRadius: "999px",
-                  backgroundColor: "#e11d48",
-                  color: "#ffffff",
-                  fontSize: "9.5px",
-                  fontWeight: "800",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  border: "1.5px solid #09090b",
-                  lineHeight: 1
-                }}>
-                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
-                </span>
-              )}
-            </button>
-            
-            <button onClick={onProfileClick} style={profileBtnStyle}>
-              {isLoggedIn ? (
-                <img 
-                  src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)} 
-                  alt="Profile" 
-                  crossOrigin="anonymous"
-                  referrerPolicy="no-referrer-when-downgrade"
-                  style={avatarStyle(isDesktop)} 
-                  onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
-                />
-              ) : (
-                <div style={loginBadgeStyle}>LOGIN</div>
-              )}
-            </button>
+            {renderNotificationsButton(24, 44)}
           </div>
         </header>
       )}
@@ -639,67 +635,17 @@ export default function AppHeader({
             {APP_CONFIG.appNamePrefix}
             <span style={{ color: "var(--primary-color)" }}>{APP_CONFIG.appNameSuffix}</span>
           </h1>
-          <div style={{ display: "flex", alignItems: "center", gap: "15px" }}>
-            <Search size={22} color="#d4d4d8" onClick={handleOpenSearch} style={{ cursor: "pointer" }} />
+          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
             <button
               type="button"
-              onClick={() => {
-                if (!isLoggedIn) {
-                  promptLogin("continue");
-                  return;
-                }
-                window.dispatchEvent(new CustomEvent("openNotifications"));
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                cursor: "pointer",
-                position: "relative",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center"
-              }}
-              aria-label="Notifications"
+              onClick={handleOpenSearch}
+              style={mobileSearchBtnStyle}
+              aria-label="Search"
+              title="Search"
             >
-              <Bell size={21} color="#d4d4d8" />
-              {unreadNotificationsCount > 0 && (
-                <span style={{
-                  position: "absolute",
-                  top: "-5px",
-                  right: "-6px",
-                  minWidth: "15px",
-                  height: "15px",
-                  padding: "0 3px",
-                  borderRadius: "999px",
-                  backgroundColor: "#e11d48",
-                  color: "#ffffff",
-                  fontSize: "9.5px",
-                  fontWeight: "800",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  border: "1.5px solid #09090b",
-                  lineHeight: 1
-                }}>
-                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
-                </span>
-              )}
+              <Search size={23} strokeWidth={2.1} color="#d4d4d8" />
             </button>
-            <button onClick={onProfileClick} style={profileBtnStyle}>
-              {isLoggedIn ? (
-                <img 
-                  src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)} 
-                  alt="P" 
-                  crossOrigin="anonymous"
-                  referrerPolicy="no-referrer-when-downgrade"
-                  style={avatarStyle(false)} 
-                  onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
-                />
-              ) : (
-                <div style={loginBadgeStyle}>LOGIN</div>
-              )}
-            </button>
+            {renderNotificationsButton(26, 46)}
           </div>
         </div>
       )}
@@ -712,10 +658,8 @@ const desktopHeaderStyle = { position: "sticky", top: 0, zIndex: 100, height: "7
 const logoStyle = { color: "#d4d4d8", fontSize: "24px", fontWeight: "900", letterSpacing: "-1px", margin: 0 };
 const searchBarStyle = { display: "flex", alignItems: "center", background: "var(--bg-color, #09090b)", borderRadius: "9999px", padding: "0 16px", width: "400px", height: "42px", border: "1px solid rgba(255, 255, 255, 0.08)", cursor: "text", boxSizing: "border-box", transition: "border-color 0.2s ease, background 0.2s ease" };
 const inputStyle = { background: "none", border: "none", color: "#d4d4d8", padding: "10px", width: "100%", outline: "none", fontSize: "14px" };
-const profileBtnStyle = { background: "none", border: "none", cursor: "pointer", padding: 0 };
-const avatarStyle = (isDesktop) => ({ width: isDesktop ? "36px" : "30px", height: isDesktop ? "36px" : "30px", borderRadius: "50%", border: "2px solid var(--primary-color)", objectFit: "cover" });
-const loginBadgeStyle = { background: "var(--primary-color)", color: "#d4d4d8", padding: "6px 12px", borderRadius: "20px", fontSize: "11px", fontWeight: "800" };
-const mobileHeaderStyle = { zIndex: 100, padding: "12px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "#09090b", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" };
+const mobileSearchBtnStyle = { background: "none", border: "none", padding: 0, minWidth: "42px", minHeight: "42px", width: "42px", height: "42px", borderRadius: "50%", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
+const mobileHeaderStyle = { zIndex: 100, padding: "6px 8px 6px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "#09090b", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" };
 
 const searchOverlayStyle = { position: "fixed", inset: 0, height: "100dvh", minHeight: "100%", zIndex: 1000100, background: "var(--bg-color)", display: "flex", flexDirection: "column", overflow: "hidden", overscrollBehavior: "contain", touchAction: "pan-y" };
 const overlayHeaderStyle = { display: "flex", alignItems: "center", gap: "8px", padding: "10px 15px", borderBottom: "1px solid #222" };
