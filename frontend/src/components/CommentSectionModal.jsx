@@ -21,6 +21,7 @@ import MediaPickerSheet from "./MediaPickerSheet";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { useScrollLock } from "../utils/scrollLock";
+import { useVisualViewport } from "../hooks/useVisualViewport";
 import {
   CHAT_QUICK_EMOJIS,
   CHAT_STICKERS,
@@ -188,6 +189,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
 
   // 🟢 Lock background scroll so only the modal scrolls
   useScrollLock(true);
+  const viewport = useVisualViewport(!isDesktop);
 
   // Clean up lingering optimistic image object URLs on unmount
   useEffect(() => {
@@ -1040,12 +1042,25 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
 
   const hasDraftText = Boolean(newComment.trim());
   const commentCountDisplay = isLoading ? (video.comments_count || 0) : comments.length;
+  const hasMobileViewportBox = !isDesktop && viewport.height > 120;
+  const mobileBackdropBox = hasMobileViewportBox
+    ? {
+        top: `${viewport.top}px`,
+        left: `${viewport.left}px`,
+        right: "auto",
+        bottom: "auto",
+        width: viewport.width > 0 ? `${viewport.width}px` : "100%",
+        height: `${viewport.height}px`
+      }
+    : {};
+  const isMobileKeyboardOpen = !isDesktop && viewport.keyboardOpen;
 
   const modalContent = (
     <>
       <div
         style={{
           ...commentBackdropStyle,
+          ...mobileBackdropBox,
           zIndex: zIndex || 1000050,
           animation: hasEntered ? "none" : "nhmCommentFadeIn 0.2s ease forwards",
           ...desktopBlur(isDesktop, 6)
@@ -1059,9 +1074,23 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
         <div
           style={{
             ...commentBottomSheetStyle,
-            height: isDesktop ? "min(78%, 680px)" : "min(82%, 680px)",
-            willChange: hasEntered ? "auto" : "transform",
-            animation: hasEntered
+            height: isDesktop
+              ? "min(78%, 680px)"
+              : isMobileKeyboardOpen
+                ? viewport.height < 420
+                  ? "100%"
+                  : "calc(100% - 8px)"
+                : "min(82%, 680px)",
+            maxHeight: isMobileKeyboardOpen
+              ? viewport.height < 420
+                ? "100%"
+                : "calc(100% - 8px)"
+              : commentBottomSheetStyle.maxHeight,
+            borderRadius: isMobileKeyboardOpen && viewport.height < 400
+              ? "14px 14px 0 0"
+              : commentBottomSheetStyle.borderRadius,
+            willChange: hasEntered || isMobileKeyboardOpen ? "auto" : "transform",
+            animation: hasEntered || isMobileKeyboardOpen
               ? "none"
               : "nhmCommentSheetUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
           }}
@@ -1198,7 +1227,13 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
           </div>
 
           {/* Floating Transparent Bottom Composer (Stickers Tray + Reply Pill + Capsule) */}
-          <form onSubmit={handlePost} style={composerBottomWrapperStyle}>
+          <form
+            onSubmit={handlePost}
+            style={{
+              ...composerBottomWrapperStyle,
+              padding: isMobileKeyboardOpen ? "4px 0 8px 0" : composerBottomWrapperStyle.padding
+            }}
+          >
             {replyingTo && (
               <div
                 style={{
@@ -1298,6 +1333,14 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   ref={inputRef}
                   rows={1}
                   value={newComment}
+                  onPointerDown={() => {
+                    if (showStickerTray) setShowStickerTray(false);
+                  }}
+                  onFocus={() => {
+                    setHasEntered(true);
+                    viewport.resync();
+                  }}
+                  onBlur={() => viewport.resync()}
                   onChange={(e) => {
                     setNewComment(e.target.value);
                     e.target.style.height = "auto";
@@ -1457,6 +1500,7 @@ const commentBackdropStyle = {
   flexDirection: "column",
   justifyContent: "flex-end",
   alignItems: "center",
+  overflow: "hidden",
   overscrollBehavior: "contain",
   touchAction: "none"
 };

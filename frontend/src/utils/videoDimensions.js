@@ -69,12 +69,23 @@ export function getCachedVideoDimensions(video) {
   return null;
 }
 
+function isDevicePortrait() {
+  if (typeof window === "undefined") return true;
+  const orientType = window.screen?.orientation?.type;
+  if (typeof orientType === "string") {
+    return orientType.startsWith("portrait");
+  }
+  if (window.screen?.height > 0 && window.screen?.width > 0) {
+    return window.screen.height >= window.screen.width;
+  }
+  return window.innerHeight >= window.innerWidth;
+}
+
 export function shouldMaximizeVideoOnMobile(dims, isDesktop) {
   if (isDesktop || !dims) return false;
   const w = Number(dims.width || 0);
   const h = Number(dims.height || 0);
   if (w <= 0 || h <= 0) return false;
-  const isPortraitViewport = typeof window !== "undefined" ? window.innerHeight >= window.innerWidth : true;
   const isNonLandscape = h >= w;
-  return Boolean(isPortraitViewport && isNonLandscape);
+  return Boolean(isDevicePortrait() && isNonLandscape);
 }

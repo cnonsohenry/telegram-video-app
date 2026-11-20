@@ -9,6 +9,7 @@ import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
+import { useVisualViewport } from "../hooks/useVisualViewport";
 import {
   CHAT_QUICK_EMOJIS as DM_QUICK_EMOJIS,
   CHAT_STICKERS as DM_STICKERS,
@@ -163,6 +164,7 @@ export default function MessagesModal({
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
+  const dmViewport = useVisualViewport(Boolean(isOpen) && !isDesktop);
   const [activePartner, setActivePartner] = useState(initialPartner);
   const [openedDirectly, setOpenedDirectly] = useState(Boolean(initialPartner?.username));
   const [viewDirection, setViewDirection] = useState("initial"); // "initial" | "forward" | "back"
@@ -1027,12 +1029,25 @@ export default function MessagesModal({
     (u) => !existingPartnerUsernames.has((u.username || "").toLowerCase())
   );
 
+  const hasDmViewportBox = !isDesktop && dmViewport.height > 120;
+  const dmMobileBox = hasDmViewportBox
+    ? {
+        top: `${dmViewport.top}px`,
+        left: `${dmViewport.left}px`,
+        right: "auto",
+        bottom: "auto",
+        width: dmViewport.width > 0 ? `${dmViewport.width}px` : "100%",
+        height: `${dmViewport.height}px`
+      }
+    : {};
+
   const modalContent = (
     <div
       style={{
         position: "fixed",
         inset: 0,
         height: isDesktop ? "100%" : "100dvh",
+        ...dmMobileBox,
         zIndex,
         backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
         backdropFilter: isDesktop ? "blur(10px)" : "none",
@@ -1054,7 +1069,7 @@ export default function MessagesModal({
         style={{
           width: isDesktop ? "500px" : "100%",
           maxWidth: isDesktop ? "94vw" : "100%",
-          height: isDesktop ? "min(740px, 88vh)" : "100dvh",
+          height: isDesktop ? "min(740px, 88vh)" : "100%",
           minHeight: isDesktop ? undefined : "100%",
           backgroundColor: partner ? "#0b0c10" : (isDesktop ? "#18181b" : "#09090b"),
           backgroundImage: partner ? WHATSAPP_CHAT_WALLPAPER : "none",
@@ -1070,7 +1085,9 @@ export default function MessagesModal({
           color: "#f4f4f5",
           animation: isDesktop
             ? "dmDesktopModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
-            : "dmMobileModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+            : dmViewport.keyboardOpen
+              ? "none"
+              : "dmMobileModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -1998,7 +2015,11 @@ export default function MessagesModal({
               <div
                 style={{
                   backgroundColor: "transparent",
-                  paddingBottom: isDesktop ? "12px" : "calc(12px + env(safe-area-inset-bottom))"
+                  paddingBottom: isDesktop
+                    ? "12px"
+                    : dmViewport.keyboardOpen
+                      ? "8px"
+                      : "calc(12px + env(safe-area-inset-bottom))"
                 }}
               >
                 {/* STICKERS & REACTIONS TRAY */}
@@ -2167,6 +2188,11 @@ export default function MessagesModal({
                       ref={inputRef}
                       rows={1}
                       value={draft}
+                      onPointerDown={() => {
+                        if (showStickerTray) setShowStickerTray(false);
+                      }}
+                      onFocus={() => dmViewport.resync()}
+                      onBlur={() => dmViewport.resync()}
                       onChange={(e) => {
                         setDraft(e.target.value);
                         e.target.style.height = "auto";
