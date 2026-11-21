@@ -356,7 +356,7 @@ const containerStyle = {
   color: "#d4d4d8", 
   position: "fixed", 
   inset: 0, 
-  zIndex: 100000, 
+  zIndex: 1000500, 
   overflowY: "auto",
   overscrollBehaviorY: "contain"
 };

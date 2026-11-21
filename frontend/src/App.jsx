@@ -119,7 +119,7 @@ export default function App() {
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authModalConfig, setAuthModalConfig] = useState({ mode: "login", accountType: "member" });
+  const [authModalConfig, setAuthModalConfig] = useState({ mode: "welcome", accountType: "member" });
   const showAuthModalRef = useRef(false);
 
   useEffect(() => {
@@ -730,7 +730,12 @@ export default function App() {
     } catch (e) {}
     const handleOpenAuthModal = (e) => {
       setAuthModalConfig({
-        mode: e?.detail?.mode === "signup" ? "signup" : "login",
+        mode:
+          e?.detail?.mode === "signup"
+            ? "signup"
+            : e?.detail?.mode === "login"
+              ? "login"
+              : "welcome",
         accountType: e?.detail?.accountType === "creator" ? "creator" : "member"
       });
       setShowAuthModal(true);

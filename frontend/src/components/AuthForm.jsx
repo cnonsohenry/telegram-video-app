@@ -4,14 +4,17 @@ import {
   ArrowRight,
   AlertCircle,
   Check,
+  Compass,
   Eye,
   EyeOff,
+  Lock,
+  MessageCircle,
+  Play,
   Sparkles,
   UserCheck,
   X
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import LegalFooter from "./LegalFooter";
 import NativeSelectSheet from "./NativeSelectSheet";
 import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
@@ -27,7 +30,7 @@ const CREATOR_CATEGORIES = [
 ];
 
 /**
- * Instagram / TikTok-inspired dark auth field with smooth floating label & focus glow.
+ * Calm dark field with generous touch target, neutral focus ring, and minimal clutter.
  */
 const AuthField = ({
   label,
@@ -44,22 +47,21 @@ const AuthField = ({
 
   let borderColor = "rgba(255, 255, 255, 0.1)";
   if (statusColor) borderColor = statusColor;
-  else if (isFocused) borderColor = "rgba(255, 255, 255, 0.34)";
+  else if (isFocused) borderColor = "rgba(255, 255, 255, 0.42)";
 
   return (
     <div style={{ position: "relative", width: "100%" }}>
       <label
         style={{
           position: "absolute",
-          left: "14px",
-          top: active ? "8px" : "50%",
+          left: "16px",
+          top: active ? "9px" : "50%",
           transform: active ? "none" : "translateY(-50%)",
-          fontSize: active ? "11px" : "14.5px",
-          color: active ? (isFocused ? "#f4f4f5" : "#a1a1aa") : "#71717a",
+          fontSize: active ? "11.5px" : "15px",
+          color: active ? (isFocused ? "#e4e4e7" : "#a1a1aa") : "#71717a",
           fontWeight: active ? "600" : "500",
           pointerEvents: "none",
-          transition: "all 0.18s cubic-bezier(0.22, 1, 0.36, 1)",
-          letterSpacing: active ? "0.01em" : "0"
+          transition: "all 0.18s cubic-bezier(0.22, 1, 0.36, 1)"
         }}
       >
         {label}
@@ -70,14 +72,14 @@ const AuthField = ({
           display: "flex",
           alignItems: "center",
           width: "100%",
-          minHeight: "54px",
-          backgroundColor: isFocused ? "#222226" : "#18181b",
+          minHeight: "56px",
+          backgroundColor: isFocused ? "#202024" : "#18181b",
           border: `1.5px solid ${borderColor}`,
-          borderRadius: "13px",
-          padding: rightIcon ? "21px 46px 7px 14px" : "21px 14px 7px 14px",
+          borderRadius: "14px",
+          padding: rightIcon ? "22px 48px 8px 16px" : "22px 16px 8px 16px",
           boxSizing: "border-box",
           transition: "border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease",
-          boxShadow: isFocused && !statusColor ? "0 0 0 3px rgba(225, 29, 72, 0.14)" : "none"
+          boxShadow: isFocused && !statusColor ? "0 0 0 3px rgba(255, 255, 255, 0.08)" : "none"
         }}
       >
         {prefix && (
@@ -137,15 +139,21 @@ const AuthField = ({
 export default function AuthForm({
   onLoginSuccess,
   onClose,
-  initialMode = "login",
+  initialMode = "welcome",
   initialAccountType = "member"
 }) {
-  const [mode, setMode] = useState(initialMode === "signup" ? "signup" : "login");
+  // Views: "welcome" | "role" | "credentials" | "identity" | "login"
+  const [view, setView] = useState(() => {
+    if (initialMode === "login") return "login";
+    if (initialMode === "signup") {
+      return initialAccountType === "creator" ? "credentials" : "role";
+    }
+    return "welcome";
+  });
+
   const [accountType, setAccountType] = useState(
     initialAccountType === "creator" ? "creator" : "member"
   );
-  const [step, setStep] = useState(1); // Signup flow: 1 = credentials, 2 = @username & profile
-
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 640 : false
   );
@@ -156,7 +164,6 @@ export default function AuthForm({
     username: "",
     display_name: "",
     creator_category: "Model & Glamour",
-    creator_bio: "",
     subscription_price: 0
   });
 
@@ -175,14 +182,13 @@ export default function AuthForm({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const isSignupStep2 = mode === "signup" && step === 2;
-  const usernameCheck = useUsernameAvailability(formData.username, "", isSignupStep2);
+  const isIdentityStep = view === "identity";
+  const usernameCheck = useUsernameAvailability(formData.username, "", isIdentityStep);
 
-  const shouldShowGoogle =
-    mode === "login" || (mode === "signup" && step === 1 && accountType === "member");
+  const showGoogleButton = view === "welcome" || view === "login";
 
   useEffect(() => {
-    if (!shouldShowGoogle) return undefined;
+    if (!showGoogleButton) return undefined;
     let isMounted = true;
     let timer = null;
 
@@ -205,14 +211,14 @@ export default function AuthForm({
         const container = googleSignInRef.current || document.getElementById("googleSignInDiv");
         if (container) {
           const btnWidth = isDesktop
-            ? "340"
-            : String(Math.min(340, Math.max(240, window.innerWidth - 56)));
+            ? "360"
+            : String(Math.min(360, Math.max(240, window.innerWidth - 56)));
           container.innerHTML = "";
           window.google.accounts.id.renderButton(container, {
             theme: "filled_black",
             size: "large",
             shape: "pill",
-            text: mode === "signup" ? "signup_with" : "continue_with",
+            text: view === "welcome" ? "continue_with" : "signin_with",
             width: btnWidth
           });
         }
@@ -233,7 +239,7 @@ export default function AuthForm({
       isMounted = false;
       if (timer) clearTimeout(timer);
     };
-  }, [shouldShowGoogle, mode, isDesktop]);
+  }, [showGoogleButton, view, isDesktop]);
 
   const handleGoogleResponse = async (response) => {
     if (isSucceeded.current) return;
@@ -258,14 +264,19 @@ export default function AuthForm({
     }
   };
 
-  const switchMode = (nextMode, nextAccountType = accountType) => {
-    setMode(nextMode);
-    setAccountType(nextAccountType);
-    setStep(1);
+  const navigateView = (nextView) => {
     setError("");
+    setView(nextView);
   };
 
-  const handleContinueStep1 = (e) => {
+  const handleBackStep = () => {
+    setError("");
+    if (view === "identity") setView("credentials");
+    else if (view === "credentials") setView("role");
+    else if (view === "role" || view === "login") setView("welcome");
+  };
+
+  const handleContinueCredentials = (e) => {
     e.preventDefault();
     setError("");
 
@@ -289,19 +300,19 @@ export default function AuthForm({
         setFormData((prev) => ({ ...prev, username: suggested }));
       }
     }
-    setStep(2);
+    setView("identity");
   };
 
-  const handleSubmit = async (e) => {
+  const handleSubmitAuth = async (e) => {
     e.preventDefault();
     if (isSucceeded.current) return;
 
-    if (mode === "signup" && step === 1) {
-      handleContinueStep1(e);
+    if (view === "credentials") {
+      handleContinueCredentials(e);
       return;
     }
 
-    const isSignup = mode === "signup";
+    const isSignup = view === "identity";
     const cleanUsername = normalizeUsernameInput(formData.username).toLowerCase();
 
     if (isSignup) {
@@ -335,7 +346,6 @@ export default function AuthForm({
             ? formData.display_name.trim() || cleanUsername
             : undefined,
           creator_category: isCreatorSignup ? formData.creator_category : undefined,
-          creator_bio: isCreatorSignup ? formData.creator_bio.trim() : undefined,
           subscription_price: isCreatorSignup ? Number(formData.subscription_price) || 0 : undefined
         }
       : {
@@ -361,86 +371,70 @@ export default function AuthForm({
     }
   };
 
-  const headline =
-    mode === "login"
-      ? "Welcome back"
-      : step === 2
-        ? "Pick your handle"
-        : accountType === "creator"
-          ? "Become a Creator"
-          : `Join ${APP_CONFIG.appNamePrefix || "Naija"}${APP_CONFIG.appNameSuffix || "Homemade"}`;
+  const openLegal = (e, pageId) => {
+    e.preventDefault();
+    window.dispatchEvent(new CustomEvent("openLegalPage", { detail: pageId }));
+  };
 
-  const subheadline =
-    mode === "login"
-      ? "Log in to continue watching & connecting with creators"
-      : step === 2
-        ? accountType === "creator"
-          ? "Claim your creator @username and stage profile"
-          : "Choose a unique @username — you can change it anytime"
-        : accountType === "creator"
-          ? "Publish videos, build your fanbase & earn from VIP subscriptions"
-          : "Create a free account in two quick steps";
+  const onboardingStepIndex =
+    view === "role" ? 1 : view === "credentials" ? 2 : view === "identity" ? 3 : 0;
 
-  const isStep1Valid =
+  const isEmailPasswordValid =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim()) && formData.password.length >= 6;
-  const canSubmitFinal =
-    mode === "login"
-      ? !isLoading && isStep1Valid
-      : !isLoading &&
-        formData.username.trim().length >= 3 &&
-        usernameCheck.status === "available";
+
+  const canFinishSignup =
+    !isLoading &&
+    formData.username.trim().length >= 3 &&
+    usernameCheck.status === "available";
 
   const usernameBorderColor =
     usernameCheck.status === "taken" || usernameCheck.status === "invalid"
-      ? "#f43f5e"
+      ? "#f87171"
       : usernameCheck.status === "available"
         ? "#34d399"
         : null;
 
+  const brandName = `${APP_CONFIG.appNamePrefix || "Naija"}${APP_CONFIG.appNameSuffix || "Homemade"}`;
+
   return (
     <div style={backdropContainerStyle} onClick={(e) => e.stopPropagation()}>
-      {/* Subtle Ambient Aurora Gradient Wash (Blends directly into dark canvas) */}
-      <div style={auroraTopGlowStyle} aria-hidden="true" />
-      <div style={auroraBottomGlowStyle} aria-hidden="true" />
+      {/* Subtle monochrome top radial sheen (Zero harsh red wash) */}
+      <div style={ambientSheenStyle} aria-hidden="true" />
 
-      {/* Top Navigation Bar */}
+      {/* Spacious Top Navigation Bar */}
       <div style={topNavBarStyle}>
         <div style={navEdgeSlotStyle}>
-          {isSignupStep2 && (
+          {view !== "welcome" && (
             <button
               type="button"
-              onClick={() => {
-                setError("");
-                setStep(1);
-              }}
+              onClick={handleBackStep}
               className="nhm-tactile"
               style={navIconBtnStyle}
-              aria-label="Back to previous step"
+              aria-label="Back"
             >
-              <ArrowLeft size={22} strokeWidth={2.3} color="#f4f4f5" />
+              <ArrowLeft size={21} strokeWidth={2.2} color="#f4f4f5" />
             </button>
           )}
         </div>
 
-        {/* TikTok-style Dual Progress Track on Sign up */}
-        {mode === "signup" && (
-          <div style={progressWrapperStyle} aria-label={`Step ${step} of 2`}>
+        {/* Calm Minimalist 3-Step Onboarding Progress Track */}
+        {onboardingStepIndex > 0 && (
+          <div style={progressWrapperStyle} aria-label={`Step ${onboardingStepIndex} of 3`}>
             <div style={progressTrackRowStyle}>
-              <div
-                style={{
-                  ...progressSegmentStyle,
-                  background: "var(--primary-color, #e11d48)"
-                }}
-              />
-              <div
-                style={{
-                  ...progressSegmentStyle,
-                  background:
-                    step === 2 ? "var(--primary-color, #e11d48)" : "rgba(255, 255, 255, 0.14)"
-                }}
-              />
+              {[1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    ...progressSegmentStyle,
+                    backgroundColor:
+                      idx <= onboardingStepIndex
+                        ? "#f4f4f5"
+                        : "rgba(255, 255, 255, 0.14)"
+                  }}
+                />
+              ))}
             </div>
-            <span style={progressCaptionStyle}>Step {step} of 2</span>
+            <span style={progressCaptionStyle}>Step {onboardingStepIndex} of 3</span>
           </div>
         )}
 
@@ -452,12 +446,12 @@ export default function AuthForm({
             style={navIconBtnStyle}
             aria-label="Close"
           >
-            <X size={21} strokeWidth={2.3} color="#e4e4e7" />
+            <X size={20} strokeWidth={2.2} color="#e4e4e7" />
           </button>
         </div>
       </div>
 
-      {/* Main Scroll Viewport */}
+      {/* Main Content Area with Generous Negative Space */}
       <div
         style={{
           ...scrollShellStyle,
@@ -467,175 +461,250 @@ export default function AuthForm({
         <div
           style={{
             ...authCardStyle,
-            backgroundColor: isDesktop ? "rgba(24, 24, 27, 0.72)" : "transparent",
+            backgroundColor: isDesktop ? "rgba(20, 20, 23, 0.88)" : "transparent",
             backdropFilter: isDesktop ? "blur(24px)" : "none",
             WebkitBackdropFilter: isDesktop ? "blur(24px)" : "none",
             border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-            borderRadius: isDesktop ? "24px" : "0",
-            padding: isDesktop ? "30px 28px 24px" : "8px 22px 20px",
-            margin: isDesktop ? "auto 0" : "4px 0 auto",
-            boxShadow: isDesktop ? "0 24px 68px rgba(0, 0, 0, 0.72)" : "none",
-            animation: "nhmAuthFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
+            borderRadius: isDesktop ? "26px" : "0",
+            padding: isDesktop ? "36px 34px 32px" : "12px 24px 32px",
+            margin: isDesktop ? "auto 0" : "8px 0 auto",
+            boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.72)" : "none"
           }}
         >
-          {/* Brand Emblem + Dynamic Copy */}
-          <div style={brandHeaderStyle}>
-            {!logoFailed && (
-              <div style={brandIconBadgeStyle}>
-                <img
-                  src="/logo-192.png"
-                  alt=""
-                  onError={() => setLogoFailed(true)}
-                  style={{ width: "28px", height: "28px", borderRadius: "8px", objectFit: "cover" }}
-                />
+          {/* VIEW 0: AIRY WELCOME ONBOARDING SCREEN */}
+          {view === "welcome" && (
+            <div
+              key="view-welcome"
+              style={{ ...viewStackStyle, animation: "nhmAuthFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1)" }}
+            >
+              <div style={welcomeHeroStyle}>
+                {!logoFailed && (
+                  <div style={brandIconBadgeStyle}>
+                    <img
+                      src="/logo-192.png"
+                      alt={brandName}
+                      onError={() => setLogoFailed(true)}
+                      style={{
+                        width: "34px",
+                        height: "34px",
+                        borderRadius: "10px",
+                        objectFit: "cover"
+                      }}
+                    />
+                  </div>
+                )}
+                <h1 style={heroTitleStyle}>{brandName}</h1>
+                <p style={heroSubtitleStyle}>
+                  Discover fresh clips, follow favorite creators, and unlock private VIP communities.
+                </p>
+
+                {/* Minimalist Value Highlights (Clean monochrome rows, tons of breathing room) */}
+                <div style={highlightPillsRowStyle}>
+                  <span style={highlightChipStyle}>
+                    <Play size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <span>Short feeds</span>
+                  </span>
+                  <span style={highlightChipStyle}>
+                    <MessageCircle size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <span>Creator DMs</span>
+                  </span>
+                  <span style={highlightChipStyle}>
+                    <Lock size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <span>VIP drops</span>
+                  </span>
+                </div>
               </div>
-            )}
-            <div style={wordmarkStyle}>
-              {APP_CONFIG.appNamePrefix}
-              <span style={{ color: "var(--primary-color, #e11d48)" }}>
-                {APP_CONFIG.appNameSuffix}
-              </span>
-            </div>
-            <h1 style={headlineStyle}>{headline}</h1>
-            <p style={subheadlineStyle}>{subheadline}</p>
-          </div>
 
-          {/* Primary Segmented Switcher (Log in | Sign up) */}
-          {step === 1 && (
-            <div style={modeSwitchTrackStyle}>
-              <button
-                type="button"
-                className="nhm-tactile"
-                onClick={() => switchMode("login", accountType)}
-                style={{
-                  ...modeSwitchBtnStyle,
-                  backgroundColor: mode === "login" ? "#27272a" : "transparent",
-                  color: mode === "login" ? "#f4f4f5" : "#a1a1aa",
-                  boxShadow: mode === "login" ? "0 2px 10px rgba(0, 0, 0, 0.35)" : "none"
-                }}
-              >
-                Log in
-              </button>
-              <button
-                type="button"
-                className="nhm-tactile"
-                onClick={() => switchMode("signup", accountType)}
-                style={{
-                  ...modeSwitchBtnStyle,
-                  backgroundColor: mode === "signup" ? "#27272a" : "transparent",
-                  color: mode === "signup" ? "#f4f4f5" : "#a1a1aa",
-                  boxShadow: mode === "signup" ? "0 2px 10px rgba(0, 0, 0, 0.35)" : "none"
-                }}
-              >
-                Sign up
-              </button>
-            </div>
-          )}
+              {error && (
+                <div style={errorBannerStyle}>
+                  <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                  <span>{error}</span>
+                </div>
+              )}
 
-          {/* Account Type Role Pills during Sign up Step 1 */}
-          {mode === "signup" && step === 1 && (
-            <div style={rolePillsRowStyle}>
-              <button
-                type="button"
-                className="nhm-tactile"
-                onClick={() => {
-                  setAccountType("member");
-                  setError("");
-                }}
-                style={{
-                  ...rolePillStyle,
-                  borderColor:
-                    accountType === "member" ? "rgba(255, 255, 255, 0.3)" : "rgba(255, 255, 255, 0.08)",
-                  backgroundColor:
-                    accountType === "member" ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.03)",
-                  color: accountType === "member" ? "#f4f4f5" : "#a1a1aa"
-                }}
-              >
-                <UserCheck size={14} strokeWidth={2.2} />
-                <span>Fan / Member</span>
-              </button>
-              <button
-                type="button"
-                data-tap-accent="crimson"
-                className="nhm-tactile"
-                onClick={() => {
-                  setAccountType("creator");
-                  setError("");
-                }}
-                style={{
-                  ...rolePillStyle,
-                  borderColor:
-                    accountType === "creator" ? "rgba(225, 29, 72, 0.55)" : "rgba(255, 255, 255, 0.08)",
-                  backgroundColor:
-                    accountType === "creator" ? "rgba(225, 29, 72, 0.14)" : "rgba(255, 255, 255, 0.03)",
-                  color: accountType === "creator" ? "#ffe4e6" : "#a1a1aa"
-                }}
-              >
-                <Sparkles
-                  size={14}
-                  strokeWidth={2.2}
-                  color={accountType === "creator" ? "#fb7185" : "#a1a1aa"}
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px", width: "100%" }}>
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => navigateView("role")}
+                  style={primaryCtaBtnStyle}
+                >
+                  <span>Create an account</span>
+                  <ArrowRight size={17} strokeWidth={2.4} />
+                </button>
+
+                <div
+                  ref={googleSignInRef}
+                  id="googleSignInDiv"
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    minHeight: "44px"
+                  }}
                 />
-                <span>Creator</span>
+
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => navigateView("login")}
+                  style={secondaryCtaBtnStyle}
+                >
+                  I already have an account · Log in
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* VIEW 1: ONBOARDING STEP 1 — CHOOSE ACCOUNT PATH */}
+          {view === "role" && (
+            <div
+              key="view-role"
+              style={{ ...viewStackStyle, animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)" }}
+            >
+              <div style={stepHeaderStyle}>
+                <h1 style={stepTitleStyle}>How do you want to join?</h1>
+                <p style={stepSubtitleStyle}>
+                  Pick your experience to personalize setup. You can always adjust this later.
+                </p>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px", width: "100%" }}>
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => setAccountType("member")}
+                  style={{
+                    ...choiceCardStyle,
+                    backgroundColor: accountType === "member" ? "#222227" : "#161619",
+                    borderColor:
+                      accountType === "member"
+                        ? "#f4f4f5"
+                        : "rgba(255, 255, 255, 0.08)"
+                  }}
+                >
+                  <div style={choiceIconCircleStyle}>
+                    <Compass size={20} strokeWidth={2.1} color="#f4f4f5" />
+                  </div>
+                  <div style={{ flex: 1, textAlign: "left" }}>
+                    <div style={choiceTitleStyle}>Explore &amp; Watch</div>
+                    <div style={choiceDescStyle}>
+                      Follow creators, comment, save clips, and subscribe to VIP passes.
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      ...choiceRadioStyle,
+                      backgroundColor: accountType === "member" ? "#f4f4f5" : "transparent",
+                      borderColor:
+                        accountType === "member" ? "#f4f4f5" : "rgba(255, 255, 255, 0.25)"
+                    }}
+                  >
+                    {accountType === "member" && (
+                      <Check size={13} strokeWidth={3} color="#09090b" />
+                    )}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => setAccountType("creator")}
+                  style={{
+                    ...choiceCardStyle,
+                    backgroundColor: accountType === "creator" ? "#222227" : "#161619",
+                    borderColor:
+                      accountType === "creator"
+                        ? "#f4f4f5"
+                        : "rgba(255, 255, 255, 0.08)"
+                  }}
+                >
+                  <div style={choiceIconCircleStyle}>
+                    <Sparkles size={20} strokeWidth={2.1} color="#f4f4f5" />
+                  </div>
+                  <div style={{ flex: 1, textAlign: "left" }}>
+                    <div style={choiceTitleStyle}>Publish as a Creator</div>
+                    <div style={choiceDescStyle}>
+                      Post your own videos, grow subscribers, and earn directly from fans.
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      ...choiceRadioStyle,
+                      backgroundColor: accountType === "creator" ? "#f4f4f5" : "transparent",
+                      borderColor:
+                        accountType === "creator" ? "#f4f4f5" : "rgba(255, 255, 255, 0.25)"
+                    }}
+                  >
+                    {accountType === "creator" && (
+                      <Check size={13} strokeWidth={3} color="#09090b" />
+                    )}
+                  </div>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="nhm-tactile"
+                onClick={() => navigateView("credentials")}
+                style={primaryCtaBtnStyle}
+              >
+                <span>Continue</span>
+                <ArrowRight size={17} strokeWidth={2.4} />
               </button>
             </div>
           )}
 
-          {/* Error Feedback */}
-          {error && (
-            <div style={errorBannerStyle}>
-              <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Google One-Tap / Sign-In Block */}
-          {shouldShowGoogle && (
-            <>
-              <div
-                ref={googleSignInRef}
-                id="googleSignInDiv"
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  justifyContent: "center",
-                  alignItems: "center",
-                  minHeight: "44px"
-                }}
-              />
-              <div style={dividerRowStyle}>
-                <div style={dividerLineStyle} />
-                <span style={dividerLabelStyle}>
-                  {mode === "signup" ? "OR SIGN UP WITH EMAIL" : "OR"}
-                </span>
-                <div style={dividerLineStyle} />
+          {/* VIEW 2: ONBOARDING STEP 2 — EMAIL & PASSWORD */}
+          {view === "credentials" && (
+            <form
+              key="view-credentials"
+              onSubmit={handleSubmitAuth}
+              style={{ ...viewStackStyle, animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)" }}
+            >
+              <div style={stepHeaderStyle}>
+                <div style={roleBadgeTagStyle}>
+                  {accountType === "creator" ? (
+                    <>
+                      <Sparkles size={13} color="#d4d4d8" />
+                      <span>Creator setup</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserCheck size={13} color="#d4d4d8" />
+                      <span>Member account</span>
+                    </>
+                  )}
+                </div>
+                <h1 style={stepTitleStyle}>Set up your login</h1>
+                <p style={stepSubtitleStyle}>
+                  Enter an email address you can access and create a password.
+                </p>
               </div>
-            </>
-          )}
 
-          {/* Auth Form */}
-          <form onSubmit={handleSubmit} style={formStackStyle}>
-            {(mode === "login" || step === 1) && (
-              <div
-                key={`step1-${mode}`}
-                style={{
-                  ...formStackStyle,
-                  animation: "nhmAuthSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
-                }}
-              >
+              {error && (
+                <div style={errorBannerStyle}>
+                  <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div style={fieldsStackStyle}>
                 <AuthField
                   label="Email address"
                   type="email"
                   autoComplete="email"
+                  autoFocus
                   value={formData.email}
                   onChange={(e) => setFormData((p) => ({ ...p, email: e.target.value }))}
                   required
                 />
 
                 <AuthField
-                  label={mode === "signup" ? "Create password" : "Password"}
+                  label="Create password"
                   type={showPassword ? "text" : "password"}
-                  autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                  autoComplete="new-password"
                   value={formData.password}
                   onChange={(e) => setFormData((p) => ({ ...p, password: e.target.value }))}
                   required
@@ -652,75 +721,75 @@ export default function AuthForm({
                   }
                 />
 
-                {mode === "signup" && (
-                  <div style={passwordStrengthRowStyle}>
-                    <span
-                      style={{
-                        ...strengthDotStyle,
-                        backgroundColor:
-                          formData.password.length >= 6 ? "#34d399" : "rgba(255, 255, 255, 0.2)"
-                      }}
-                    >
-                      {formData.password.length >= 6 && <Check size={10} color="#09090b" strokeWidth={3} />}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: "12.5px",
-                        fontWeight: "500",
-                        color: formData.password.length >= 6 ? "#6ee7b7" : "#71717a"
-                      }}
-                    >
-                      At least 6 characters
-                    </span>
-                  </div>
-                )}
-
-                {mode === "signup" ? (
-                  <button
-                    type="button"
-                    onClick={handleContinueStep1}
-                    disabled={!isStep1Valid}
-                    data-tap-accent="crimson"
-                    className="nhm-tactile"
+                <div style={passwordStrengthRowStyle}>
+                  <span
                     style={{
-                      ...primarySubmitBtnStyle,
-                      opacity: isStep1Valid ? 1 : 0.45,
-                      cursor: isStep1Valid ? "pointer" : "not-allowed"
+                      ...strengthDotStyle,
+                      backgroundColor:
+                        formData.password.length >= 6 ? "#34d399" : "rgba(255, 255, 255, 0.16)"
                     }}
                   >
-                    <span>Continue</span>
-                    <ArrowRight size={17} strokeWidth={2.4} />
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={!canSubmitFinal}
-                    data-tap-accent="crimson"
-                    className="nhm-tactile"
+                    {formData.password.length >= 6 && (
+                      <Check size={10} color="#09090b" strokeWidth={3} />
+                    )}
+                  </span>
+                  <span
                     style={{
-                      ...primarySubmitBtnStyle,
-                      opacity: canSubmitFinal ? 1 : 0.45,
-                      cursor: canSubmitFinal ? "pointer" : "not-allowed"
+                      fontSize: "12.5px",
+                      fontWeight: "500",
+                      color: formData.password.length >= 6 ? "#6ee7b7" : "#71717a"
                     }}
                   >
-                    {isLoading ? "Signing in..." : "Log in"}
-                  </button>
-                )}
+                    At least 6 characters
+                  </span>
+                </div>
               </div>
-            )}
 
-            {isSignupStep2 && (
-              <div
-                key="signup-step2"
+              <button
+                type="submit"
+                disabled={!isEmailPasswordValid}
+                className="nhm-tactile"
                 style={{
-                  ...formStackStyle,
-                  animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                  ...primaryCtaBtnStyle,
+                  opacity: isEmailPasswordValid ? 1 : 0.42,
+                  cursor: isEmailPasswordValid ? "pointer" : "not-allowed"
                 }}
               >
+                <span>Next</span>
+                <ArrowRight size={17} strokeWidth={2.4} />
+              </button>
+            </form>
+          )}
+
+          {/* VIEW 3: ONBOARDING STEP 3 — HANDLE & CREATOR BASICS */}
+          {view === "identity" && (
+            <form
+              key="view-identity"
+              onSubmit={handleSubmitAuth}
+              style={{ ...viewStackStyle, animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)" }}
+            >
+              <div style={stepHeaderStyle}>
+                <h1 style={stepTitleStyle}>Pick your @username</h1>
+                <p style={stepSubtitleStyle}>
+                  {accountType === "creator"
+                    ? "Your public handle and stage name appear across your videos and profile."
+                    : "How friends and creators mention and find you. You can change it anytime."}
+                </p>
+              </div>
+
+              {error && (
+                <div style={errorBannerStyle}>
+                  <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div style={fieldsStackStyle}>
                 <div>
                   <AuthField
                     label="Username / Handle"
                     prefix="@"
+                    autoFocus
                     value={formData.username}
                     onChange={(e) => {
                       const clean = normalizeUsernameInput(e.target.value)
@@ -755,7 +824,7 @@ export default function AuthForm({
                     />
 
                     <NativeSelectSheet
-                      label="Creator Niche"
+                      label="Primary Niche"
                       title="Select Niche"
                       floatingLabel={true}
                       value={formData.creator_category}
@@ -767,92 +836,155 @@ export default function AuthForm({
                         width: "100%",
                         background: "#18181b",
                         border: "1.5px solid rgba(255, 255, 255, 0.1)",
-                        borderRadius: "13px",
-                        padding: "10px 14px",
+                        borderRadius: "14px",
+                        padding: "11px 16px",
                         color: "#f4f4f5",
                         fontSize: "15px",
                         boxSizing: "border-box"
                       }}
                     />
-
-                    <AuthField
-                      label="Short Bio (optional)"
-                      value={formData.creator_bio}
-                      onChange={(e) =>
-                        setFormData((p) => ({ ...p, creator_bio: e.target.value }))
-                      }
-                      maxLength={300}
-                    />
                   </>
                 )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={!canFinishSignup}
+                className="nhm-tactile"
+                style={{
+                  ...primaryCtaBtnStyle,
+                  opacity: canFinishSignup ? 1 : 0.42,
+                  cursor: canFinishSignup ? "pointer" : "not-allowed"
+                }}
+              >
+                {isLoading ? (
+                  "Creating your profile..."
+                ) : (
+                  <>
+                    <span>
+                      {accountType === "creator" ? "Finish & Launch Profile" : "Finish Sign up"}
+                    </span>
+                    <ArrowRight size={17} strokeWidth={2.4} />
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+
+          {/* VIEW: LOG IN */}
+          {view === "login" && (
+            <div
+              key="view-login"
+              style={{ ...viewStackStyle, animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)" }}
+            >
+              <div style={stepHeaderStyle}>
+                <h1 style={stepTitleStyle}>Welcome back</h1>
+                <p style={stepSubtitleStyle}>
+                  Sign in with your account details or Google.
+                </p>
+              </div>
+
+              {error && (
+                <div style={errorBannerStyle}>
+                  <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div
+                ref={googleSignInRef}
+                id="googleSignInDiv"
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  minHeight: "44px"
+                }}
+              />
+
+              <div style={dividerRowStyle}>
+                <div style={dividerLineStyle} />
+                <span style={dividerLabelStyle}>OR</span>
+                <div style={dividerLineStyle} />
+              </div>
+
+              <form onSubmit={handleSubmitAuth} style={fieldsStackStyle}>
+                <AuthField
+                  label="Email address"
+                  type="email"
+                  autoComplete="email"
+                  value={formData.email}
+                  onChange={(e) => setFormData((p) => ({ ...p, email: e.target.value }))}
+                  required
+                />
+
+                <AuthField
+                  label="Password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={formData.password}
+                  onChange={(e) => setFormData((p) => ({ ...p, password: e.target.value }))}
+                  required
+                  rightIcon={
+                    <button
+                      type="button"
+                      className="nhm-tactile"
+                      onClick={() => setShowPassword((v) => !v)}
+                      style={eyeToggleStyle}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  }
+                />
 
                 <button
                   type="submit"
-                  disabled={!canSubmitFinal}
-                  data-tap-accent="crimson"
+                  disabled={isLoading || !isEmailPasswordValid}
                   className="nhm-tactile"
                   style={{
-                    ...primarySubmitBtnStyle,
-                    opacity: canSubmitFinal ? 1 : 0.45,
-                    cursor: canSubmitFinal ? "pointer" : "not-allowed"
+                    ...primaryCtaBtnStyle,
+                    marginTop: "6px",
+                    opacity: !isLoading && isEmailPasswordValid ? 1 : 0.42,
+                    cursor: !isLoading && isEmailPasswordValid ? "pointer" : "not-allowed"
                   }}
                 >
-                  {isLoading
-                    ? "Creating account..."
-                    : accountType === "creator"
-                      ? "Create Creator Account"
-                      : "Complete Sign up"}
+                  {isLoading ? "Signing in..." : "Log in"}
                 </button>
-              </div>
-            )}
-          </form>
+              </form>
 
-          {/* Instagram-style Bottom Action Dock */}
-          <div style={bottomPromptDockStyle}>
-            {mode === "login" ? (
-              <>
+              <div style={loginBottomPromptStyle}>
                 <span style={{ color: "#a1a1aa", fontSize: "13.5px" }}>
-                  Don&apos;t have an account?{" "}
+                  New here?{" "}
                   <button
                     type="button"
                     className="nhm-tactile"
-                    onClick={() => switchMode("signup", "member")}
-                    style={inlineTextBtnStyle}
+                    onClick={() => navigateView("role")}
+                    style={inlineLightLinkStyle}
                   >
-                    Sign up
+                    Create an account
                   </button>
                 </span>
+              </div>
+            </div>
+          )}
 
-                <button
-                  type="button"
-                  data-tap-accent="crimson"
-                  className="nhm-tactile"
-                  onClick={() => switchMode("signup", "creator")}
-                  style={creatorCalloutPillStyle}
-                >
-                  <Sparkles size={13} color="#fb7185" />
-                  <span>Want to earn from content? Sign up as Creator →</span>
-                </button>
-              </>
-            ) : (
-              <span style={{ color: "#a1a1aa", fontSize: "13.5px" }}>
-                Already have an account?{" "}
-                <button
-                  type="button"
-                  className="nhm-tactile"
-                  onClick={() => switchMode("login", "member")}
-                  style={inlineTextBtnStyle}
-                >
-                  Log in
-                </button>
-              </span>
-            )}
+          {/* Compact Subtle Legal Caption (No cramped boxy social icon footer) */}
+          <div style={compactLegalRowStyle}>
+            <span>By continuing, you agree to our </span>
+            <a href="/terms" onClick={(e) => openLegal(e, "terms")} style={legalAnchorStyle}>
+              Terms
+            </a>
+            <span>, </span>
+            <a href="/privacy" onClick={(e) => openLegal(e, "privacy")} style={legalAnchorStyle}>
+              Privacy
+            </a>
+            <span> &amp; </span>
+            <a href="/2257" onClick={(e) => openLegal(e, "2257")} style={legalAnchorStyle}>
+              18+ Compliance
+            </a>
           </div>
-        </div>
-
-        {/* Legal Footer */}
-        <div style={footerWrapStyle}>
-          <LegalFooter />
         </div>
       </div>
 
@@ -879,21 +1011,12 @@ const backdropContainerStyle = {
   overflow: "hidden"
 };
 
-const auroraTopGlowStyle = {
+const ambientSheenStyle = {
   position: "fixed",
   inset: 0,
   pointerEvents: "none",
   background:
-    "radial-gradient(ellipse 85% 48% at 50% -6%, rgba(225, 29, 72, 0.2) 0%, rgba(225, 29, 72, 0.05) 42%, transparent 72%)",
-  zIndex: 0
-};
-
-const auroraBottomGlowStyle = {
-  position: "fixed",
-  inset: 0,
-  pointerEvents: "none",
-  background:
-    "radial-gradient(circle at 88% 92%, rgba(56, 189, 248, 0.06) 0%, transparent 52%)",
+    "radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 255, 255, 0.055) 0%, transparent 68%)",
   zIndex: 0
 };
 
@@ -904,8 +1027,8 @@ const topNavBarStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "max(10px, env(safe-area-inset-top)) 10px 4px",
-  minHeight: "56px",
+  padding: "max(12px, env(safe-area-inset-top)) 14px 6px",
+  minHeight: "60px",
   boxSizing: "border-box"
 };
 
@@ -917,11 +1040,11 @@ const navEdgeSlotStyle = {
 };
 
 const navIconBtnStyle = {
-  width: "48px",
-  height: "48px",
+  width: "44px",
+  height: "44px",
   borderRadius: "50%",
-  border: "none",
-  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  backgroundColor: "rgba(255, 255, 255, 0.05)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -930,11 +1053,11 @@ const navIconBtnStyle = {
 
 const progressWrapperStyle = {
   flex: 1,
-  maxWidth: "170px",
+  maxWidth: "180px",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  gap: "5px"
+  gap: "6px"
 };
 
 const progressTrackRowStyle = {
@@ -947,7 +1070,7 @@ const progressSegmentStyle = {
   flex: 1,
   height: "3px",
   borderRadius: "999px",
-  transition: "background 0.25s ease"
+  transition: "background-color 0.25s ease"
 };
 
 const progressCaptionStyle = {
@@ -966,144 +1089,205 @@ const scrollShellStyle = {
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  padding: "4px 0 max(16px, env(safe-area-inset-bottom))"
+  padding: "8px 0 max(24px, env(safe-area-inset-bottom))"
 };
 
 const authCardStyle = {
   width: "100%",
-  maxWidth: "408px",
+  maxWidth: "436px",
   display: "flex",
   flexDirection: "column",
-  boxSizing: "border-box",
-  margin: "auto 0"
+  boxSizing: "border-box"
 };
 
-const brandHeaderStyle = {
+const viewStackStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "24px",
+  width: "100%"
+};
+
+const welcomeHeroStyle = {
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   textAlign: "center",
-  marginBottom: "18px"
+  paddingTop: "10px"
 };
 
 const brandIconBadgeStyle = {
-  width: "44px",
-  height: "44px",
-  borderRadius: "14px",
-  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  width: "56px",
+  height: "56px",
+  borderRadius: "16px",
+  backgroundColor: "#18181b",
   border: "1px solid rgba(255, 255, 255, 0.1)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "10px",
-  boxShadow: "0 8px 24px rgba(225, 29, 72, 0.18)"
+  marginBottom: "18px",
+  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.45)"
 };
 
-const wordmarkStyle = {
-  fontSize: "18px",
-  fontWeight: "900",
-  letterSpacing: "-0.5px",
-  color: "#f4f4f5",
-  marginBottom: "6px"
-};
-
-const headlineStyle = {
+const heroTitleStyle = {
   margin: 0,
-  fontSize: "23px",
+  fontSize: "26px",
+  fontWeight: "800",
+  letterSpacing: "-0.025em",
+  color: "#ffffff"
+};
+
+const heroSubtitleStyle = {
+  margin: "10px 0 0",
+  fontSize: "14.5px",
+  color: "#a1a1aa",
+  lineHeight: "1.5",
+  maxWidth: "320px"
+};
+
+const highlightPillsRowStyle = {
+  display: "flex",
+  flexWrap: "wrap",
+  justifyContent: "center",
+  gap: "8px",
+  marginTop: "22px"
+};
+
+const highlightChipStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "7px 12px",
+  borderRadius: "999px",
+  backgroundColor: "rgba(255, 255, 255, 0.045)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  color: "#d4d4d8",
+  fontSize: "12.5px",
+  fontWeight: "500"
+};
+
+const stepHeaderStyle = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  textAlign: "left"
+};
+
+const roleBadgeTagStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "5px 11px",
+  borderRadius: "999px",
+  backgroundColor: "#18181b",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
+  color: "#d4d4d8",
+  fontSize: "12px",
+  fontWeight: "600",
+  marginBottom: "12px"
+};
+
+const stepTitleStyle = {
+  margin: 0,
+  fontSize: "24px",
   fontWeight: "800",
   letterSpacing: "-0.02em",
   color: "#ffffff"
 };
 
-const subheadlineStyle = {
-  margin: "5px 0 0",
-  fontSize: "13.5px",
-  color: "#a1a1aa",
-  lineHeight: "1.45",
-  maxWidth: "310px"
-};
-
-const modeSwitchTrackStyle = {
-  display: "flex",
-  padding: "4px",
-  borderRadius: "14px",
-  backgroundColor: "rgba(255, 255, 255, 0.05)",
-  border: "1px solid rgba(255, 255, 255, 0.07)",
-  marginBottom: "14px"
-};
-
-const modeSwitchBtnStyle = {
-  flex: 1,
-  padding: "10px 0",
-  borderRadius: "10px",
-  border: "none",
+const stepSubtitleStyle = {
+  margin: "8px 0 0",
   fontSize: "14px",
-  fontWeight: "700",
-  cursor: "pointer",
-  transition: "all 0.2s ease"
+  color: "#a1a1aa",
+  lineHeight: "1.5"
 };
 
-const rolePillsRowStyle = {
+const choiceCardStyle = {
+  width: "100%",
   display: "flex",
-  gap: "8px",
-  marginBottom: "14px"
+  alignItems: "center",
+  gap: "14px",
+  padding: "18px 16px",
+  borderRadius: "16px",
+  border: "1.5px solid",
+  cursor: "pointer",
+  transition: "all 0.18s ease"
 };
 
-const rolePillStyle = {
-  flex: 1,
+const choiceIconCircleStyle = {
+  width: "42px",
+  height: "42px",
+  borderRadius: "12px",
+  backgroundColor: "rgba(255, 255, 255, 0.06)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: "6px",
-  padding: "9px 10px",
-  borderRadius: "11px",
-  border: "1px solid",
-  fontSize: "13px",
-  fontWeight: "600",
-  cursor: "pointer",
-  transition: "all 0.18s ease"
+  flexShrink: 0
+};
+
+const choiceTitleStyle = {
+  fontSize: "15.5px",
+  fontWeight: "700",
+  color: "#f4f4f5",
+  marginBottom: "3px"
+};
+
+const choiceDescStyle = {
+  fontSize: "12.5px",
+  color: "#a1a1aa",
+  lineHeight: "1.4"
+};
+
+const choiceRadioStyle = {
+  width: "22px",
+  height: "22px",
+  borderRadius: "50%",
+  border: "1.5px solid",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0,
+  transition: "all 0.15s ease"
+};
+
+const fieldsStackStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "15px",
+  width: "100%"
 };
 
 const errorBannerStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "8px",
-  padding: "11px 13px",
+  gap: "9px",
+  padding: "12px 14px",
   borderRadius: "12px",
-  backgroundColor: "rgba(244, 63, 94, 0.14)",
-  border: "1px solid rgba(244, 63, 94, 0.35)",
-  color: "#fda4af",
+  backgroundColor: "rgba(248, 113, 113, 0.12)",
+  border: "1px solid rgba(248, 113, 113, 0.28)",
+  color: "#fecaca",
   fontSize: "13px",
   fontWeight: "600",
-  marginBottom: "12px",
   animation: "shake 0.3s ease-in-out"
 };
 
 const dividerRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "12px",
-  margin: "14px 0"
+  gap: "14px",
+  margin: "-6px 0"
 };
 
 const dividerLineStyle = {
   flex: 1,
   height: "1px",
-  backgroundColor: "rgba(255, 255, 255, 0.09)"
+  backgroundColor: "rgba(255, 255, 255, 0.08)"
 };
 
 const dividerLabelStyle = {
   fontSize: "11px",
   fontWeight: "700",
   color: "#71717a",
-  letterSpacing: "0.06em"
-};
-
-const formStackStyle = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "11px",
-  width: "100%"
+  letterSpacing: "0.08em"
 };
 
 const eyeToggleStyle = {
@@ -1120,8 +1304,9 @@ const eyeToggleStyle = {
 const passwordStrengthRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "7px",
-  paddingLeft: "2px"
+  gap: "8px",
+  paddingLeft: "2px",
+  marginTop: "-2px"
 };
 
 const strengthDotStyle = {
@@ -1134,60 +1319,64 @@ const strengthDotStyle = {
   transition: "background-color 0.2s ease"
 };
 
-const primarySubmitBtnStyle = {
+const primaryCtaBtnStyle = {
   width: "100%",
-  height: "48px",
-  marginTop: "4px",
-  borderRadius: "13px",
+  height: "52px",
+  borderRadius: "14px",
   border: "none",
-  background: "linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)",
-  color: "#ffffff",
+  backgroundColor: "#f4f4f5",
+  color: "#09090b",
   fontSize: "15px",
   fontWeight: "700",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  boxShadow: "0 8px 24px rgba(225, 29, 72, 0.28)"
+  cursor: "pointer",
+  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.35)"
 };
 
-const bottomPromptDockStyle = {
-  marginTop: "18px",
-  paddingTop: "16px",
-  borderTop: "1px solid rgba(255, 255, 255, 0.07)",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  gap: "10px",
-  textAlign: "center"
-};
-
-const inlineTextBtnStyle = {
-  background: "none",
-  border: "none",
-  padding: 0,
-  color: "#fb7185",
-  fontSize: "13.5px",
-  fontWeight: "700",
-  cursor: "pointer"
-};
-
-const creatorCalloutPillStyle = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "6px",
-  padding: "8px 14px",
-  borderRadius: "999px",
+const secondaryCtaBtnStyle = {
+  width: "100%",
+  height: "48px",
+  borderRadius: "14px",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
   backgroundColor: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#d4d4d8",
-  fontSize: "12.5px",
+  color: "#e4e4e7",
+  fontSize: "14px",
   fontWeight: "600",
   cursor: "pointer"
 };
 
-const footerWrapStyle = {
-  width: "100%",
-  marginTop: "8px"
+const loginBottomPromptStyle = {
+  display: "flex",
+  justifyContent: "center",
+  paddingTop: "4px"
+};
+
+const inlineLightLinkStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  color: "#f4f4f5",
+  fontSize: "13.5px",
+  fontWeight: "700",
+  textDecoration: "underline",
+  textUnderlineOffset: "3px",
+  cursor: "pointer"
+};
+
+const compactLegalRowStyle = {
+  marginTop: "26px",
+  textAlign: "center",
+  fontSize: "12px",
+  color: "#71717a",
+  lineHeight: "1.6"
+};
+
+const legalAnchorStyle = {
+  color: "#a1a1aa",
+  textDecoration: "underline",
+  textUnderlineOffset: "2px",
+  fontWeight: "600"
 };

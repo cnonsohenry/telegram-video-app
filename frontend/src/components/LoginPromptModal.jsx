@@ -132,14 +132,14 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         }} 
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Contextual Subtle Ambient Gradient Glow */}
+        {/* Subtle calm neutral top sheen */}
         <div
           style={{
             position: "absolute",
             inset: 0,
             borderRadius: "inherit",
             pointerEvents: "none",
-            background: `radial-gradient(ellipse 80% 45% at 50% 0%, ${config.iconBg}, transparent 70%)`
+            background: "radial-gradient(ellipse 80% 45% at 50% 0%, rgba(255, 255, 255, 0.045), transparent 70%)"
           }}
           aria-hidden="true"
         />
@@ -192,7 +192,6 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         <div style={actionsContainerStyle}>
           <button 
             type="button" 
-            data-tap-accent="crimson"
             className="nhm-tactile"
             onClick={() => {
               if (typeof handleSafeClose?.transition === "function") {
@@ -380,8 +379,8 @@ const primaryBtnStyle = {
   padding: "14px",
   borderRadius: "13px",
   border: "none",
-  background: "linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)",
-  color: "#ffffff",
+  backgroundColor: "#f4f4f5",
+  color: "#09090b",
   fontSize: "14.5px",
   fontWeight: "700",
   cursor: "pointer",
@@ -389,7 +388,7 @@ const primaryBtnStyle = {
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  boxShadow: "0 8px 22px rgba(225, 29, 72, 0.28)",
+  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.3)",
   transition: "all 0.15s ease"
 };
 
