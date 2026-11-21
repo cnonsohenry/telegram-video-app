@@ -23,6 +23,11 @@ export default function useUsernameAvailability(rawUsername, currentUsername = "
       return undefined;
     }
 
+    if (!clean && !original) {
+      setState({ status: "idle", error: null });
+      return undefined;
+    }
+
     const format = validateUsernameFormat(clean);
     if (!format.valid) {
       setState({ status: "invalid", error: format.error });

@@ -1,11 +1,21 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Eye, EyeOff, Loader2, Check, X, AlertCircle, Sparkles } from "lucide-react";
-
-// 🟢 IMPORT YOUR CENTRAL CONFIG
+import {
+  ArrowLeft,
+  ArrowRight,
+  AlertCircle,
+  Check,
+  Eye,
+  EyeOff,
+  Sparkles,
+  UserCheck,
+  X
+} from "lucide-react";
 import { APP_CONFIG } from "../config";
-// 🟢 IMPORT LegalFooter
 import LegalFooter from "./LegalFooter";
 import NativeSelectSheet from "./NativeSelectSheet";
+import useUsernameAvailability from "../hooks/useUsernameAvailability";
+import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
+import { normalizeUsernameInput } from "../utils/accountSecurity";
 
 const CREATOR_CATEGORIES = [
   "Model & Glamour",
@@ -16,78 +26,107 @@ const CREATOR_CATEGORIES = [
   "Cosplay & Fantasy"
 ];
 
-
-
-const FloatingSelect = ({ label, value, onChange, options, ...props }) => {
-  return (
-    <NativeSelectSheet
-      label={label}
-      title={label || "Select"}
-      floatingLabel={true}
-      value={value}
-      onChange={(nextVal) => onChange?.({ target: { value: nextVal } })}
-      options={options}
-      triggerStyle={{
-        width: "100%",
-        background: "var(--bg-color)",
-        border: "1.5px solid #333",
-        borderRadius: "30px",
-        padding: "10px 18px",
-        color: "#d4d4d8",
-        fontSize: "15px",
-        boxSizing: "border-box"
-      }}
-    />
-  );
-};
-
-const FloatingInput = ({ label, type = "text", value, onChange, rightIcon, statusColor, ...props }) => {
+/**
+ * Instagram / TikTok-inspired dark auth field with smooth floating label & focus glow.
+ */
+const AuthField = ({
+  label,
+  type = "text",
+  value,
+  onChange,
+  rightIcon,
+  prefix,
+  statusColor,
+  ...props
+}) => {
   const [isFocused, setIsFocused] = useState(false);
-  
-  const active = isFocused || (value && String(value).length > 0);
+  const active = isFocused || Boolean(prefix) || (value !== undefined && String(value).length > 0);
 
-  let borderColor = "#333";
+  let borderColor = "rgba(255, 255, 255, 0.1)";
   if (statusColor) borderColor = statusColor;
-  else if (isFocused) borderColor = "#777"; 
+  else if (isFocused) borderColor = "rgba(255, 255, 255, 0.34)";
 
   return (
     <div style={{ position: "relative", width: "100%" }}>
-      <label style={{
-        position: "absolute",
-        left: "20px",
-        top: active ? "10px" : "50%",
-        transform: active ? "none" : "translateY(-50%)",
-        fontSize: active ? "11px" : "15px",
-        color: active ? (isFocused ? "#ccc" : "#8e8e93") : "#8e8e93",
-        fontWeight: active ? "700" : "400",
-        pointerEvents: "none", 
-        transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)" 
-      }}>
+      <label
+        style={{
+          position: "absolute",
+          left: "14px",
+          top: active ? "8px" : "50%",
+          transform: active ? "none" : "translateY(-50%)",
+          fontSize: active ? "11px" : "14.5px",
+          color: active ? (isFocused ? "#f4f4f5" : "#a1a1aa") : "#71717a",
+          fontWeight: active ? "600" : "500",
+          pointerEvents: "none",
+          transition: "all 0.18s cubic-bezier(0.22, 1, 0.36, 1)",
+          letterSpacing: active ? "0.01em" : "0"
+        }}
+      >
         {label}
       </label>
-      <input
-        type={type}
-        value={value}
-        onChange={onChange}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
+
+      <div
         style={{
+          display: "flex",
+          alignItems: "center",
           width: "100%",
-          background: "var(--bg-color)",
+          minHeight: "54px",
+          backgroundColor: isFocused ? "#222226" : "#18181b",
           border: `1.5px solid ${borderColor}`,
-          borderRadius: "30px",
-          padding: "22px 45px 8px 20px", 
-          color: "#d4d4d8",
-          fontSize: "15px",
-          outline: "none",
+          borderRadius: "13px",
+          padding: rightIcon ? "21px 46px 7px 14px" : "21px 14px 7px 14px",
           boxSizing: "border-box",
-          transition: "border-color 0.2s, box-shadow 0.2s",
-          boxShadow: isFocused && !statusColor ? `0 0 0 3px rgba(255, 255, 255, 0.08)` : "none"
+          transition: "border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease",
+          boxShadow: isFocused && !statusColor ? "0 0 0 3px rgba(225, 29, 72, 0.14)" : "none"
         }}
-        {...props}
-      />
+      >
+        {prefix && (
+          <span
+            style={{
+              color: "#71717a",
+              fontWeight: "700",
+              fontSize: "15.5px",
+              marginRight: "4px",
+              lineHeight: 1.2
+            }}
+          >
+            {prefix}
+          </span>
+        )}
+        <input
+          type={type}
+          value={value}
+          onChange={onChange}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            background: "transparent",
+            border: "none",
+            outline: "none",
+            color: "#f4f4f5",
+            fontSize: "15.5px",
+            fontWeight: "500",
+            padding: 0,
+            lineHeight: 1.3
+          }}
+          {...props}
+        />
+      </div>
+
       {rightIcon && (
-        <div style={{ position: "absolute", right: "15px", top: "50%", transform: "translateY(-50%)", display: "flex", alignItems: "center", zIndex: 2 }}>
+        <div
+          style={{
+            position: "absolute",
+            right: "12px",
+            top: "50%",
+            transform: "translateY(-50%)",
+            display: "flex",
+            alignItems: "center",
+            zIndex: 2
+          }}
+        >
           {rightIcon}
         </div>
       )}
@@ -95,14 +134,25 @@ const FloatingInput = ({ label, type = "text", value, onChange, rightIcon, statu
   );
 };
 
-export default function AuthForm({ onLoginSuccess, onClose }) {
-  // Mode: "member" vs "creator"
-  const [authTab, setAuthTab] = useState("member");
-  const [isRegistering, setIsRegistering] = useState(false);
-  
-  const [formData, setFormData] = useState({ 
-    email: "", 
-    password: "", 
+export default function AuthForm({
+  onLoginSuccess,
+  onClose,
+  initialMode = "login",
+  initialAccountType = "member"
+}) {
+  const [mode, setMode] = useState(initialMode === "signup" ? "signup" : "login");
+  const [accountType, setAccountType] = useState(
+    initialAccountType === "creator" ? "creator" : "member"
+  );
+  const [step, setStep] = useState(1); // Signup flow: 1 = credentials, 2 = @username & profile
+
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 640 : false
+  );
+
+  const [formData, setFormData] = useState({
+    email: "",
+    password: "",
     username: "",
     display_name: "",
     creator_category: "Model & Glamour",
@@ -113,64 +163,77 @@ export default function AuthForm({ onLoginSuccess, onClose }) {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
+  const [logoFailed, setLogoFailed] = useState(false);
 
-  const [usernameStatus, setUsernameStatus] = useState(null); 
-  const debounceTimerRef = useRef(null);
   const isSucceeded = useRef(false);
+  const hasPromptedGoogle = useRef(false);
   const googleSignInRef = useRef(null);
 
   useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth >= 640);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const isSignupStep2 = mode === "signup" && step === 2;
+  const usernameCheck = useUsernameAvailability(formData.username, "", isSignupStep2);
+
+  const shouldShowGoogle =
+    mode === "login" || (mode === "signup" && step === 1 && accountType === "member");
+
+  useEffect(() => {
+    if (!shouldShowGoogle) return undefined;
     let isMounted = true;
     let timer = null;
 
     const initGoogle = () => {
       if (!isMounted || isSucceeded.current) return;
       if (!window.google?.accounts?.id) {
-        // If Google SDK script is still loading, retry
         timer = setTimeout(initGoogle, 200);
         return;
       }
 
       try {
-        google.accounts.id.initialize({
+        window.google.accounts.id.initialize({
           client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
           ux_mode: "redirect",
           login_uri: `${APP_CONFIG.apiUrl}/api/auth/google/callback`,
           callback: handleGoogleResponse,
-          use_fedcm_for_prompt: true,
+          use_fedcm_for_prompt: true
         });
 
         const container = googleSignInRef.current || document.getElementById("googleSignInDiv");
         if (container) {
+          const btnWidth = isDesktop
+            ? "340"
+            : String(Math.min(340, Math.max(240, window.innerWidth - 56)));
           container.innerHTML = "";
-          google.accounts.id.renderButton(
-            container,
-            { 
-              theme: "outline", 
-              size: "large", 
-              shape: "pill", 
-              width: "310"
-            }
-          );
+          window.google.accounts.id.renderButton(container, {
+            theme: "filled_black",
+            size: "large",
+            shape: "pill",
+            text: mode === "signup" ? "signup_with" : "continue_with",
+            width: btnWidth
+          });
         }
 
-        try {
-          google.accounts.id.prompt();
-        } catch (e) {}
+        if (!hasPromptedGoogle.current) {
+          hasPromptedGoogle.current = true;
+          try {
+            window.google.accounts.id.prompt();
+          } catch (_) {}
+        }
       } catch (err) {
         console.warn("Google Sign-In initialization warning:", err);
       }
     };
 
-    if (authTab === "member") {
-      timer = setTimeout(initGoogle, 100);
-    }
-
+    timer = setTimeout(initGoogle, 80);
     return () => {
       isMounted = false;
       if (timer) clearTimeout(timer);
     };
-  }, [authTab, isRegistering]);
+  }, [shouldShowGoogle, mode, isDesktop]);
 
   const handleGoogleResponse = async (response) => {
     if (isSucceeded.current) return;
@@ -181,12 +244,11 @@ export default function AuthForm({ onLoginSuccess, onClose }) {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/auth/google`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: response.credential }),
+        body: JSON.stringify({ token: response.credential })
       });
       const data = await res.json();
-      
       if (!res.ok) throw new Error(data.error || "Google login failed");
-      
+
       isSucceeded.current = true;
       onLoginSuccess(data.user, data.token);
     } catch (err) {
@@ -196,44 +258,98 @@ export default function AuthForm({ onLoginSuccess, onClose }) {
     }
   };
 
+  const switchMode = (nextMode, nextAccountType = accountType) => {
+    setMode(nextMode);
+    setAccountType(nextAccountType);
+    setStep(1);
+    setError("");
+  };
+
+  const handleContinueStep1 = (e) => {
+    e.preventDefault();
+    setError("");
+
+    const emailClean = formData.email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+    if (!formData.password || formData.password.length < 6) {
+      setError("Password must be at least 6 characters.");
+      return;
+    }
+
+    if (!formData.username.trim()) {
+      const suggested = emailClean
+        .split("@")[0]
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .toLowerCase()
+        .slice(0, 24);
+      if (suggested.length >= 3) {
+        setFormData((prev) => ({ ...prev, username: suggested }));
+      }
+    }
+    setStep(2);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isSucceeded.current) return;
 
-    const isCreatingAccount = authTab === "creator" || isRegistering;
-
-    if (isCreatingAccount && usernameStatus === "taken") {
-      setError("Please choose an available username.");
+    if (mode === "signup" && step === 1) {
+      handleContinueStep1(e);
       return;
+    }
+
+    const isSignup = mode === "signup";
+    const cleanUsername = normalizeUsernameInput(formData.username).toLowerCase();
+
+    if (isSignup) {
+      if (cleanUsername.length < 3) {
+        setError("Username must be at least 3 characters.");
+        return;
+      }
+      if (usernameCheck.status === "checking") {
+        setError("Checking username availability...");
+        return;
+      }
+      if (usernameCheck.status === "taken" || usernameCheck.status === "invalid") {
+        setError(usernameCheck.error || "Please choose an available username.");
+        return;
+      }
     }
 
     setIsLoading(true);
     setError("");
 
-    const endpoint = isCreatingAccount ? "/api/auth/register" : "/api/auth/login";
-    
-    const payload = isCreatingAccount ? {
-      email: formData.email.trim(),
-      password: formData.password,
-      username: formData.username.trim(),
-      is_creator: authTab === "creator",
-      display_name: authTab === "creator" ? (formData.display_name.trim() || formData.username.trim()) : undefined,
-      creator_category: authTab === "creator" ? formData.creator_category : undefined,
-      creator_bio: authTab === "creator" ? formData.creator_bio.trim() : undefined,
-      subscription_price: authTab === "creator" ? Number(formData.subscription_price) || 0 : undefined
-    } : {
-      email: formData.email.trim(),
-      password: formData.password
-    };
+    const endpoint = isSignup ? "/api/auth/register" : "/api/auth/login";
+    const isCreatorSignup = isSignup && accountType === "creator";
+
+    const payload = isSignup
+      ? {
+          email: formData.email.trim(),
+          password: formData.password,
+          username: cleanUsername,
+          is_creator: isCreatorSignup,
+          display_name: isCreatorSignup
+            ? formData.display_name.trim() || cleanUsername
+            : undefined,
+          creator_category: isCreatorSignup ? formData.creator_category : undefined,
+          creator_bio: isCreatorSignup ? formData.creator_bio.trim() : undefined,
+          subscription_price: isCreatorSignup ? Number(formData.subscription_price) || 0 : undefined
+        }
+      : {
+          email: formData.email.trim(),
+          password: formData.password
+        };
 
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
-      
       if (!res.ok) throw new Error(data.error || "Authentication failed");
 
       isSucceeded.current = true;
@@ -245,282 +361,502 @@ export default function AuthForm({ onLoginSuccess, onClose }) {
     }
   };
 
-  const handleUsernameChange = (e) => {
-    const rawValue = e.target.value;
-    const sanitizedValue = rawValue.replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase(); 
-    setFormData(prev => ({ ...prev, username: sanitizedValue }));
+  const headline =
+    mode === "login"
+      ? "Welcome back"
+      : step === 2
+        ? "Pick your handle"
+        : accountType === "creator"
+          ? "Become a Creator"
+          : `Join ${APP_CONFIG.appNamePrefix || "Naija"}${APP_CONFIG.appNameSuffix || "Homemade"}`;
 
-    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+  const subheadline =
+    mode === "login"
+      ? "Log in to continue watching & connecting with creators"
+      : step === 2
+        ? accountType === "creator"
+          ? "Claim your creator @username and stage profile"
+          : "Choose a unique @username — you can change it anytime"
+        : accountType === "creator"
+          ? "Publish videos, build your fanbase & earn from VIP subscriptions"
+          : "Create a free account in two quick steps";
 
-    if (sanitizedValue.length < 3) {
-      setUsernameStatus(null);
-      if (error === "This username is already taken.") setError("");
-      return;
-    }
+  const isStep1Valid =
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim()) && formData.password.length >= 6;
+  const canSubmitFinal =
+    mode === "login"
+      ? !isLoading && isStep1Valid
+      : !isLoading &&
+        formData.username.trim().length >= 3 &&
+        usernameCheck.status === "available";
 
-    setUsernameStatus("checking");
-    if (error === "This username is already taken.") setError(""); 
-
-    debounceTimerRef.current = setTimeout(async () => {
-      try {
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/auth/check-username?username=${sanitizedValue}`);
-        const data = await res.json();
-        
-        if (data.available) {
-          setUsernameStatus("available");
-          setError(""); 
-        } else {
-          setUsernameStatus("taken");
-          setError("This username is already taken."); 
-        }
-      } catch (err) {
-        setUsernameStatus(null); 
-      }
-    }, 500);
-  };
-
-  const isCreating = authTab === "creator" || isRegistering;
-  const isSubmitDisabled = isLoading || 
-    (isCreating && (formData.username.length < 3 || usernameStatus === "checking" || usernameStatus === "taken")) || 
-    !formData.email || 
-    formData.password.length < 6;
+  const usernameBorderColor =
+    usernameCheck.status === "taken" || usernameCheck.status === "invalid"
+      ? "#f43f5e"
+      : usernameCheck.status === "available"
+        ? "#34d399"
+        : null;
 
   return (
-    <div style={loginContainerStyle} onClick={(e) => e.stopPropagation()}>
-      
-      {/* Top Bar with Close Button */}
-      <div style={topBarStyle}>
-        <button onClick={onClose} style={closeButtonStyle}>
-          <X size={24} color="#d4d4d8" />
-        </button>
+    <div style={backdropContainerStyle} onClick={(e) => e.stopPropagation()}>
+      {/* Subtle Ambient Aurora Gradient Wash (Blends directly into dark canvas) */}
+      <div style={auroraTopGlowStyle} aria-hidden="true" />
+      <div style={auroraBottomGlowStyle} aria-hidden="true" />
+
+      {/* Top Navigation Bar */}
+      <div style={topNavBarStyle}>
+        <div style={navEdgeSlotStyle}>
+          {isSignupStep2 && (
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setStep(1);
+              }}
+              className="nhm-tactile"
+              style={navIconBtnStyle}
+              aria-label="Back to previous step"
+            >
+              <ArrowLeft size={22} strokeWidth={2.3} color="#f4f4f5" />
+            </button>
+          )}
+        </div>
+
+        {/* TikTok-style Dual Progress Track on Sign up */}
+        {mode === "signup" && (
+          <div style={progressWrapperStyle} aria-label={`Step ${step} of 2`}>
+            <div style={progressTrackRowStyle}>
+              <div
+                style={{
+                  ...progressSegmentStyle,
+                  background: "var(--primary-color, #e11d48)"
+                }}
+              />
+              <div
+                style={{
+                  ...progressSegmentStyle,
+                  background:
+                    step === 2 ? "var(--primary-color, #e11d48)" : "rgba(255, 255, 255, 0.14)"
+                }}
+              />
+            </div>
+            <span style={progressCaptionStyle}>Step {step} of 2</span>
+          </div>
+        )}
+
+        <div style={{ ...navEdgeSlotStyle, justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            onClick={onClose}
+            className="nhm-tactile"
+            style={navIconBtnStyle}
+            aria-label="Close"
+          >
+            <X size={21} strokeWidth={2.3} color="#e4e4e7" />
+          </button>
+        </div>
       </div>
 
-      <div style={contentWrapper}>
-        <div style={innerContainer}>
-          <h1 style={logoStyle}>
-            {APP_CONFIG.appNamePrefix}
-            <span style={{ color: "var(--primary-color)" }}>{APP_CONFIG.appNameSuffix}</span>
-          </h1>
-
-          {/* TAB SWITCHER: MEMBER VS CREATOR */}
-          <div style={tabSwitcherContainer}>
-            <button 
-              type="button"
-              onClick={() => { setAuthTab("member"); setError(""); }}
-              style={{
-                ...tabSwitcherButton,
-                backgroundColor: authTab === "member" ? "#222" : "transparent",
-                color: authTab === "member" ? "#d4d4d8" : "#8e8e93",
-                fontWeight: authTab === "member" ? "700" : "500"
-              }}
-            >
-              Fan / Member
-            </button>
-            <button 
-              type="button"
-              onClick={() => { 
-                setAuthTab("creator"); 
-                setIsRegistering(true); 
-                setError(""); 
-              }}
-              style={{
-                ...tabSwitcherButton,
-                backgroundColor: authTab === "creator" ? "#222" : "transparent",
-                color: authTab === "creator" ? "#d4d4d8" : "#8e8e93",
-                fontWeight: authTab === "creator" ? "700" : "500",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "6px"
-              }}
-            >
-              <Sparkles size={14} color={authTab === "creator" ? "var(--primary-color)" : "#8e8e93"} />
-              <span>Join as Creator</span>
-            </button>
-          </div>
-          
-          <div style={errorContainerStyle}>
-            {error && (
-              <div style={errorBannerStyle}>
-                <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                <span>{error}</span>
+      {/* Main Scroll Viewport */}
+      <div
+        style={{
+          ...scrollShellStyle,
+          justifyContent: isDesktop ? "center" : "flex-start"
+        }}
+      >
+        <div
+          style={{
+            ...authCardStyle,
+            backgroundColor: isDesktop ? "rgba(24, 24, 27, 0.72)" : "transparent",
+            backdropFilter: isDesktop ? "blur(24px)" : "none",
+            WebkitBackdropFilter: isDesktop ? "blur(24px)" : "none",
+            border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+            borderRadius: isDesktop ? "24px" : "0",
+            padding: isDesktop ? "30px 28px 24px" : "8px 22px 20px",
+            margin: isDesktop ? "auto 0" : "4px 0 auto",
+            boxShadow: isDesktop ? "0 24px 68px rgba(0, 0, 0, 0.72)" : "none",
+            animation: "nhmAuthFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
+          }}
+        >
+          {/* Brand Emblem + Dynamic Copy */}
+          <div style={brandHeaderStyle}>
+            {!logoFailed && (
+              <div style={brandIconBadgeStyle}>
+                <img
+                  src="/logo-192.png"
+                  alt=""
+                  onError={() => setLogoFailed(true)}
+                  style={{ width: "28px", height: "28px", borderRadius: "8px", objectFit: "cover" }}
+                />
               </div>
             )}
-          </div>
-
-          <form onSubmit={handleSubmit} style={formStyle}>
-            
-            {/* CREATOR ONLY: Stage / Display Name */}
-            {authTab === "creator" && (
-              <FloatingInput 
-                label="Creator Display / Stage Name (e.g. Sophia Diamond)"
-                value={formData.display_name}
-                onChange={e => setFormData({ ...formData, display_name: e.target.value })}
-                required
-              />
-            )}
-
-            {/* Username / Handle */}
-            {(authTab === "creator" || isRegistering) && (
-              <FloatingInput 
-                label="Username / Handle (e.g. sophiadiamond)"
-                value={formData.username}
-                onChange={handleUsernameChange}
-                minLength={3}
-                maxLength={30}
-                required
-                statusColor={usernameStatus === "taken" ? "#ff3b30" : usernameStatus === "available" ? "#00aff0" : null}
-                rightIcon={
-                  <>
-                    {usernameStatus === "checking" && <Loader2 size={16} color="#666" style={{ animation: "spin 1s linear infinite" }} />}
-                    {usernameStatus === "available" && <Check size={18} color="#00aff0" />}
-                    {usernameStatus === "taken" && <X size={18} color="#ff3b30" />}
-                  </>
-                }
-              />
-            )}
-
-            {/* CREATOR ONLY: Category Selection */}
-            {authTab === "creator" && (
-              <FloatingSelect 
-                label="Creator Category / Niche"
-                value={formData.creator_category}
-                onChange={e => setFormData({ ...formData, creator_category: e.target.value })}
-                options={CREATOR_CATEGORIES}
-              />
-            )}
-
-
-            
-            {/* Email Address */}
-            <FloatingInput 
-              label="Email address"
-              type="email"
-              value={formData.email}
-              onChange={e => setFormData({ ...formData, email: e.target.value })}
-              required
-            />
-            
-            {/* Password */}
-            <FloatingInput 
-              label="Password (min 6 chars)"
-              type={showPassword ? "text" : "password"}
-              value={formData.password}
-              onChange={e => setFormData({ ...formData, password: e.target.value })}
-              required
-              rightIcon={
-                <button type="button" onClick={() => setShowPassword(!showPassword)} style={eyeButtonStyle}>
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
-              }
-            />
-
-            {/* CREATOR ONLY: Short Bio */}
-            {authTab === "creator" && (
-              <FloatingInput 
-                label="Creator Bio (optional)"
-                value={formData.creator_bio}
-                onChange={e => setFormData({ ...formData, creator_bio: e.target.value })}
-                maxLength={300}
-              />
-            )}
-            
-            {/* Submit Button */}
-            <button 
-              type="submit" 
-              disabled={isSubmitDisabled} 
-              style={{
-                ...loginButtonStyle,
-                background: "var(--primary-color)",
-                opacity: isSubmitDisabled ? 0.5 : 1 
-              }}
-            >
-              {isLoading ? "Please wait..." : (
-                authTab === "creator" 
-                  ? "Sign up as Creator" 
-                  : (isRegistering ? "Sign up" : "Log in")
-              )}
-            </button>
-          </form>
-
-          {/* Social Divider & Google Sign-in */}
-          {authTab === "member" && (
-            <>
-              <div style={dividerContainer}>
-                <div style={line} />
-                <span style={orText}>OR</span>
-                <div style={line} />
-              </div>
-              
-              <div 
-                ref={googleSignInRef}
-                id="googleSignInDiv" 
-                style={{ width: "100%", display: "flex", justifyContent: "center", minHeight: "45px", marginBottom: "20px" }}
-              ></div>
-            </>
-          )}
-          
-          {/* Member Toggle */}
-          {authTab === "member" && (
-            <p style={{ fontSize: "14px", color: "#8e8e93", margin: "10px 0 0 0", textAlign: "center" }}>
-              {isRegistering ? "Have an account? " : "Don't have an account? "}
-              <span 
-                onClick={() => { 
-                  setIsRegistering(!isRegistering); 
-                  setError(""); 
-                  setUsernameStatus(null); 
-                  setFormData({ ...formData, email: "", password: "", username: "" }); 
-                }} 
-                style={{ color: "var(--primary-color)", fontWeight: "700", cursor: "pointer" }}
-              >
-                {isRegistering ? "Log in" : "Sign up"}
+            <div style={wordmarkStyle}>
+              {APP_CONFIG.appNamePrefix}
+              <span style={{ color: "var(--primary-color, #e11d48)" }}>
+                {APP_CONFIG.appNameSuffix}
               </span>
-            </p>
-          )}
+            </div>
+            <h1 style={headlineStyle}>{headline}</h1>
+            <p style={subheadlineStyle}>{subheadline}</p>
+          </div>
 
-          {/* Bottom Callouts: Switch to Creator or Member */}
-          {authTab === "member" && !isRegistering && (
-            <div style={creatorPromptBox}>
-              <span style={{ fontSize: "13px", color: "#a0a0a0" }}>Want to earn from your content?</span>
-              <button 
+          {/* Primary Segmented Switcher (Log in | Sign up) */}
+          {step === 1 && (
+            <div style={modeSwitchTrackStyle}>
+              <button
                 type="button"
-                onClick={() => {
-                  setAuthTab("creator");
-                  setIsRegistering(true);
-                  setError("");
+                className="nhm-tactile"
+                onClick={() => switchMode("login", accountType)}
+                style={{
+                  ...modeSwitchBtnStyle,
+                  backgroundColor: mode === "login" ? "#27272a" : "transparent",
+                  color: mode === "login" ? "#f4f4f5" : "#a1a1aa",
+                  boxShadow: mode === "login" ? "0 2px 10px rgba(0, 0, 0, 0.35)" : "none"
                 }}
-                style={creatorPromptLink}
               >
-                Sign up as a Creator →
+                Log in
+              </button>
+              <button
+                type="button"
+                className="nhm-tactile"
+                onClick={() => switchMode("signup", accountType)}
+                style={{
+                  ...modeSwitchBtnStyle,
+                  backgroundColor: mode === "signup" ? "#27272a" : "transparent",
+                  color: mode === "signup" ? "#f4f4f5" : "#a1a1aa",
+                  boxShadow: mode === "signup" ? "0 2px 10px rgba(0, 0, 0, 0.35)" : "none"
+                }}
+              >
+                Sign up
               </button>
             </div>
           )}
 
-          {authTab === "creator" && (
-            <p style={{ fontSize: "14px", color: "#8e8e93", margin: "16px 0 0 0", textAlign: "center" }}>
-              Already registered as a creator?{" "}
-              <span 
-                onClick={() => { 
-                  setAuthTab("member"); 
-                  setIsRegistering(false); 
-                  setError(""); 
-                }} 
-                style={{ color: "var(--primary-color)", fontWeight: "700", cursor: "pointer" }}
+          {/* Account Type Role Pills during Sign up Step 1 */}
+          {mode === "signup" && step === 1 && (
+            <div style={rolePillsRowStyle}>
+              <button
+                type="button"
+                className="nhm-tactile"
+                onClick={() => {
+                  setAccountType("member");
+                  setError("");
+                }}
+                style={{
+                  ...rolePillStyle,
+                  borderColor:
+                    accountType === "member" ? "rgba(255, 255, 255, 0.3)" : "rgba(255, 255, 255, 0.08)",
+                  backgroundColor:
+                    accountType === "member" ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.03)",
+                  color: accountType === "member" ? "#f4f4f5" : "#a1a1aa"
+                }}
               >
-                Log in here
-              </span>
-            </p>
+                <UserCheck size={14} strokeWidth={2.2} />
+                <span>Fan / Member</span>
+              </button>
+              <button
+                type="button"
+                data-tap-accent="crimson"
+                className="nhm-tactile"
+                onClick={() => {
+                  setAccountType("creator");
+                  setError("");
+                }}
+                style={{
+                  ...rolePillStyle,
+                  borderColor:
+                    accountType === "creator" ? "rgba(225, 29, 72, 0.55)" : "rgba(255, 255, 255, 0.08)",
+                  backgroundColor:
+                    accountType === "creator" ? "rgba(225, 29, 72, 0.14)" : "rgba(255, 255, 255, 0.03)",
+                  color: accountType === "creator" ? "#ffe4e6" : "#a1a1aa"
+                }}
+              >
+                <Sparkles
+                  size={14}
+                  strokeWidth={2.2}
+                  color={accountType === "creator" ? "#fb7185" : "#a1a1aa"}
+                />
+                <span>Creator</span>
+              </button>
+            </div>
           )}
+
+          {/* Error Feedback */}
+          {error && (
+            <div style={errorBannerStyle}>
+              <AlertCircle size={16} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Google One-Tap / Sign-In Block */}
+          {shouldShowGoogle && (
+            <>
+              <div
+                ref={googleSignInRef}
+                id="googleSignInDiv"
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  minHeight: "44px"
+                }}
+              />
+              <div style={dividerRowStyle}>
+                <div style={dividerLineStyle} />
+                <span style={dividerLabelStyle}>
+                  {mode === "signup" ? "OR SIGN UP WITH EMAIL" : "OR"}
+                </span>
+                <div style={dividerLineStyle} />
+              </div>
+            </>
+          )}
+
+          {/* Auth Form */}
+          <form onSubmit={handleSubmit} style={formStackStyle}>
+            {(mode === "login" || step === 1) && (
+              <div
+                key={`step1-${mode}`}
+                style={{
+                  ...formStackStyle,
+                  animation: "nhmAuthSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+                }}
+              >
+                <AuthField
+                  label="Email address"
+                  type="email"
+                  autoComplete="email"
+                  value={formData.email}
+                  onChange={(e) => setFormData((p) => ({ ...p, email: e.target.value }))}
+                  required
+                />
+
+                <AuthField
+                  label={mode === "signup" ? "Create password" : "Password"}
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                  value={formData.password}
+                  onChange={(e) => setFormData((p) => ({ ...p, password: e.target.value }))}
+                  required
+                  rightIcon={
+                    <button
+                      type="button"
+                      className="nhm-tactile"
+                      onClick={() => setShowPassword((v) => !v)}
+                      style={eyeToggleStyle}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  }
+                />
+
+                {mode === "signup" && (
+                  <div style={passwordStrengthRowStyle}>
+                    <span
+                      style={{
+                        ...strengthDotStyle,
+                        backgroundColor:
+                          formData.password.length >= 6 ? "#34d399" : "rgba(255, 255, 255, 0.2)"
+                      }}
+                    >
+                      {formData.password.length >= 6 && <Check size={10} color="#09090b" strokeWidth={3} />}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "12.5px",
+                        fontWeight: "500",
+                        color: formData.password.length >= 6 ? "#6ee7b7" : "#71717a"
+                      }}
+                    >
+                      At least 6 characters
+                    </span>
+                  </div>
+                )}
+
+                {mode === "signup" ? (
+                  <button
+                    type="button"
+                    onClick={handleContinueStep1}
+                    disabled={!isStep1Valid}
+                    data-tap-accent="crimson"
+                    className="nhm-tactile"
+                    style={{
+                      ...primarySubmitBtnStyle,
+                      opacity: isStep1Valid ? 1 : 0.45,
+                      cursor: isStep1Valid ? "pointer" : "not-allowed"
+                    }}
+                  >
+                    <span>Continue</span>
+                    <ArrowRight size={17} strokeWidth={2.4} />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!canSubmitFinal}
+                    data-tap-accent="crimson"
+                    className="nhm-tactile"
+                    style={{
+                      ...primarySubmitBtnStyle,
+                      opacity: canSubmitFinal ? 1 : 0.45,
+                      cursor: canSubmitFinal ? "pointer" : "not-allowed"
+                    }}
+                  >
+                    {isLoading ? "Signing in..." : "Log in"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {isSignupStep2 && (
+              <div
+                key="signup-step2"
+                style={{
+                  ...formStackStyle,
+                  animation: "nhmAuthSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                }}
+              >
+                <div>
+                  <AuthField
+                    label="Username / Handle"
+                    prefix="@"
+                    value={formData.username}
+                    onChange={(e) => {
+                      const clean = normalizeUsernameInput(e.target.value)
+                        .replace(/[^a-zA-Z0-9_-]/g, "")
+                        .toLowerCase();
+                      setFormData((p) => ({ ...p, username: clean }));
+                    }}
+                    minLength={3}
+                    maxLength={30}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
+                    statusColor={usernameBorderColor}
+                  />
+                  <UsernameAvailabilityNotice
+                    status={usernameCheck.status}
+                    error={usernameCheck.error}
+                  />
+                </div>
+
+                {accountType === "creator" && (
+                  <>
+                    <AuthField
+                      label="Display / Stage Name"
+                      value={formData.display_name}
+                      onChange={(e) =>
+                        setFormData((p) => ({ ...p, display_name: e.target.value }))
+                      }
+                      maxLength={60}
+                      required
+                    />
+
+                    <NativeSelectSheet
+                      label="Creator Niche"
+                      title="Select Niche"
+                      floatingLabel={true}
+                      value={formData.creator_category}
+                      onChange={(nextVal) =>
+                        setFormData((p) => ({ ...p, creator_category: nextVal }))
+                      }
+                      options={CREATOR_CATEGORIES}
+                      triggerStyle={{
+                        width: "100%",
+                        background: "#18181b",
+                        border: "1.5px solid rgba(255, 255, 255, 0.1)",
+                        borderRadius: "13px",
+                        padding: "10px 14px",
+                        color: "#f4f4f5",
+                        fontSize: "15px",
+                        boxSizing: "border-box"
+                      }}
+                    />
+
+                    <AuthField
+                      label="Short Bio (optional)"
+                      value={formData.creator_bio}
+                      onChange={(e) =>
+                        setFormData((p) => ({ ...p, creator_bio: e.target.value }))
+                      }
+                      maxLength={300}
+                    />
+                  </>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!canSubmitFinal}
+                  data-tap-accent="crimson"
+                  className="nhm-tactile"
+                  style={{
+                    ...primarySubmitBtnStyle,
+                    opacity: canSubmitFinal ? 1 : 0.45,
+                    cursor: canSubmitFinal ? "pointer" : "not-allowed"
+                  }}
+                >
+                  {isLoading
+                    ? "Creating account..."
+                    : accountType === "creator"
+                      ? "Create Creator Account"
+                      : "Complete Sign up"}
+                </button>
+              </div>
+            )}
+          </form>
+
+          {/* Instagram-style Bottom Action Dock */}
+          <div style={bottomPromptDockStyle}>
+            {mode === "login" ? (
+              <>
+                <span style={{ color: "#a1a1aa", fontSize: "13.5px" }}>
+                  Don&apos;t have an account?{" "}
+                  <button
+                    type="button"
+                    className="nhm-tactile"
+                    onClick={() => switchMode("signup", "member")}
+                    style={inlineTextBtnStyle}
+                  >
+                    Sign up
+                  </button>
+                </span>
+
+                <button
+                  type="button"
+                  data-tap-accent="crimson"
+                  className="nhm-tactile"
+                  onClick={() => switchMode("signup", "creator")}
+                  style={creatorCalloutPillStyle}
+                >
+                  <Sparkles size={13} color="#fb7185" />
+                  <span>Want to earn from content? Sign up as Creator →</span>
+                </button>
+              </>
+            ) : (
+              <span style={{ color: "#a1a1aa", fontSize: "13.5px" }}>
+                Already have an account?{" "}
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => switchMode("login", "member")}
+                  style={inlineTextBtnStyle}
+                >
+                  Log in
+                </button>
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* LegalFooter inside a wrapper at the bottom */}
-        <div style={footerWrapperStyle}>
+        {/* Legal Footer */}
+        <div style={footerWrapStyle}>
           <LegalFooter />
         </div>
       </div>
 
       <style>{`
-        @keyframes spin { 100% { transform: rotate(360deg); } }
         @keyframes shake {
           0%, 100% { transform: translateX(0); }
           25% { transform: translateX(-4px); }
@@ -531,65 +867,327 @@ export default function AuthForm({ onLoginSuccess, onClose }) {
   );
 }
 
-// 🖌 STYLES
-const loginContainerStyle = { height: "100dvh", background: "var(--bg-color)", display: "flex", flexDirection: "column", overflow: "hidden", position: "fixed", width: "100%", zIndex: 1000050, top: 0, left: 0 };
-const topBarStyle = { width: "100%", height: "60px", display: "flex", alignItems: "center", padding: "0 20px", position: "absolute", top: "env(safe-area-inset-top)", left: 0, zIndex: 10 };
-const closeButtonStyle = { background: "rgba(255,255,255,0.1)", border: "none", width: "36px", height: "36px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" };
-
-const errorContainerStyle = { minHeight: "44px", width: "100%", display: "flex", alignItems: "center", marginBottom: "8px" };
-const errorBannerStyle = { background: "rgba(255, 59, 48, 0.1)", color: "#ff3b30", padding: "10px 14px", borderRadius: "12px", fontSize: "13px", fontWeight: "500", display: "flex", alignItems: "center", gap: "8px", width: "100%", border: "1px solid rgba(255, 59, 48, 0.2)", animation: "shake 0.3s ease-in-out" };
-const contentWrapper = { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", width: "100%", overflowY: "auto", paddingTop: "50px" };
-const innerContainer = { width: "100%", maxWidth: "360px", display: "flex", flexDirection: "column", alignItems: "center", padding: "16px 20px", marginTop: "auto" };
-const footerWrapperStyle = { width: "100%", marginTop: "auto" };
-const logoStyle = { fontSize: "20px", marginBottom: "16px", color: "#d4d4d8", fontWeight: "900", letterSpacing: "-1px" };
-
-const tabSwitcherContainer = {
-  display: "flex",
+const backdropContainerStyle = {
+  position: "fixed",
+  inset: 0,
   width: "100%",
-  backgroundColor: "#16181c",
-  padding: "4px",
-  borderRadius: "30px",
-  border: "1px solid rgba(255,255,255,0.08)",
-  marginBottom: "16px"
+  height: "100dvh",
+  backgroundColor: "#09090b",
+  zIndex: 1000050,
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden"
 };
 
-const tabSwitcherButton = {
-  flex: 1,
-  padding: "9px 0",
-  borderRadius: "26px",
+const auroraTopGlowStyle = {
+  position: "fixed",
+  inset: 0,
+  pointerEvents: "none",
+  background:
+    "radial-gradient(ellipse 85% 48% at 50% -6%, rgba(225, 29, 72, 0.2) 0%, rgba(225, 29, 72, 0.05) 42%, transparent 72%)",
+  zIndex: 0
+};
+
+const auroraBottomGlowStyle = {
+  position: "fixed",
+  inset: 0,
+  pointerEvents: "none",
+  background:
+    "radial-gradient(circle at 88% 92%, rgba(56, 189, 248, 0.06) 0%, transparent 52%)",
+  zIndex: 0
+};
+
+const topNavBarStyle = {
+  position: "relative",
+  zIndex: 2,
+  width: "100%",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  padding: "max(10px, env(safe-area-inset-top)) 10px 4px",
+  minHeight: "56px",
+  boxSizing: "border-box"
+};
+
+const navEdgeSlotStyle = {
+  width: "48px",
+  height: "48px",
+  display: "flex",
+  alignItems: "center"
+};
+
+const navIconBtnStyle = {
+  width: "48px",
+  height: "48px",
+  borderRadius: "50%",
   border: "none",
-  fontSize: "13px",
+  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer"
+};
+
+const progressWrapperStyle = {
+  flex: 1,
+  maxWidth: "170px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: "5px"
+};
+
+const progressTrackRowStyle = {
+  width: "100%",
+  display: "flex",
+  gap: "6px"
+};
+
+const progressSegmentStyle = {
+  flex: 1,
+  height: "3px",
+  borderRadius: "999px",
+  transition: "background 0.25s ease"
+};
+
+const progressCaptionStyle = {
+  fontSize: "11px",
+  fontWeight: "600",
+  color: "#71717a",
+  letterSpacing: "0.02em"
+};
+
+const scrollShellStyle = {
+  position: "relative",
+  zIndex: 1,
+  flex: 1,
+  width: "100%",
+  overflowY: "auto",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  padding: "4px 0 max(16px, env(safe-area-inset-bottom))"
+};
+
+const authCardStyle = {
+  width: "100%",
+  maxWidth: "408px",
+  display: "flex",
+  flexDirection: "column",
+  boxSizing: "border-box",
+  margin: "auto 0"
+};
+
+const brandHeaderStyle = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  textAlign: "center",
+  marginBottom: "18px"
+};
+
+const brandIconBadgeStyle = {
+  width: "44px",
+  height: "44px",
+  borderRadius: "14px",
+  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  marginBottom: "10px",
+  boxShadow: "0 8px 24px rgba(225, 29, 72, 0.18)"
+};
+
+const wordmarkStyle = {
+  fontSize: "18px",
+  fontWeight: "900",
+  letterSpacing: "-0.5px",
+  color: "#f4f4f5",
+  marginBottom: "6px"
+};
+
+const headlineStyle = {
+  margin: 0,
+  fontSize: "23px",
+  fontWeight: "800",
+  letterSpacing: "-0.02em",
+  color: "#ffffff"
+};
+
+const subheadlineStyle = {
+  margin: "5px 0 0",
+  fontSize: "13.5px",
+  color: "#a1a1aa",
+  lineHeight: "1.45",
+  maxWidth: "310px"
+};
+
+const modeSwitchTrackStyle = {
+  display: "flex",
+  padding: "4px",
+  borderRadius: "14px",
+  backgroundColor: "rgba(255, 255, 255, 0.05)",
+  border: "1px solid rgba(255, 255, 255, 0.07)",
+  marginBottom: "14px"
+};
+
+const modeSwitchBtnStyle = {
+  flex: 1,
+  padding: "10px 0",
+  borderRadius: "10px",
+  border: "none",
+  fontSize: "14px",
+  fontWeight: "700",
   cursor: "pointer",
   transition: "all 0.2s ease"
 };
 
-const formStyle = { width: "100%", display: "flex", flexDirection: "column", gap: "10px" }; 
-const loginButtonStyle = { color: "#d4d4d8", border: "none", borderRadius: "30px", padding: "16px", fontSize: "15px", fontWeight: "800", marginTop: "8px", cursor: "pointer", transition: "opacity 0.2s" };
-const eyeButtonStyle = { background: "none", border: "none", color: "#666", display: "flex", cursor: "pointer", padding: "5px" };
-const dividerContainer = { width: "100%", display: "flex", alignItems: "center", margin: "16px 0 14px 0", gap: "15px" };
-const line = { flex: 1, height: "1px", background: "#262626" };
-const orText = { color: "#8e8e8e", fontSize: "13px", fontWeight: "600" };
+const rolePillsRowStyle = {
+  display: "flex",
+  gap: "8px",
+  marginBottom: "14px"
+};
 
-const creatorPromptBox = {
+const rolePillStyle = {
+  flex: 1,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "6px",
+  padding: "9px 10px",
+  borderRadius: "11px",
+  border: "1px solid",
+  fontSize: "13px",
+  fontWeight: "600",
+  cursor: "pointer",
+  transition: "all 0.18s ease"
+};
+
+const errorBannerStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "8px",
+  padding: "11px 13px",
+  borderRadius: "12px",
+  backgroundColor: "rgba(244, 63, 94, 0.14)",
+  border: "1px solid rgba(244, 63, 94, 0.35)",
+  color: "#fda4af",
+  fontSize: "13px",
+  fontWeight: "600",
+  marginBottom: "12px",
+  animation: "shake 0.3s ease-in-out"
+};
+
+const dividerRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "12px",
+  margin: "14px 0"
+};
+
+const dividerLineStyle = {
+  flex: 1,
+  height: "1px",
+  backgroundColor: "rgba(255, 255, 255, 0.09)"
+};
+
+const dividerLabelStyle = {
+  fontSize: "11px",
+  fontWeight: "700",
+  color: "#71717a",
+  letterSpacing: "0.06em"
+};
+
+const formStackStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "11px",
+  width: "100%"
+};
+
+const eyeToggleStyle = {
+  background: "none",
+  border: "none",
+  color: "#a1a1aa",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  padding: "6px"
+};
+
+const passwordStrengthRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "7px",
+  paddingLeft: "2px"
+};
+
+const strengthDotStyle = {
+  width: "16px",
+  height: "16px",
+  borderRadius: "50%",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  transition: "background-color 0.2s ease"
+};
+
+const primarySubmitBtnStyle = {
+  width: "100%",
+  height: "48px",
+  marginTop: "4px",
+  borderRadius: "13px",
+  border: "none",
+  background: "linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)",
+  color: "#ffffff",
+  fontSize: "15px",
+  fontWeight: "700",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  marginTop: "20px",
-  padding: "10px 14px",
-  borderRadius: "20px",
-  backgroundColor: "rgba(255,255,255,0.04)",
-  border: "1px solid rgba(255,255,255,0.08)",
-  width: "100%",
-  boxSizing: "border-box"
+  boxShadow: "0 8px 24px rgba(225, 29, 72, 0.28)"
 };
 
-const creatorPromptLink = {
+const bottomPromptDockStyle = {
+  marginTop: "18px",
+  paddingTop: "16px",
+  borderTop: "1px solid rgba(255, 255, 255, 0.07)",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: "10px",
+  textAlign: "center"
+};
+
+const inlineTextBtnStyle = {
   background: "none",
   border: "none",
-  color: "var(--primary-color)",
-  fontSize: "13px",
+  padding: 0,
+  color: "#fb7185",
+  fontSize: "13.5px",
   fontWeight: "700",
-  cursor: "pointer",
-  padding: 0
+  cursor: "pointer"
+};
+
+const creatorCalloutPillStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "6px",
+  padding: "8px 14px",
+  borderRadius: "999px",
+  backgroundColor: "rgba(255, 255, 255, 0.04)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  color: "#d4d4d8",
+  fontSize: "12.5px",
+  fontWeight: "600",
+  cursor: "pointer"
+};
+
+const footerWrapStyle = {
+  width: "100%",
+  marginTop: "8px"
 };

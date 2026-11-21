@@ -157,7 +157,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const [canModify, setCanModify] = useState(false); 
   const lastTapRef = useRef(0);
   const tapTimeoutRef = useRef(null);
-  const [showHeartBurst, setShowHeartBurst] = useState(false);
+  const videoWrapperRef = useRef(null);
+  const [heartBursts, setHeartBursts] = useState([]);
+  const [playbackFlash, setPlaybackFlash] = useState(null); // null | "play" | "pause"
+  const [likePopping, setLikePopping] = useState(false);
+  const [savePopping, setSavePopping] = useState(false);
   const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
   const [activeCaption, setActiveCaption] = useState(video?.caption || "");
 
@@ -852,6 +856,19 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     setShowMenu(false); 
   };
 
+  const spawnHeartBurstAt = (e) => {
+    const rect = videoWrapperRef.current?.getBoundingClientRect?.();
+    const hasCoords = rect && e && typeof e.clientX === "number" && e.clientX > 0;
+    const x = hasCoords ? `${Math.round(e.clientX - rect.left)}px` : "50%";
+    const y = hasCoords ? `${Math.round(e.clientY - rect.top)}px` : "50%";
+    const tilt = `${Math.round(Math.random() * 26 - 13)}deg`;
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setHeartBursts((prev) => [...prev.slice(-4), { id, x, y, tilt }]);
+    setTimeout(() => {
+      setHeartBursts((prev) => prev.filter((b) => b.id !== id));
+    }, 820);
+  };
+
   const handleStageTap = (e) => {
     e.stopPropagation();
     const now = Date.now();
@@ -860,9 +877,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       lastTapRef.current = 0;
       if (!isLiked) {
         handleLike(e);
+      } else {
+        setLikePopping(true);
+        setTimeout(() => setLikePopping(false), 380);
       }
-      setShowHeartBurst(true);
-      setTimeout(() => setShowHeartBurst(false), 850);
+      spawnHeartBurstAt(e);
     } else {
       lastTapRef.current = now;
       tapTimeoutRef.current = setTimeout(() => {
@@ -874,8 +893,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const handleTogglePlay = (e) => {
     e.stopPropagation();
     if (videoRef.current) {
-      if (isPlaying) videoRef.current.pause();
-      else videoRef.current.play().catch(() => {});
+      if (isPlaying) {
+        videoRef.current.pause();
+        setPlaybackFlash("pause");
+      } else {
+        videoRef.current.play().catch(() => {});
+        setPlaybackFlash("play");
+      }
+      setTimeout(() => setPlaybackFlash(null), 520);
     }
   };
 
@@ -1375,11 +1400,56 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       )}
 
       <div style={stageStyle} onClick={(e) => e.stopPropagation()}>
-        <div onClick={adState === "finished" ? handleStageTap : undefined} style={videoWrapperStyle}>
-          {/* Double Tap Heart Burst Animation */}
-          {showHeartBurst && (
-            <div style={centerHeartBurstStyle}>
-              <Heart size={88} fill="#f91880" color="#f91880" className="heart-burst-anim" />
+        <div ref={videoWrapperRef} onClick={adState === "finished" ? handleStageTap : undefined} style={videoWrapperStyle}>
+          {/* Coordinate-Exact Double-Tap Vanishing Heart Bursts */}
+          {heartBursts.map((burst) => (
+            <div
+              key={burst.id}
+              style={{
+                position: "absolute",
+                left: burst.x,
+                top: burst.y,
+                zIndex: 10010,
+                pointerEvents: "none",
+                "--tilt": burst.tilt,
+                animation: "nhmHeartBurstAtTap 800ms cubic-bezier(0.16, 1, 0.3, 1) forwards"
+              }}
+            >
+              <Heart
+                size={90}
+                fill="#f43f5e"
+                color="#f43f5e"
+                style={{ filter: "drop-shadow(0 8px 24px rgba(244, 63, 94, 0.65))" }}
+              />
+            </div>
+          ))}
+
+          {/* Transient Play/Pause Vanishing Center Feedback */}
+          {playbackFlash && (
+            <div
+              style={{
+                position: "absolute",
+                left: "50%",
+                top: "50%",
+                width: "66px",
+                height: "66px",
+                borderRadius: "50%",
+                backgroundColor: "rgba(9, 9, 11, 0.62)",
+                backdropFilter: "blur(8px)",
+                border: "1px solid rgba(255, 255, 255, 0.16)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 10010,
+                pointerEvents: "none",
+                animation: "nhmControlFlash 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards"
+              }}
+            >
+              {playbackFlash === "pause" ? (
+                <Pause size={28} fill="#f4f4f5" color="#f4f4f5" />
+              ) : (
+                <Play size={28} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "3px" }} />
+              )}
             </div>
           )}
 
@@ -1754,7 +1824,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               <div style={{ ...bottomGradientStyle, opacity: showControls ? 1 : 0 }} />
 
               <div 
-                style={{ ...bottomUIWrapper, opacity: showControls ? 1 : 0, pointerEvents: showControls ? "auto" : "none" }}
+                style={{
+                  ...bottomUIWrapper,
+                  opacity: showControls ? 1 : 0,
+                  transform: showControls ? "translateY(0)" : "translateY(8px)",
+                  pointerEvents: showControls ? "auto" : "none"
+                }}
                 onClick={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1885,40 +1960,68 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                       <Eye size={20} color="#d4d4d8" />
                       <span>{Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0))}</span>
                    </div>
-                   <button 
-                     style={engagementBtnStyle} 
-                     onClick={handleLike}
-                     onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                     onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                   >
-                      <Heart size={21} fill={isLiked ? "#f91880" : "none"} color={isLiked ? "#f91880" : "#d4d4d8"} />
-                      <span>{likesCount > 0 ? likesCount : 'Like'}</span>
-                   </button>
-                   <button 
-                     style={engagementBtnStyle} 
-                     onClick={handleCommentClick}
-                     onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                     onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                   >
-                      <MessageCircle size={21} color="#d4d4d8" />
-                      <span>{commentsCount > 0 ? commentsCount : 'Reply'}</span>
-                   </button>
-                   <button 
-                     style={engagementBtnStyle} 
-                     onClick={handleSaveToProfile}
-                     onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                     onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                   >
-                      <Bookmark size={21} fill={isSaved ? "var(--primary-color)" : "none"} color={isSaved ? "var(--primary-color)" : "#d4d4d8"} />
-                      <span>{savesCount > 0 ? savesCount : 'Save'}</span>
-                   </button>
-                    {!isPremium && (
-                      <button 
-                        style={engagementBtnStyle} 
-                        onClick={handleShare}
-                        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                      >
+                    <button 
+                      className="nhm-tactile nhm-heart-btn"
+                      data-tap-accent="crimson"
+                      style={engagementBtnStyle} 
+                      onClick={(e) => {
+                        if (!isLiked) {
+                          setLikePopping(true);
+                          setTimeout(() => setLikePopping(false), 380);
+                        }
+                        handleLike(e);
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
+                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                    >
+                       <Heart
+                         size={21}
+                         fill={isLiked ? "#f91880" : "none"}
+                         color={isLiked ? "#f91880" : "#d4d4d8"}
+                         className={likePopping ? "nhm-icon-pop" : undefined}
+                       />
+                       <span>{likesCount > 0 ? likesCount : 'Like'}</span>
+                    </button>
+                    <button 
+                      className="nhm-tactile"
+                      style={engagementBtnStyle} 
+                      onClick={handleCommentClick}
+                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
+                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                    >
+                       <MessageCircle size={21} color="#d4d4d8" />
+                       <span>{commentsCount > 0 ? commentsCount : 'Reply'}</span>
+                    </button>
+                    <button 
+                      className="nhm-tactile"
+                      data-tap-accent="crimson"
+                      style={engagementBtnStyle} 
+                      onClick={(e) => {
+                        if (!isSaved) {
+                          setSavePopping(true);
+                          setTimeout(() => setSavePopping(false), 380);
+                        }
+                        handleSaveToProfile(e);
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
+                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                    >
+                       <Bookmark
+                         size={21}
+                         fill={isSaved ? "var(--primary-color)" : "none"}
+                         color={isSaved ? "var(--primary-color)" : "#d4d4d8"}
+                         className={savePopping ? "nhm-icon-pop" : undefined}
+                       />
+                       <span>{savesCount > 0 ? savesCount : 'Save'}</span>
+                    </button>
+                     {!isPremium && (
+                       <button 
+                         className="nhm-tactile"
+                         style={engagementBtnStyle} 
+                         onClick={handleShare}
+                         onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
+                         onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                       >
                          {copied ? <Check size={21} color="#f4f4f5" /> : <Share2 size={21} color="#d4d4d8" />}
                          <span>{sharesCount > 0 ? sharesCount : 'Share'}</span>
                       </button>
@@ -2261,7 +2364,7 @@ const bottomUIWrapper = {
   zIndex: 10002, 
   display: "flex", 
   flexDirection: "column", 
-  transition: "opacity 0.2s ease" 
+  transition: "opacity 0.25s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)" 
 };
 
 const bottomControlsAreaStyle = {

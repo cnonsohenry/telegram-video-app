@@ -14,7 +14,7 @@ import {
  * Shared availability indicator for username inputs across Settings and Edit Profile.
  */
 export const UsernameAvailabilityNotice = ({ status, error }) => {
-  if (status === "unchanged") {
+  if (status === "unchanged" || status === "idle") {
     return (
       <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "6px" }}>
         3–30 characters. Letters, numbers, underscores, and hyphens.

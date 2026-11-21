@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react"
 import { createPortal } from "react-dom";
 import AppToast from "./components/AppToast";
 import DirectMessageIcon from "./components/DirectMessageIcon";
+import TapLiveEffect from "./components/TapLiveEffect";
 import { useAdZapper } from "./hooks/useAdZapper";
 import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
 
@@ -118,6 +119,7 @@ export default function App() {
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authModalConfig, setAuthModalConfig] = useState({ mode: "login", accountType: "member" });
   const showAuthModalRef = useRef(false);
 
   useEffect(() => {
@@ -726,7 +728,11 @@ export default function App() {
         }
       }
     } catch (e) {}
-    const handleOpenAuthModal = () => {
+    const handleOpenAuthModal = (e) => {
+      setAuthModalConfig({
+        mode: e?.detail?.mode === "signup" ? "signup" : "login",
+        accountType: e?.detail?.accountType === "creator" ? "creator" : "member"
+      });
       setShowAuthModal(true);
     };
     const handleOpenMessagesEvent = (e) => {
@@ -1611,6 +1617,7 @@ export default function App() {
           transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease"
         }}>
           <button 
+            className="nhm-tactile"
             onClick={() => handleTabSwitch("home")} 
             style={{...btnStyle, color: activeTab === 'home' ? '#f4f4f5' : '#71717a'}}
           >
@@ -1619,6 +1626,7 @@ export default function App() {
           </button>
 
           <button 
+            className="nhm-tactile"
             onClick={() => handleTabSwitch("explore")} 
             style={{...btnStyle, color: activeTab === 'explore' ? '#d4d4d8' : '#71717a'}}
           >
@@ -1627,6 +1635,7 @@ export default function App() {
           </button>
 
           <button 
+            className="nhm-tactile"
             onClick={() => {
               if (!isLoggedIn) {
                 promptLogin("message");
@@ -1665,6 +1674,7 @@ export default function App() {
           </button>
 
           <button 
+            className="nhm-tactile"
             onClick={() => handleTabSwitch("profile")} 
             style={{...btnStyle, color: activeTab === 'profile' ? '#d4d4d8' : '#71717a'}}
           >
@@ -1699,6 +1709,7 @@ export default function App() {
 
           {user?.role === 'admin' && (
             <button 
+              className="nhm-tactile"
               onClick={() => handleTabSwitch("admin")} 
               style={{...btnStyle, color: activeTab === 'admin' ? '#d4d4d8' : '#71717a'}}
             >
@@ -1837,8 +1848,12 @@ export default function App() {
           isOpen={Boolean(loginPromptAction)} 
           action={loginPromptAction || "continue"} 
           onClose={() => setLoginPromptAction(null)} 
-          onLogin={() => {
+          onLogin={(preferredMode = "login") => {
             setLoginPromptAction(null);
+            setAuthModalConfig({
+              mode: preferredMode === "signup" ? "signup" : "login",
+              accountType: "member"
+            });
             setShowAuthModal(true);
           }} 
         />
@@ -1865,6 +1880,8 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <AuthForm 
+                initialMode={authModalConfig.mode}
+                initialAccountType={authModalConfig.accountType}
                 onLoginSuccess={(u, t) => {
                   onLoginSuccess(u, t);
                   handleCloseAuthModal();
@@ -1876,6 +1893,8 @@ export default function App() {
           )
         )}
       </Suspense>
+
+      <TapLiveEffect />
       
     </div>
   );

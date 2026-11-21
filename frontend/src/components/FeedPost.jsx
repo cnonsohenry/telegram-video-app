@@ -373,6 +373,8 @@ function FeedPost({
   
   const [likesCount, setLikesCount] = useState(Number(video.likes_count || 0));
   const [isLiked, setIsLiked] = useState(false);
+  const [likePopping, setLikePopping] = useState(false);
+  const [savePopping, setSavePopping] = useState(false);
   
   const [savesCount, setSavesCount] = useState(Number(video.saves_count || 0));
   const [isSaved, setIsSaved] = useState(false);
@@ -683,8 +685,13 @@ function FeedPost({
     const token = localStorage.getItem("token");
     if (!token) return promptLogin("like");
 
-    setIsLiked(!isLiked);
+    const nextLiked = !isLiked;
+    setIsLiked(nextLiked);
     setLikesCount(prev => isLiked ? Math.max(0, prev - 1) : prev + 1);
+    if (nextLiked) {
+      setLikePopping(true);
+      setTimeout(() => setLikePopping(false), 380);
+    }
 
     try {
       await fetch(`${APP_CONFIG.apiUrl}/api/interactions/like`, {
@@ -700,8 +707,13 @@ function FeedPost({
     const token = localStorage.getItem("token");
     if (!token) return promptLogin("save");
 
-    setIsSaved(!isSaved);
+    const nextSaved = !isSaved;
+    setIsSaved(nextSaved);
     setSavesCount(prev => isSaved ? Math.max(0, prev - 1) : prev + 1);
+    if (nextSaved) {
+      setSavePopping(true);
+      setTimeout(() => setSavePopping(false), 380);
+    }
 
     try {
       await fetch(`${APP_CONFIG.apiUrl}/api/interactions/save`, {
@@ -1257,22 +1269,40 @@ function FeedPost({
               <span>{Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0))}</span>
             </div>
             
-            <div style={actionItemStyle} onClick={handleCommentClick}>
+            <div className="nhm-tactile" style={actionItemStyle} onClick={handleCommentClick}>
               <MessageCircle size={18} />
               <span>{commentsCount > 0 ? commentsCount : ''}</span>
             </div>
 
-            <div style={{ ...actionItemStyle, color: isLiked ? "#f91880" : "#71767b" }} onClick={handleLike}>
-              <Heart size={18} fill={isLiked ? "#f91880" : "none"} />
+            <div
+              className="nhm-tactile nhm-heart-btn"
+              data-tap-accent="crimson"
+              style={{ ...actionItemStyle, color: isLiked ? "#f91880" : "#71767b" }}
+              onClick={handleLike}
+            >
+              <Heart
+                size={18}
+                fill={isLiked ? "#f91880" : "none"}
+                className={likePopping ? "nhm-icon-pop" : undefined}
+              />
               <span>{likesCount > 0 ? likesCount : ''}</span>
             </div>
 
-            <div style={{ ...actionItemStyle, color: isSaved ? "#d4d4d8" : "#71767b" }} onClick={handleSave}>
-              <Bookmark size={18} fill={isSaved ? "#d4d4d8" : "none"} />
+            <div
+              className="nhm-tactile"
+              data-tap-accent="crimson"
+              style={{ ...actionItemStyle, color: isSaved ? "#d4d4d8" : "#71767b" }}
+              onClick={handleSave}
+            >
+              <Bookmark
+                size={18}
+                fill={isSaved ? "#d4d4d8" : "none"}
+                className={savePopping ? "nhm-icon-pop" : undefined}
+              />
               <span>{savesCount > 0 ? savesCount : ''}</span>
             </div>
 
-            <div style={actionItemStyle} onClick={handleShare}>
+            <div className="nhm-tactile" style={actionItemStyle} onClick={handleShare}>
               <Share2 size={18} />
               <span>{sharesCount > 0 ? sharesCount : ''}</span>
             </div>

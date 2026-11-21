@@ -132,6 +132,18 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         }} 
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Contextual Subtle Ambient Gradient Glow */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            borderRadius: "inherit",
+            pointerEvents: "none",
+            background: `radial-gradient(ellipse 80% 45% at 50% 0%, ${config.iconBg}, transparent 70%)`
+          }}
+          aria-hidden="true"
+        />
+
         {/* Mobile Top Drag Handle Indicator */}
         {!isDesktop && (
           <div style={dragHandleWrapper}>
@@ -140,13 +152,15 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         )}
 
         <button 
+          type="button"
+          className="nhm-tactile"
           onClick={handleSafeClose}
           style={closeBtnStyle}
           aria-label="Close"
           onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
           onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.06)"}
         >
-          <X size={17} color="#a1a1aa" />
+          <X size={18} color="#a1a1aa" />
         </button>
 
         <div style={{
@@ -178,23 +192,49 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         <div style={actionsContainerStyle}>
           <button 
             type="button" 
+            data-tap-accent="crimson"
+            className="nhm-tactile"
             onClick={() => {
               if (typeof handleSafeClose?.transition === "function") {
                 handleSafeClose.transition("authModal");
               }
               if (onClose) onClose();
-              if (onLogin) onLogin();
+              if (onLogin) onLogin("signup");
             }}
             style={primaryBtnStyle}
-            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#ffffff"}
-            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#f4f4f5"}
           >
-            <span>Sign In / Create Account</span>
+            <span>Create Free Account</span>
             <ArrowRight size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="nhm-tactile"
+            onClick={() => {
+              if (typeof handleSafeClose?.transition === "function") {
+                handleSafeClose.transition("authModal");
+              }
+              if (onClose) onClose();
+              if (onLogin) onLogin("login");
+            }}
+            style={{
+              width: "100%",
+              backgroundColor: "#27272a",
+              color: "#f4f4f5",
+              border: "1px solid rgba(255, 255, 255, 0.08)",
+              borderRadius: "14px",
+              padding: "13px 18px",
+              fontSize: "14px",
+              fontWeight: "600",
+              cursor: "pointer"
+            }}
+          >
+            I already have an account · Log in
           </button>
 
           <button 
             type="button" 
+            className="nhm-tactile"
             onClick={handleSafeClose}
             style={secondaryBtnStyle}
             onMouseEnter={(e) => e.currentTarget.style.color = "#f4f4f5"}
@@ -266,13 +306,13 @@ const dragHandlePill = {
 
 const closeBtnStyle = {
   position: "absolute",
-  top: "16px",
-  right: "16px",
+  top: "12px",
+  right: "12px",
   background: "rgba(255, 255, 255, 0.06)",
   border: "none",
   borderRadius: "50%",
-  width: "30px",
-  height: "30px",
+  width: "44px",
+  height: "44px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -337,19 +377,19 @@ const actionsContainerStyle = {
 
 const primaryBtnStyle = {
   width: "100%",
-  padding: "13px",
-  borderRadius: "9999px",
+  padding: "14px",
+  borderRadius: "13px",
   border: "none",
-  background: "#f4f4f5",
-  color: "#09090b",
-  fontSize: "14px",
+  background: "linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)",
+  color: "#ffffff",
+  fontSize: "14.5px",
   fontWeight: "700",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.25)",
+  boxShadow: "0 8px 22px rgba(225, 29, 72, 0.28)",
   transition: "all 0.15s ease"
 };
 
