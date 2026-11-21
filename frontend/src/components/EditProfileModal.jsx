@@ -12,9 +12,17 @@ import {
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
+import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { showToast } from "../utils/toast";
 import MediaPickerSheet from "./MediaPickerSheet";
+import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
+import {
+  normalizeUsernameInput,
+  syncAfterUsernameChange,
+  updateAccountUsername,
+  validateUsernameFormat
+} from "../utils/accountSecurity";
 
 const BANNER_PRESETS = [
   { label: "Luxury Noir", url: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80" },
@@ -33,6 +41,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   );
 
   const [displayName, setDisplayName] = useState(user?.display_name || user?.username || "");
+  const [username, setUsername] = useState(user?.username || "");
   const [bio, setBio] = useState(user?.creator_bio || "");
   const [category, setCategory] = useState(
     user?.creator_category || (user?.is_creator ? "Model & Creator" : "Community Member")
@@ -63,8 +72,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
 
   const activeBanner = customBanner.trim() || bannerUrl;
   const activeLinksCount = [website, instagram, twitter, telegram].filter(
-    (v) => String(v || "").trim().length > 0
+    (x) => x && x.trim().length > 0
   ).length;
+  const cleanUsername = normalizeUsernameInput(username);
+  const originalUsername = normalizeUsernameInput(user?.username || "");
+  const isUsernameChanged = cleanUsername !== originalUsername;
+  const usernameCheck = useUsernameAvailability(username, user?.username || "", !subView);
 
   const handleImageUpload = async (file, folder, field) => {
     if (!file) return;
@@ -117,12 +130,37 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
       setError("Display name cannot be empty");
       return;
     }
+    if (isUsernameChanged) {
+      const formatCheck = validateUsernameFormat(cleanUsername);
+      if (!formatCheck.valid) {
+        setError(formatCheck.error);
+        return;
+      }
+      if (usernameCheck.status === "checking") {
+        setError("Checking username availability. Please wait a moment.");
+        return;
+      }
+      if (usernameCheck.status === "taken") {
+        setError(usernameCheck.error || "Username is already taken.");
+        return;
+      }
+    }
     setIsLoading(true);
     setError("");
 
     try {
       const token = localStorage.getItem("token");
       if (!token) throw new Error("Authentication required");
+
+      let updatedUsernameUser = null;
+      if (isUsernameChanged) {
+        const unameData = await updateAccountUsername(cleanUsername);
+        if (unameData?.user) {
+          updatedUsernameUser = unameData.user;
+          syncAfterUsernameChange(updatedUsernameUser);
+          onUpdateSuccess?.({ ...(user || {}), ...updatedUsernameUser });
+        }
+      }
 
       const finalBanner = customBanner.trim() ? customBanner.trim() : bannerUrl;
 
@@ -170,15 +208,26 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
         }
       } catch (_) {}
 
+      const mergedUser = {
+        ...(updatedUsernameUser || {}),
+        ...data.user,
+        ...(updatedUsernameUser?.username ? { username: updatedUsernameUser.username } : {}),
+        settings: updatedSettings
+      };
+
+      if (updatedUsernameUser) {
+        syncAfterUsernameChange(mergedUser);
+      }
+
       if (onUpdateSuccess) {
-        onUpdateSuccess({ ...data.user, settings: updatedSettings });
+        onUpdateSuccess(mergedUser);
       }
       window.dispatchEvent(
         new CustomEvent("userAvatarUpdated", {
           detail: {
-            userId: data.user?.id || user?.id,
-            username: data.user?.username || user?.username,
-            avatarUrl: data.user?.avatar_url || avatarUrl
+            userId: mergedUser?.id || user?.id,
+            username: mergedUser?.username || user?.username,
+            avatarUrl: mergedUser?.avatar_url || avatarUrl
           }
         })
       );
@@ -339,6 +388,30 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                     onChange={(e) => setDisplayName(e.target.value)}
                     style={openInputStyle}
                   />
+                </OpenField>
+
+                <OpenField label="Username">
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span style={{ color: "#71717a", fontWeight: "700", fontSize: "15.5px" }}>@</span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={30}
+                      placeholder="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value.replace(/\s+/g, ""))}
+                      style={openInputStyle}
+                    />
+                  </div>
+                  {isUsernameChanged && (
+                    <UsernameAvailabilityNotice
+                      status={usernameCheck.status}
+                      error={usernameCheck.error}
+                    />
+                  )}
                 </OpenField>
 
                 <OpenField

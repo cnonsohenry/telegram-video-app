@@ -34,6 +34,7 @@ import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { showToast, promptEmailVerification, openShareSheet, showConfirm } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import { notifyPlaybackPrefsChanged, getAuthAndViewerHeaders } from "../utils/viewer";
+import AccountSecurityModals from "./AccountSecurityModals";
 
 // IMPORT CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
@@ -54,6 +55,12 @@ export default function SettingsView({
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [activeSubView, setActiveSubView] = useState(null); // 'account' | 'privacy' | 'notifications' | 'media' | 'subscriptions' | 'about'
+  const [accountModalType, setAccountModalType] = useState(null); // null | 'username' | 'password'
+  const handleCloseAccountModal = useModalHistory(
+    Boolean(accountModalType),
+    () => setAccountModalType(null),
+    "settingsAccountEdit"
+  );
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
@@ -302,11 +309,32 @@ export default function SettingsView({
       {
         id: "account",
         title: "Account details",
-        subtitle: "Your account · Username, email verification, user ID",
-        keywords: "account details username email verify telegram id security status",
+        subtitle: "Your account · Username, password, email verification, user ID",
+        keywords: "account details username password email verify telegram id security status",
         icon: User,
         suggested: true,
         action: () => openSubViewFromSearch("account")
+      },
+      {
+        id: "change_username",
+        title: "Change username",
+        subtitle: `@${user?.username || "user"} · Update your unique @handle and profile link`,
+        keywords: "change username edit rename handle profile url @",
+        icon: Edit3,
+        suggested: false,
+        action: () => runDirectActionFromSearch(() => setAccountModalType("username"), "settingsAccountEdit")
+      },
+      {
+        id: "change_password",
+        title: user?.has_password === false ? "Set account password" : "Change password",
+        subtitle:
+          user?.has_password === false
+            ? "Account security · Add an email login password"
+            : "Account security · Update your login password",
+        keywords: "change set update password security login auth credentials",
+        icon: Lock,
+        suggested: false,
+        action: () => runDirectActionFromSearch(() => setAccountModalType("password"), "settingsAccountEdit")
       },
       {
         id: "notifications",
@@ -491,6 +519,7 @@ export default function SettingsView({
     user?.is_creator,
     user?.kyc_status,
     user?.username,
+    user?.has_password,
     creatorStats?.subscribers,
     cacheSize
   ]);
@@ -598,7 +627,7 @@ export default function SettingsView({
                     )}
                   </div>
                   <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", fontWeight: "500" }}>
-                    @{user?.username || "user"} · Account details & verification
+                    @{user?.username || "user"} · Username, password & verification
                   </div>
                 </div>
                 <ChevronRight size={19} strokeWidth={2.3} color="#71717a" />
@@ -769,7 +798,38 @@ export default function SettingsView({
                   <DetailRow
                     label="Username"
                     value={`@${user?.username || "user"}`}
-                    onCopy={() => handleCopyText(user?.username || "", "Username")}
+                    rightIcon={
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(user?.username || "", "Username")}
+                          style={{ background: "none", border: "none", cursor: "pointer", padding: "6px" }}
+                          title="Copy username"
+                        >
+                          <Copy size={16} strokeWidth={2.2} color="#a1a1aa" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAccountModalType("username")}
+                          style={accountInlineActionBtnStyle}
+                        >
+                          Change
+                        </button>
+                      </div>
+                    }
+                  />
+                  <DetailRow
+                    label="Password"
+                    value={user?.has_password === false ? "Not set (Google Sign-In)" : "••••••••"}
+                    rightIcon={
+                      <button
+                        type="button"
+                        onClick={() => setAccountModalType("password")}
+                        style={accountInlineActionBtnStyle}
+                      >
+                        {user?.has_password === false ? "Set password" : "Change"}
+                      </button>
+                    }
                   />
                   <DetailRow
                     label="Display Name"
@@ -1343,6 +1403,14 @@ export default function SettingsView({
         </div>
       )}
 
+      <AccountSecurityModals
+        mode={accountModalType}
+        user={user}
+        isDesktop={isDesktop}
+        onClose={handleCloseAccountModal}
+        onUpdateUser={onUpdateUser}
+      />
+
       <style>{`
         @keyframes slideUpSheet {
           from { transform: translateY(100%); }
@@ -1462,7 +1530,17 @@ const DetailRow = ({ label, value, onCopy, rightIcon = null }) => (
   </div>
 );
 
-// STYLES (Instagram-inspired calm black dark theme with bold icons/labels and minimal lines)
+const accountInlineActionBtnStyle = {
+  padding: "7px 12px",
+  borderRadius: "9px",
+  border: "none",
+  backgroundColor: "#27272a",
+  color: "#f4f4f5",
+  fontSize: "12.5px",
+  fontWeight: "600",
+  cursor: "pointer",
+  flexShrink: 0
+};
 const containerStyle = {
   position: "fixed",
   inset: 0,

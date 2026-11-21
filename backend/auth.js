@@ -16,6 +16,7 @@ import { buildVerificationOtpEmail } from "./emails/emailTemplate.js";
 import React from "react";
 import pool from "./db.js";
 import crmService from "./services/crmService.js";
+import { purgeAvatarCache } from "./avatarCache.js";
 
 const router = express.Router();
 
@@ -57,6 +58,14 @@ export const otpVerifyLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many verification attempts. Please wait 15 minutes." }
+});
+
+export const accountUpdateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many account update attempts. Please wait 15 minutes." }
 });
 
 // 🟢 2. SECURITY MIDDLEWARE (Anti-Identity-Swap)
@@ -118,6 +127,64 @@ export const requireEmailVerified = async (req, res, next) => {
 /* =====================
    VALIDATION SCHEMAS
 ===================== */
+const USERNAME_REGEX = /^[a-zA-Z0-9_-]+$/;
+const RESERVED_USERNAMES = new Set([
+  "admin", "administrator", "support", "help", "moderator", "mod",
+  "system", "root", "staff", "official", "security", "billing",
+  "null", "undefined", "anonymous", "guest", "user", "users",
+  "explore", "home", "trends", "profile", "settings", "notifications",
+  "messages", "dm", "dms", "search", "login", "register", "signup",
+  "signin", "logout", "auth", "api", "assets", "static", "public",
+  "privacy", "terms", "about", "creator", "creators", "vip", "premium",
+  "knacks", "baddies", "hotties", "amateurs", "college", "community",
+  "naijaxxx", "naijahomemade"
+]);
+
+const APP_USER_PUBLIC_SELECT = `id, email, username, avatar_url, role, settings, is_premium,
+  is_creator, display_name, creator_bio, banner_url, creator_category,
+  subscription_price, social_links, is_verified, location, website,
+  COALESCE(email_verified, FALSE) as email_verified,
+  COALESCE(kyc_status, 'none') as kyc_status,
+  kyc_rejection_reason, kyc_verified_at, telegram_user_id,
+  (password_hash IS NOT NULL) as has_password`;
+
+export const validateUsernameValue = (rawUsername, currentUsername = "", isAdmin = false) => {
+  const clean = String(rawUsername || "").trim().replace(/^@+/, "");
+  if (clean.length < 3) {
+    return { valid: false, clean, reason: "short", error: "Username must be at least 3 characters." };
+  }
+  if (clean.length > 30) {
+    return { valid: false, clean, reason: "long", error: "Username must be under 30 characters." };
+  }
+  if (!USERNAME_REGEX.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      reason: "format",
+      error: "Username can only contain letters, numbers, underscores, and hyphens."
+    };
+  }
+  const lower = clean.toLowerCase();
+  const currentLower = String(currentUsername || "").trim().replace(/^@+/, "").toLowerCase();
+  if (!isAdmin && lower !== currentLower && RESERVED_USERNAMES.has(lower)) {
+    return { valid: false, clean, reason: "reserved", error: "This username is reserved." };
+  }
+  return { valid: true, clean, reason: null, error: null };
+};
+
+const attachUserSocialMetrics = async (user) => {
+  const [userSubs, userFolls, followersCnt] = await Promise.all([
+    getUserSubscriptions(user.id),
+    getUserFollows(user.id),
+    getUserFollowersCount(user.id, user.telegram_user_id)
+  ]);
+  user.subscriptions = userSubs;
+  user.follows = userFolls;
+  user.followers_count = followersCnt;
+  user.following_count = userFolls.length;
+  return user;
+};
+
 const googleSchema = z.object({
   token: z.string().min(1, { message: "Google token is required" }),
 });
@@ -132,7 +199,7 @@ const registerSchema = z.object({
   username: z.string()
     .min(3, { message: "Username must be at least 3 characters" })
     .max(30, { message: "Username must be under 30 characters" })
-    .regex(/^[a-zA-Z0-9_-]+$/, { message: "Username can only contain letters, numbers, underscores, and hyphens." })
+    .regex(USERNAME_REGEX, { message: "Username can only contain letters, numbers, underscores, and hyphens." })
     .optional(),
   is_creator: z.boolean().optional(),
   display_name: z.string().max(100).optional(),
@@ -262,23 +329,11 @@ async function processGoogleIdToken(token) {
          END, 
          google_id = COALESCE(app_users.google_id, EXCLUDED.google_id),
          email_verified = TRUE
-     RETURNING id, email, username, avatar_url, role, settings, is_premium,
-               is_creator, display_name, creator_bio, banner_url, creator_category, 
-               subscription_price, social_links, is_verified, location, website,
-               email_verified, kyc_status, kyc_rejection_reason, kyc_verified_at, telegram_user_id`,
+     RETURNING ${APP_USER_PUBLIC_SELECT}`,
     [email, finalUsername, name || finalUsername, picture, googleId]
   );
 
-  const user = userQuery.rows[0];
-  const [userSubs, userFolls, followersCnt] = await Promise.all([
-    getUserSubscriptions(user.id),
-    getUserFollows(user.id),
-    getUserFollowersCount(user.id, user.telegram_user_id)
-  ]);
-  user.subscriptions = userSubs;
-  user.follows = userFolls;
-  user.followers_count = followersCnt;
-  user.following_count = userFolls.length;
+  const user = await attachUserSocialMetrics(userQuery.rows[0]);
   const appToken = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: "30d" });
 
   // 🟢 CRM Integration: Synchronize contact to Twenty CRM
@@ -332,7 +387,14 @@ router.post("/register", registerLimiter, async (req, res) => {
     const userCheck = await pool.query("SELECT id FROM app_users WHERE email = $1", [email]);
     if (userCheck.rows.length > 0) return res.status(400).json({ error: "Email already exists" });
 
-    const desiredUsername = username || email.split('@')[0];
+    let desiredUsername = email.split('@')[0];
+    if (username) {
+      const check = validateUsernameValue(username);
+      if (!check.valid) return res.status(400).json({ error: check.error });
+      desiredUsername = check.clean;
+    } else if (RESERVED_USERNAMES.has(desiredUsername.toLowerCase())) {
+      desiredUsername = `${desiredUsername}_${Math.floor(100 + Math.random() * 900)}`;
+    }
     const usernameCheck = await pool.query("SELECT id FROM app_users WHERE LOWER(username) = LOWER($1)", [desiredUsername]);
     if (usernameCheck.rows.length > 0) return res.status(400).json({ error: "Username already taken" });
 
@@ -350,10 +412,7 @@ router.post("/register", registerLimiter, async (req, res) => {
         is_creator, display_name, creator_category, creator_bio, subscription_price, is_verified,
         email_verified, kyc_status
       ) VALUES ($1, $2, $3, $4, 'user', FALSE, $5, $6, $7, 0, FALSE, FALSE, 'none') 
-      RETURNING id, email, username, avatar_url, role, settings, is_premium,
-                is_creator, display_name, creator_bio, banner_url, creator_category, 
-                subscription_price, social_links, is_verified, location, website,
-                email_verified, kyc_status, kyc_rejection_reason, kyc_verified_at`,
+      RETURNING ${APP_USER_PUBLIC_SELECT}`,
       [
         email, hash, desiredUsername, 
         "https://naijahomemade.com/assets/default-avatar.png",
@@ -379,6 +438,9 @@ router.post("/register", registerLimiter, async (req, res) => {
 
     res.json({ token, user: userData });
   } catch (err) {
+    if (err?.code === "23505") {
+      return res.status(400).json({ error: "Email or username already exists" });
+    }
     console.error("[REGISTER ERROR]", err);
     res.status(500).json({ error: "Registration failed" });
   }
@@ -407,15 +469,8 @@ router.post("/login", loginLimiter, async (req, res) => {
 
     const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: "30d" });
     const { password_hash, ...userData } = user;
-    const [userSubs, userFolls, followersCnt] = await Promise.all([
-      getUserSubscriptions(user.id),
-      getUserFollows(user.id),
-      getUserFollowersCount(user.id, user.telegram_user_id)
-    ]);
-    userData.subscriptions = userSubs;
-    userData.follows = userFolls;
-    userData.followers_count = followersCnt;
-    userData.following_count = userFolls.length;
+    userData.has_password = Boolean(password_hash);
+    await attachUserSocialMetrics(userData);
     res.json({ token, user: userData });
   } catch (err) {
     console.error("[LOGIN ERROR]", err);
@@ -427,27 +482,13 @@ router.post("/login", loginLimiter, async (req, res) => {
 router.get("/me", authenticateToken, async (req, res) => {
   try {
     const userResult = await pool.query(
-      `SELECT id, email, username, avatar_url, role, settings, is_premium,
-              is_creator, display_name, creator_bio, banner_url, creator_category, 
-              subscription_price, social_links, is_verified, location, website,
-              COALESCE(email_verified, FALSE) as email_verified,
-              COALESCE(kyc_status, 'none') as kyc_status,
-              kyc_rejection_reason, kyc_verified_at, telegram_user_id
+      `SELECT ${APP_USER_PUBLIC_SELECT}
        FROM app_users WHERE id = $1`,
       [req.user.id]
     );
 
     if (userResult.rows.length === 0) return res.status(404).json({ error: "User not found" });
-    const user = userResult.rows[0];
-    const [userSubs, userFolls, followersCnt] = await Promise.all([
-      getUserSubscriptions(req.user.id),
-      getUserFollows(req.user.id),
-      getUserFollowersCount(req.user.id, user.telegram_user_id)
-    ]);
-    user.subscriptions = userSubs;
-    user.follows = userFolls;
-    user.followers_count = followersCnt;
-    user.following_count = userFolls.length;
+    const user = await attachUserSocialMetrics(userResult.rows[0]);
     res.json(user);
   } catch (err) {
     res.status(401).json({ error: "Session expired" });
@@ -570,10 +611,7 @@ router.post("/verify-email-code", authenticateToken, otpVerifyLimiter, async (re
       `UPDATE app_users 
        SET email_verified = TRUE, email = $1
        WHERE id = $2
-       RETURNING id, email, username, avatar_url, role, settings, is_premium,
-                 is_creator, display_name, creator_bio, banner_url, creator_category, 
-                 subscription_price, social_links, is_verified, location, website,
-                 email_verified, kyc_status, kyc_rejection_reason, kyc_verified_at`,
+       RETURNING ${APP_USER_PUBLIC_SELECT}`,
       [record.email, userId]
     );
 
@@ -620,20 +658,240 @@ router.patch("/settings", authenticateToken, async (req, res) => {
   }
 });
 
+const passwordUpdateSchema = z.object({
+  current_password: z.string().max(128).optional().nullable(),
+  new_password: z.string()
+    .min(6, { message: "New password must be at least 6 characters." })
+    .max(100, { message: "New password must be under 100 characters." })
+});
+
 // 🟢 8. CHECK USERNAME AVAILABILITY
 router.get("/check-username", async (req, res) => {
   const { username } = req.query;
-  
-  if (!username || username.length < 3) {
-    return res.json({ available: false });
+  let excludeId = null;
+  let isAdmin = false;
+
+  const authHeader = req.headers["authorization"];
+  const token = authHeader && authHeader.split(" ")[1];
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET);
+      if (decoded?.id) excludeId = Number(decoded.id);
+      if (decoded?.role === "admin") isAdmin = true;
+    } catch {
+      // Ignore expired/invalid optional token on public username lookup
+    }
+  }
+
+  const check = validateUsernameValue(username, "", isAdmin);
+  if (!check.valid) {
+    if (check.reason === "reserved" && excludeId) {
+      // Allow canonical/existing holder checking their own reserved username
+      try {
+        const selfRes = await pool.query(
+          "SELECT id FROM app_users WHERE LOWER(username) = LOWER($1) LIMIT 1",
+          [check.clean]
+        );
+        if (selfRes.rows.length > 0 && Number(selfRes.rows[0].id) === excludeId) {
+          return res.json({ available: true, own: true });
+        }
+      } catch {}
+    }
+    return res.json({ available: false, reason: check.reason, error: check.error });
   }
 
   try {
-    const result = await pool.query("SELECT id FROM app_users WHERE LOWER(username) = LOWER($1)", [username]);
+    const result = await pool.query(
+      "SELECT id FROM app_users WHERE LOWER(username) = LOWER($1) AND ($2::INT IS NULL OR id != $2) LIMIT 1",
+      [check.clean, excludeId]
+    );
     res.json({ available: result.rows.length === 0 });
   } catch (err) {
     console.error("[USERNAME CHECK ERROR]", err);
     res.status(500).json({ error: "Failed to check username" });
+  }
+});
+
+// 🟢 9. CHANGE USERNAME (Authenticated, Transactional & Cache-Synced)
+router.patch("/username", authenticateToken, accountUpdateLimiter, async (req, res) => {
+  const rawUsername = req.body?.username;
+  const userId = req.user.id;
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const currentRes = await client.query(
+      `SELECT id, username, role, telegram_user_id, source_channel
+       FROM app_users
+       WHERE id = $1
+       FOR UPDATE`,
+      [userId]
+    );
+
+    if (currentRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    const currentUser = currentRes.rows[0];
+    const validation = validateUsernameValue(
+      rawUsername,
+      currentUser.username,
+      currentUser.role === "admin"
+    );
+
+    if (!validation.valid) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: validation.error, reason: validation.reason });
+    }
+
+    if (validation.clean === currentUser.username) {
+      const sameRes = await client.query(
+        `SELECT ${APP_USER_PUBLIC_SELECT} FROM app_users WHERE id = $1`,
+        [userId]
+      );
+      await client.query("COMMIT");
+      const sameUser = await attachUserSocialMetrics(sameRes.rows[0]);
+      return res.json({
+        success: true,
+        unchanged: true,
+        user: sameUser,
+        message: "Username is unchanged."
+      });
+    }
+
+    const dupRes = await client.query(
+      `SELECT id FROM app_users WHERE LOWER(username) = LOWER($1) AND id != $2 LIMIT 1`,
+      [validation.clean, userId]
+    );
+    if (dupRes.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Username is already taken. Please choose another." });
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE app_users
+       SET username = $1
+       WHERE id = $2
+       RETURNING ${APP_USER_PUBLIC_SELECT}`,
+      [validation.clean, userId]
+    );
+
+    await client.query(
+      `UPDATE creator_stories
+       SET username = $1
+       WHERE creator_id = $2
+          OR (creator_id IS NULL AND $3::TEXT IS NOT NULL AND LOWER(username) = LOWER($3))`,
+      [validation.clean, userId, currentUser.username]
+    );
+
+    await client.query(
+      `UPDATE creator_story_highlights
+       SET username = $1
+       WHERE creator_id = $2
+          OR (creator_id IS NULL AND $3::TEXT IS NOT NULL AND LOWER(username) = LOWER($3))`,
+      [validation.clean, userId, currentUser.username]
+    );
+
+    await client.query("SAVEPOINT sync_legacy_users");
+    try {
+      await client.query(
+        `UPDATE users
+         SET username = $1
+         WHERE user_id = $2
+            OR ($3::BIGINT IS NOT NULL AND user_id = $3::BIGINT)`,
+        [validation.clean, userId, currentUser.telegram_user_id || null]
+      );
+      await client.query("RELEASE SAVEPOINT sync_legacy_users");
+    } catch (legacyErr) {
+      await client.query("ROLLBACK TO SAVEPOINT sync_legacy_users");
+      console.warn("[USERNAME UPDATE] Legacy users sync skipped:", legacyErr.message);
+    }
+
+    await client.query("COMMIT");
+
+    purgeAvatarCache([
+      userId,
+      currentUser.username,
+      validation.clean,
+      currentUser.telegram_user_id,
+      currentUser.source_channel
+    ]);
+
+    const updatedUser = await attachUserSocialMetrics(updatedRes.rows[0]);
+    crmService.syncContact(updatedUser);
+
+    return res.json({
+      success: true,
+      user: updatedUser,
+      message: "Username updated successfully!"
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err?.code === "23505") {
+      return res.status(409).json({ error: "Username is already taken. Please choose another." });
+    }
+    console.error("[USERNAME UPDATE ERROR]", err);
+    return res.status(500).json({ error: "Failed to update username" });
+  } finally {
+    client.release();
+  }
+});
+
+// 🟢 10. CHANGE OR SET PASSWORD (Authenticated)
+router.patch("/password", authenticateToken, accountUpdateLimiter, async (req, res) => {
+  const parsed = passwordUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error?.issues?.[0]?.message || "Invalid password payload" });
+  }
+
+  const { current_password, new_password } = parsed.data;
+  const userId = req.user.id;
+
+  try {
+    const userRes = await pool.query(
+      "SELECT id, password_hash FROM app_users WHERE id = $1",
+      [userId]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    const existingUser = userRes.rows[0];
+    const hadPassword = Boolean(existingUser.password_hash);
+
+    if (hadPassword) {
+      if (!current_password) {
+        return res.status(400).json({ error: "Current password is required." });
+      }
+      const isMatch = await bcrypt.compare(current_password, existingUser.password_hash);
+      if (!isMatch) {
+        return res.status(400).json({ error: "Current password is incorrect." });
+      }
+      if (current_password === new_password) {
+        return res.status(400).json({ error: "New password must be different from your current password." });
+      }
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const newHash = await bcrypt.hash(new_password, salt);
+
+    await pool.query(
+      "UPDATE app_users SET password_hash = $1 WHERE id = $2",
+      [newHash, userId]
+    );
+
+    return res.json({
+      success: true,
+      has_password: true,
+      message: hadPassword
+        ? "Password updated successfully!"
+        : "Password set successfully! You can now also sign in with email and password."
+    });
+  } catch (err) {
+    console.error("[PASSWORD UPDATE ERROR]", err);
+    return res.status(500).json({ error: "Failed to update password" });
   }
 });
 
