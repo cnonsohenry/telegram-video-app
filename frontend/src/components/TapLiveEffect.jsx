@@ -1,11 +1,23 @@
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
-const MAX_ACTIVE_NODES = 24;
+const MAX_ACTIVE_RIPPLES = 10;
+
+const parseRgbBrightness = (bgColor) => {
+  if (!bgColor || bgColor === "transparent" || bgColor === "rgba(0, 0, 0, 0)") return 0;
+  const match = bgColor.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+  if (!match) return 0;
+  const alpha = match[4] !== undefined ? Number(match[4]) : 1;
+  if (alpha < 0.25) return 0;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  return (r * 299 + g * 587 + b * 114) / 1000;
+};
 
 /**
- * Global non-blocking live tap & vanishing ripple/spark overlay.
- * Observes passive capture-phase pointerdown events without intercepting clicks or scrolling.
+ * Android-style translucent vanishing gray tap highlight bounded strictly to interactive
+ * buttons, icons, links, and rows. Never fires on empty space or non-interactive surfaces.
  */
 export default function TapLiveEffect() {
   const layerRef = useRef(null);
@@ -18,7 +30,6 @@ export default function TapLiveEffect() {
 
     const handlePointerDown = (e) => {
       if (e.button && e.button > 0) return;
-      if (!e.clientX && !e.clientY) return;
 
       const target = e.target;
       if (
@@ -27,74 +38,104 @@ export default function TapLiveEffect() {
         return;
       }
 
+      const interactive = target?.closest?.(
+        "button, a, [role='button'], .nhm-tactile, .comment-action-btn"
+      );
+      if (!interactive) return;
+      if (interactive.matches(":disabled, [aria-disabled='true']")) return;
+
+      const rect = interactive.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      // Ignore oversized backdrop or full-card containers so only crisp UI controls ripple
+      if (
+        rect.height > window.innerHeight * 0.45 ||
+        (rect.width > window.innerWidth * 0.9 && rect.height > 150)
+      ) {
+        return;
+      }
+
       const layer = layerRef.current;
       if (!layer) return;
 
-      // Bound active particle nodes to guarantee 60fps under rapid multi-taps
-      while (layer.childElementCount > MAX_ACTIVE_NODES && layer.firstElementChild) {
+      while (layer.childElementCount > MAX_ACTIVE_RIPPLES && layer.firstElementChild) {
         layer.firstElementChild.remove();
       }
 
-      const interactiveEl = target?.closest?.("button, a, [role='button'], [data-tap-accent]");
-      const accentAttr =
-        target?.closest?.("[data-tap-accent]")?.getAttribute?.("data-tap-accent") || "";
-      const isCrimson =
-        accentAttr === "crimson" ||
-        Boolean(target?.closest?.(".nhm-heart-btn"));
-      const isInteractive = Boolean(interactiveEl);
+      const computed = window.getComputedStyle(interactive);
+      const isLightSurface = parseRgbBrightness(computed.backgroundColor) > 165;
+      const washColor = isLightSurface
+        ? "rgba(0, 0, 0, 0.13)"
+        : "rgba(255, 255, 255, 0.16)";
 
-      const tapColor = isCrimson
-        ? "rgba(244, 63, 94, 0.78)"
-        : isInteractive
-          ? "rgba(244, 244, 245, 0.56)"
-          : "rgba(255, 255, 255, 0.28)";
-      const tapGlow = isCrimson
-        ? "rgba(225, 29, 72, 0.34)"
-        : isInteractive
-          ? "rgba(255, 255, 255, 0.2)"
-          : "rgba(255, 255, 255, 0.1)";
+      const isFooterTab = Boolean(interactive.closest("nav"));
+      const hasOnlySmallText = (interactive.innerText || "").trim().length <= 4;
+      const isCompactIconControl =
+        isFooterTab ||
+        Math.max(rect.width, rect.height) <= 56 ||
+        (interactive.querySelector("svg") && hasOnlySmallText && rect.width <= 76);
 
-      const x = Math.round(e.clientX);
-      const y = Math.round(e.clientY);
-
-      const spawn = (className, extraStyles = {}, timeoutMs = 520) => {
+      if (isCompactIconControl) {
         const el = document.createElement("span");
-        el.className = className;
-        el.style.left = `${x}px`;
-        el.style.top = `${y}px`;
-        el.style.setProperty("--tap-color", tapColor);
-        el.style.setProperty("--tap-glow", tapGlow);
-        for (const [k, v] of Object.entries(extraStyles)) {
-          if (k.startsWith("--")) el.style.setProperty(k, v);
-          else el.style[k] = v;
-        }
+        const diameter = Math.round(
+          Math.max(40, Math.min(54, Math.max(rect.width, rect.height, 42)))
+        );
+        const cx = Math.round(rect.left + rect.width / 2);
+        const cy = Math.round(rect.top + rect.height / 2);
+
+        el.className = "nhm-android-icon-wash";
+        el.style.left = `${cx}px`;
+        el.style.top = `${cy}px`;
+        el.style.width = `${diameter}px`;
+        el.style.height = `${diameter}px`;
+        el.style.setProperty("--tap-wash", washColor);
+
         const cleanup = () => {
           if (el.isConnected) el.remove();
         };
         el.addEventListener("animationend", cleanup, { once: true });
-        setTimeout(cleanup, timeoutMs);
+        setTimeout(cleanup, 460);
         layer.appendChild(el);
-      };
-
-      spawn("nhm-tap-ring", {}, 520);
-
-      if (isInteractive) {
-        spawn("nhm-tap-glow", {}, 420);
-        const sparkCount = isCrimson ? 6 : 4;
-        const baseAngle = Math.random() * Math.PI * 2;
-        for (let i = 0; i < sparkCount; i += 1) {
-          const angle = baseAngle + (i * (Math.PI * 2)) / sparkCount + (Math.random() * 0.35 - 0.17);
-          const dist = (isCrimson ? 18 : 14) + Math.random() * 10;
-          spawn(
-            "nhm-tap-spark",
-            {
-              "--dx": `${(Math.cos(angle) * dist).toFixed(1)}px`,
-              "--dy": `${(Math.sin(angle) * dist).toFixed(1)}px`
-            },
-            500
-          );
-        }
+        return;
       }
+
+      // Bounded Android surface ripple clipped cleanly to the tapped row/pill/card geometry
+      const clip = document.createElement("span");
+      clip.className = "nhm-android-surface-clip";
+      clip.style.left = `${rect.left}px`;
+      clip.style.top = `${rect.top}px`;
+      clip.style.width = `${rect.width}px`;
+      clip.style.height = `${rect.height}px`;
+      clip.style.borderRadius = computed.borderRadius || "12px";
+
+      const localX =
+        typeof e.clientX === "number" && e.clientX > 0
+          ? e.clientX - rect.left
+          : rect.width / 2;
+      const localY =
+        typeof e.clientY === "number" && e.clientY > 0
+          ? e.clientY - rect.top
+          : rect.height / 2;
+
+      const maxDx = Math.max(localX, rect.width - localX);
+      const maxDy = Math.max(localY, rect.height - localY);
+      const rippleDiameter = Math.ceil(Math.hypot(maxDx, maxDy) * 2.1);
+
+      const wave = document.createElement("span");
+      wave.className = "nhm-android-surface-ripple";
+      wave.style.left = `${localX}px`;
+      wave.style.top = `${localY}px`;
+      wave.style.width = `${rippleDiameter}px`;
+      wave.style.height = `${rippleDiameter}px`;
+      wave.style.setProperty("--tap-wash", washColor);
+
+      const cleanup = () => {
+        if (clip.isConnected) clip.remove();
+      };
+      wave.addEventListener("animationend", cleanup, { once: true });
+      setTimeout(cleanup, 520);
+
+      clip.appendChild(wave);
+      layer.appendChild(clip);
     };
 
     document.addEventListener("pointerdown", handlePointerDown, {

@@ -1276,7 +1276,6 @@ function FeedPost({
 
             <div
               className="nhm-tactile nhm-heart-btn"
-              data-tap-accent="crimson"
               style={{ ...actionItemStyle, color: isLiked ? "#f91880" : "#71767b" }}
               onClick={handleLike}
             >
@@ -1290,7 +1289,6 @@ function FeedPost({
 
             <div
               className="nhm-tactile"
-              data-tap-accent="crimson"
               style={{ ...actionItemStyle, color: isSaved ? "#d4d4d8" : "#71767b" }}
               onClick={handleSave}
             >

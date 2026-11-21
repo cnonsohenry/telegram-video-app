@@ -1962,7 +1962,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                    </div>
                     <button 
                       className="nhm-tactile nhm-heart-btn"
-                      data-tap-accent="crimson"
                       style={engagementBtnStyle} 
                       onClick={(e) => {
                         if (!isLiked) {
@@ -1994,7 +1993,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     </button>
                     <button 
                       className="nhm-tactile"
-                      data-tap-accent="crimson"
                       style={engagementBtnStyle} 
                       onClick={(e) => {
                         if (!isSaved) {

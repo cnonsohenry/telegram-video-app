@@ -256,7 +256,7 @@ body.ad-free-mode #at-sharing-guide {
   opacity: 0.8;
 }
 
-/* 🟢 GLOBAL TAP LIVE / VANISHING EFFECT & TACTILE MOTION */
+/* 🟢 ANDROID-STYLE BOUNDED VANISHING GRAY TAP RIPPLE & TACTILE MOTION */
 .nhm-tap-layer {
   position: fixed;
   inset: 0;
@@ -265,76 +265,56 @@ body.ad-free-mode #at-sharing-guide {
   overflow: hidden;
 }
 
-.nhm-tap-ring {
+.nhm-android-icon-wash {
   position: fixed;
-  width: 40px;
-  height: 40px;
-  margin-left: -20px;
-  margin-top: -20px;
   border-radius: 50%;
-  border: 1.5px solid var(--tap-color, rgba(255, 255, 255, 0.42));
-  box-shadow: 0 0 14px var(--tap-glow, rgba(255, 255, 255, 0.14));
+  background-color: var(--tap-wash, rgba(255, 255, 255, 0.18));
   pointer-events: none;
   will-change: transform, opacity;
-  animation: nhmTapRingVanish 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: nhmAndroidIconWash 380ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
-.nhm-tap-glow {
+.nhm-android-surface-clip {
   position: fixed;
-  width: 24px;
-  height: 24px;
-  margin-left: -12px;
-  margin-top: -12px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nhm-android-surface-ripple {
+  position: absolute;
   border-radius: 50%;
-  background: radial-gradient(circle, var(--tap-glow, rgba(255, 255, 255, 0.28)) 0%, transparent 72%);
+  background-color: var(--tap-wash, rgba(255, 255, 255, 0.15));
   pointer-events: none;
   will-change: transform, opacity;
-  animation: nhmTapGlowVanish 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: nhmAndroidSurfaceRipple 430ms cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
-.nhm-tap-spark {
-  position: fixed;
-  width: 4px;
-  height: 4px;
-  margin-left: -2px;
-  margin-top: -2px;
-  border-radius: 50%;
-  background: var(--tap-color, rgba(255, 255, 255, 0.72));
-  box-shadow: 0 0 6px var(--tap-glow, rgba(255, 255, 255, 0.35));
-  pointer-events: none;
-  will-change: transform, opacity;
-  animation: nhmTapSparkVanish 430ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes nhmTapRingVanish {
+@keyframes nhmAndroidIconWash {
   0% {
-    transform: translate3d(0, 0, 0) scale(0.28);
-    opacity: 0.78;
+    transform: translate(-50%, -50%) scale(0.55);
+    opacity: 0.9;
+  }
+  45% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.72;
   }
   100% {
-    transform: translate3d(0, 0, 0) scale(1.65);
+    transform: translate(-50%, -50%) scale(1.06);
     opacity: 0;
   }
 }
 
-@keyframes nhmTapGlowVanish {
+@keyframes nhmAndroidSurfaceRipple {
   0% {
-    transform: translate3d(0, 0, 0) scale(0.35);
-    opacity: 0.85;
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.9;
+  }
+  45% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.68;
   }
   100% {
-    transform: translate3d(0, 0, 0) scale(1.45);
-    opacity: 0;
-  }
-}
-
-@keyframes nhmTapSparkVanish {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.92;
-  }
-  100% {
-    transform: translate3d(var(--dx, 0px), var(--dy, 0px), 0) scale(0.15);
+    transform: translate(-50%, -50%) scale(1.04);
     opacity: 0;
   }
 }
@@ -407,18 +387,17 @@ body.ad-free-mode #at-sharing-guide {
 }
 
 .nhm-tactile {
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
 }
 
 .nhm-tactile:active {
-  transform: scale(0.93);
-  opacity: 0.86;
+  transform: scale(0.96);
+  opacity: 0.9;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nhm-tap-ring,
-  .nhm-tap-glow,
-  .nhm-tap-spark,
+  .nhm-android-icon-wash,
+  .nhm-android-surface-clip,
   .nhm-icon-pop {
     animation: none !important;
     display: none !important;
