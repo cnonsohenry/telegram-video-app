@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { 
   X, ArrowLeft, Play, Pause, Loader2, Maximize, Minimize, 
-  Share2, Download, Check, Heart, MessageCircle, Bookmark, 
+  Share2, Download, Check, Heart, MessageCircle, Bookmark, Repeat2,
   Volume2, VolumeX, MoreVertical, Edit2, Trash2, RotateCw,
   UserPlus, SkipForward, ExternalLink, Eye, Flag, Link2
 } from "lucide-react";
@@ -202,10 +202,37 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [isPremium]);
   const [likesCount, setLikesCount] = useState(Number(video.likes_count || 0));
-  const [isSaved, setIsSaved] = useState(false);
+  const [isSaved, setIsSaved] = useState(Boolean(video.is_saved));
   const [savesCount, setSavesCount] = useState(Number(video.saves_count || 0));
+  const [isReposted, setIsReposted] = useState(Boolean(video.is_reposted));
+  const [repostsCount, setRepostsCount] = useState(Number(video.reposts_count || 0));
+  const [repostPopping, setRepostPopping] = useState(false);
   const [commentsCount, setCommentsCount] = useState(Number(video.comments_count || 0));
   const [sharesCount, setSharesCount] = useState(Number(video.shares_count || 0));
+
+  useEffect(() => {
+    setLikesCount(Number(video.likes_count || 0));
+    setSavesCount(Number(video.saves_count || 0));
+    setRepostsCount(Number(video.reposts_count || 0));
+    setCommentsCount(Number(video.comments_count || 0));
+    setSharesCount(Number(video.shares_count || 0));
+    setIsLiked(Boolean(video.is_liked));
+    setIsSaved(Boolean(video.is_saved));
+    setIsReposted(Boolean(video.is_reposted));
+  }, [video.message_id, video.likes_count, video.saves_count, video.reposts_count, video.comments_count, video.shares_count, video.is_liked, video.is_saved, video.is_reposted]);
+
+  useEffect(() => {
+    const handleRepostSync = (e) => {
+      if (e.detail && String(e.detail.message_id) === String(video.message_id)) {
+        setIsReposted(Boolean(e.detail.reposted));
+        if (typeof e.detail.reposts_count === "number") {
+          setRepostsCount(e.detail.reposts_count);
+        }
+      }
+    };
+    window.addEventListener("videoRepostChanged", handleRepostSync);
+    return () => window.removeEventListener("videoRepostChanged", handleRepostSync);
+  }, [video.message_id]);
 
   // 🟢 Update comment counter when a comment is added via CommentSectionModal
   useEffect(() => {
@@ -334,8 +361,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     })
     .then(res => res.ok ? res.json() : {})
     .then(data => {
-      if (data.isLiked) setIsLiked(true);
-      if (data.isSaved) setIsSaved(true);
+      if (data.isLiked !== undefined) setIsLiked(Boolean(data.isLiked));
+      if (data.isSaved !== undefined) setIsSaved(Boolean(data.isSaved));
+      if (data.isReposted !== undefined) setIsReposted(Boolean(data.isReposted));
       if (data.isFollowing) setIsFollowing(true);
     })
     .catch(err => console.error("Failed to fetch interaction state", err));
@@ -963,6 +991,66 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         }
       }
     } catch (err) {}
+  };
+
+  const handleRepost = async (e) => {
+    e.stopPropagation();
+    if (isPremium) return;
+    const token = localStorage.getItem("token");
+    if (!token) return promptLogin("repost");
+
+    if (currentUser && !currentUser.email_verified && currentUser.role !== "admin") {
+      return promptEmailVerification({ reason: "repost", email: currentUser.email });
+    }
+
+    const prevReposted = isReposted;
+    const prevCount = repostsCount;
+    const nextReposted = !prevReposted;
+    const nextCount = prevReposted ? Math.max(0, prevCount - 1) : prevCount + 1;
+
+    setIsReposted(nextReposted);
+    setRepostsCount(nextCount);
+    if (nextReposted) {
+      setRepostPopping(true);
+      setTimeout(() => setRepostPopping(false), 380);
+    }
+    window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+      detail: { message_id: video.message_id, reposted: nextReposted, reposts_count: nextCount, video }
+    }));
+
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/interactions/repost`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ message_id: video.message_id })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const finalState = Boolean(data.reposted);
+        const finalCount = typeof data.reposts_count === "number" ? data.reposts_count : nextCount;
+        setIsReposted(finalState);
+        setRepostsCount(finalCount);
+        window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+          detail: { message_id: video.message_id, reposted: finalState, reposts_count: finalCount, video }
+        }));
+      } else {
+        setIsReposted(prevReposted);
+        setRepostsCount(prevCount);
+        window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+          detail: { message_id: video.message_id, reposted: prevReposted, reposts_count: prevCount, video }
+        }));
+        if (res.status === 403 && data?.requires_email_verification) {
+          return promptEmailVerification({ reason: "repost", email: data.email || currentUser?.email });
+        }
+        if (data?.error) showToast(data.error, "error");
+      }
+    } catch (err) {
+      setIsReposted(prevReposted);
+      setRepostsCount(prevCount);
+      window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+        detail: { message_id: video.message_id, reposted: prevReposted, reposts_count: prevCount, video }
+      }));
+    }
   };
 
   const handleShare = (e) => {
@@ -1991,6 +2079,25 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                        <MessageCircle size={21} color="#d4d4d8" />
                        <span>{commentsCount > 0 ? commentsCount : 'Reply'}</span>
                     </button>
+                    {!isPremium && (
+                      <button
+                        className="nhm-tactile"
+                        style={engagementBtnStyle}
+                        onClick={handleRepost}
+                        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
+                        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+                      >
+                        <Repeat2
+                          size={21}
+                          color={isReposted ? "#10b981" : "#d4d4d8"}
+                          strokeWidth={isReposted ? 2.4 : 2}
+                          className={repostPopping ? "nhm-icon-pop" : undefined}
+                        />
+                        <span style={{ color: isReposted ? "#10b981" : undefined }}>
+                          {repostsCount > 0 ? repostsCount : 'Repost'}
+                        </span>
+                      </button>
+                    )}
                     <button 
                       className="nhm-tactile"
                       style={engagementBtnStyle} 

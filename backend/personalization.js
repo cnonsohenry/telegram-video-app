@@ -471,13 +471,24 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
       whereClause += " AND viewer_id = $2";
     }
 
-    const r = await pool.query(
-      `SELECT message_id, last_position_seconds, completion_rate, completed, duration_seconds
-       FROM watch_history
-       WHERE ${whereClause}
-       ORDER BY last_watched_at DESC`,
-      params
-    );
+    const [r, likedRes, savedRes, repostedRes] = await Promise.all([
+      pool.query(
+        `SELECT message_id, last_position_seconds, completion_rate, completed, duration_seconds
+         FROM watch_history
+         WHERE ${whereClause}
+         ORDER BY last_watched_at DESC`,
+        params
+      ),
+      viewer.userId
+        ? pool.query("SELECT message_id FROM likes WHERE user_id = $1 AND message_id = ANY($2::TEXT[])", [viewer.userId, msgIds])
+        : Promise.resolve({ rows: [] }),
+      viewer.userId
+        ? pool.query("SELECT message_id FROM saves WHERE user_id = $1 AND message_id = ANY($2::TEXT[])", [viewer.userId, msgIds])
+        : Promise.resolve({ rows: [] }),
+      viewer.userId
+        ? pool.query("SELECT message_id FROM reposts WHERE user_id = $1 AND message_id = ANY($2::TEXT[])", [viewer.userId, msgIds]).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] })
+    ]);
 
     const watchByMsg = new Map();
     r.rows.forEach((row) => {
@@ -485,16 +496,26 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
       if (!watchByMsg.has(k)) watchByMsg.set(k, row);
     });
 
+    const likedSet = new Set(likedRes.rows.map((row) => String(row.message_id)));
+    const savedSet = new Set(savedRes.rows.map((row) => String(row.message_id)));
+    const repostedSet = new Set(repostedRes.rows.map((row) => String(row.message_id)));
+
     return videos.map((v) => {
-      const w = watchByMsg.get(String(v.message_id));
-      if (!w) return v;
-      return {
-        ...v,
-        last_position_seconds: Number(w.last_position_seconds || 0),
-        completion_rate: Number(w.completion_rate || 0),
-        watch_completed: Boolean(w.completed),
-        duration: v.duration || (Number(w.duration_seconds) > 1 ? Number(w.duration_seconds) : null)
-      };
+      const msgKey = String(v.message_id || "");
+      const w = watchByMsg.get(msgKey);
+      const next = { ...v };
+      if (w) {
+        next.last_position_seconds = Number(w.last_position_seconds || 0);
+        next.completion_rate = Number(w.completion_rate || 0);
+        next.watch_completed = Boolean(w.completed);
+        next.duration = v.duration || (Number(w.duration_seconds) > 1 ? Number(w.duration_seconds) : null);
+      }
+      if (viewer.userId) {
+        if (next.is_liked === undefined) next.is_liked = likedSet.has(msgKey);
+        if (next.is_saved === undefined) next.is_saved = savedSet.has(msgKey);
+        if (next.is_reposted === undefined) next.is_reposted = repostedSet.has(msgKey);
+      }
+      return next;
     });
   } catch (_) {
     return videos;
@@ -679,9 +700,10 @@ export async function getPersonalizedForYouVideos(
       score += Math.min(maxBehavioralBonus, (crW / maxCreatorWeight) * maxBehavioralBonus);
     }
 
-    // 4. Engagement quality score (likes + saves + comments + views)
+    // 4. Engagement quality score (likes + reposts + saves + comments + views)
     const engRaw =
       Number(row.likes_count || 0) * 2 +
+      Number(row.reposts_count || 0) * 3.5 +
       Number(row.saves_count || 0) * 3 +
       Number(row.comments_count || 0) * 2.5 +
       Number(row.shares_count || 0) * 2 +

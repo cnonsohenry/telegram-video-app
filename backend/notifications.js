@@ -39,7 +39,7 @@ export async function createNotification(
     if ((type === "subscribe" || type === "tip") && settings.notif_subs === false) {
       return false;
     }
-    if ((type === "like" || type === "comment_reply" || type === "comment" || type === "follow") && settings.notif_likes === false) {
+    if ((type === "like" || type === "repost" || type === "comment_reply" || type === "comment" || type === "follow") && settings.notif_likes === false) {
       return false;
     }
     if (type === "new_drop" && settings.notif_drops === false) {

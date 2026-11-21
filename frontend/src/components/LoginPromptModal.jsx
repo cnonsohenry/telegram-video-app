@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { 
-  X, Heart, MessageCircle, Bookmark, UserPlus, Crown, Lock, ArrowRight, Sparkles, Download, Flag 
+  X, Heart, MessageCircle, Bookmark, UserPlus, Crown, Lock, ArrowRight, Sparkles, Download, Flag, Repeat2 
 } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
 
@@ -99,6 +99,15 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           iconColor: "#fb7185",
           iconBg: "rgba(251, 113, 133, 0.08)",
           iconBorder: "rgba(251, 113, 133, 0.18)"
+        };
+      case "repost":
+        return {
+          title: "Sign in to Repost",
+          subtitle: "Create a free account to repost clips you love and share them with your followers.",
+          icon: Repeat2,
+          iconColor: "#10b981",
+          iconBg: "rgba(16, 185, 129, 0.08)",
+          iconBorder: "rgba(16, 185, 129, 0.2)"
         };
       default:
         return {

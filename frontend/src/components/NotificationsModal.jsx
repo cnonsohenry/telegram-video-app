@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Bell, Heart, MessageCircle, Sparkles, UserPlus, Film, CheckCheck, Loader2 } from "lucide-react";
+import { ArrowLeft, Bell, Heart, MessageCircle, Sparkles, UserPlus, Film, CheckCheck, Loader2, Repeat2 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { formatTwitterDate } from "../utils/date";
@@ -88,7 +88,7 @@ export default function NotificationsModal({
 
     handleSafeClose();
     if (
-      ["new_drop", "like", "comment", "comment_reply"].includes(notif.type) &&
+      ["new_drop", "like", "repost", "comment", "comment_reply"].includes(notif.type) &&
       notif.entity_id
     ) {
       window.dispatchEvent(
@@ -105,6 +105,8 @@ export default function NotificationsModal({
     switch (type) {
       case "like":
         return <Heart size={13} color="#f43f5e" fill="#f43f5e" />;
+      case "repost":
+        return <Repeat2 size={13} color="#10b981" />;
       case "comment":
       case "comment_reply":
         return <MessageCircle size={13} color="#38bdf8" />;

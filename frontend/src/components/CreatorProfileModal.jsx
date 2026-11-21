@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { 
-  ArrowLeft, Share2, Heart, Lock, Grid3X3, 
+  ArrowLeft, Share2, Heart, Lock, Grid3X3, Repeat2,
   MapPin, Globe, Sparkles, Send, Play, Loader2,
   Film, Link2, ChevronDown, Plus, UserPlus, X
 } from "lucide-react";
@@ -122,26 +122,31 @@ export default function CreatorProfileModal({
   const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview);
   const [tabVideos, setTabVideos] = useState(() => initialCache?.tabVideos || {
     posts: initialCache?.videos || [],
+    reposts: [],
     reels: [],
     premium: []
   });
   const [tabPages, setTabPages] = useState(() => initialCache?.tabPages || {
     posts: 1,
+    reposts: 1,
     reels: 1,
     premium: 1
   });
   const [tabHasMore, setTabHasMore] = useState(() => initialCache?.tabHasMore || {
     posts: Boolean(initialCache?.videos?.length >= 12),
+    reposts: false,
     reels: false,
     premium: false
   });
   const [tabLoading, setTabLoading] = useState({
     posts: false,
+    reposts: false,
     reels: false,
     premium: false
   });
   const [loadedTabs, setLoadedTabs] = useState(() => initialCache?.loadedTabs || {
     posts: true,
+    reposts: false,
     reels: false,
     premium: false
   });
@@ -453,6 +458,7 @@ export default function CreatorProfileModal({
         }));
         setLoadedTabs({
           posts: true,
+          reposts: false,
           reels: false,
           premium: false
         });
@@ -493,10 +499,10 @@ export default function CreatorProfileModal({
       // 🌟 INSTANT (0MS) CACHE RESTORATION
       setCreatorData(cached.creatorData);
       setVideos(cached.videos || []);
-      setTabVideos(cached.tabVideos || { posts: [], reels: [], premium: [] });
-      setTabPages(cached.tabPages || { posts: 1, reels: 1, premium: 1 });
-      setTabHasMore(cached.tabHasMore || { posts: false, reels: false, premium: false });
-      setLoadedTabs(cached.loadedTabs || { posts: true, reels: false, premium: false });
+      setTabVideos(cached.tabVideos || { posts: [], reposts: [], reels: [], premium: [] });
+      setTabPages(cached.tabPages || { posts: 1, reposts: 1, reels: 1, premium: 1 });
+      setTabHasMore(cached.tabHasMore || { posts: false, reposts: false, reels: false, premium: false });
+      setLoadedTabs(cached.loadedTabs || { posts: true, reposts: false, reels: false, premium: false });
       setActiveTab(cached.activeTab || "posts");
       setHighlights(cached.highlights || []);
       setIsSubscribed(Boolean(cached.isSubscribed));
@@ -531,6 +537,8 @@ export default function CreatorProfileModal({
       fetchTabVideos("premium", 1, false);
     } else if (activeTab === "reels" && !loadedTabs.reels && !tabLoading.reels) {
       fetchTabVideos("reels", 1, false);
+    } else if (activeTab === "reposts" && !loadedTabs.reposts && !tabLoading.reposts) {
+      fetchTabVideos("reposts", 1, false);
     } else if (activeTab === "posts" && !loadedTabs.posts && !tabLoading.posts) {
       fetchTabVideos("posts", 1, false);
     }
@@ -554,8 +562,30 @@ export default function CreatorProfileModal({
       setTabVideos(prev => ({
         ...prev,
         posts: (prev.posts || []).filter(item => String(item.message_id || item.id) !== deletedId),
+        reposts: (prev.reposts || []).filter(item => String(item.message_id || item.id) !== deletedId),
         reels: (prev.reels || []).filter(item => String(item.message_id || item.id) !== deletedId),
         premium: (prev.premium || []).filter(item => String(item.message_id || item.id) !== deletedId),
+      }));
+    };
+
+    const handleRepostSync = (event) => {
+      const { message_id, reposted, reposts_count } = event.detail || {};
+      const targetId = String(message_id || "");
+      if (!targetId) return;
+      const syncList = (list) => (list || []).map((v) =>
+        String(v.message_id || "") === targetId
+          ? {
+              ...v,
+              is_reposted: Boolean(reposted),
+              reposts_count: typeof reposts_count === "number" ? reposts_count : v.reposts_count
+            }
+          : v
+      );
+      setTabVideos(prev => ({
+        ...prev,
+        posts: syncList(prev.posts),
+        reposts: syncList(prev.reposts),
+        reels: syncList(prev.reels),
       }));
     };
 
@@ -581,9 +611,11 @@ export default function CreatorProfileModal({
 
     window.addEventListener("videoDeleted", handleVideoDeleted);
     window.addEventListener("videoUpdated", handleVideoUpdated);
+    window.addEventListener("videoRepostChanged", handleRepostSync);
     return () => {
       window.removeEventListener("videoDeleted", handleVideoDeleted);
       window.removeEventListener("videoUpdated", handleVideoUpdated);
+      window.removeEventListener("videoRepostChanged", handleRepostSync);
     };
   }, []);
 
@@ -1427,6 +1459,19 @@ export default function CreatorProfileModal({
                 {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>POSTS</span>}
               </button>
               <button 
+                onClick={() => handleTabChange("reposts")} 
+                style={{ 
+                  ...tabBtnStyle, 
+                  borderTop: (isDesktop && activeTab === "reposts") ? "1px solid #ffffff" : "none",
+                  borderBottom: (!isDesktop && activeTab === "reposts") ? "2px solid #ffffff" : "none",
+                  opacity: activeTab === "reposts" ? 1 : 0.4, 
+                  color: activeTab === "reposts" ? "#d4d4d8" : "#a8a8a8" 
+                }}
+              >
+                <Repeat2 size={isDesktop ? 16 : 22} />
+                {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>REPOSTS</span>}
+              </button>
+              <button 
                 onClick={() => handleTabChange("reels")} 
                 style={{ 
                   ...tabBtnStyle, 
@@ -1482,37 +1527,39 @@ export default function CreatorProfileModal({
                 <div style={{ ...loaderCenterStyle, padding: "80px 20px" }}>
                   <Loader2 size={32} className="animate-spin" color="#FFD700" />
                   <span style={{ marginTop: "12px", color: "#8e8e93", fontSize: "14px" }}>
-                    {activeTab === "premium" ? "Loading VIP exclusive drops..." : "Loading posts..."}
+                    {activeTab === "premium" ? "Loading VIP exclusive drops..." : activeTab === "reposts" ? "Loading reposts..." : "Loading posts..."}
                   </span>
                 </div>
               ) : displayedVideos.length === 0 ? (
                 <div style={emptyVideosStyle}>
                   <div style={{ width: "56px", height: "56px", borderRadius: "50%", border: "2px solid #333", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "12px" }}>
-                    {activeTab === "premium" ? <Lock size={26} color="#FFD700" /> : <Grid3X3 size={26} color="#555" />}
+                    {activeTab === "premium" ? <Lock size={26} color="#FFD700" /> : activeTab === "reposts" ? <Repeat2 size={26} color="#555" /> : <Grid3X3 size={26} color="#555" />}
                   </div>
                   <span style={{ color: "#d4d4d8", fontWeight: "700", fontSize: "15px" }}>
-                    {activeTab === "premium" ? "No VIP Exclusive Drops Yet" : "No Posts Yet"}
+                    {activeTab === "premium" ? "No VIP Exclusive Drops Yet" : activeTab === "reposts" ? "No Reposts Yet" : "No Posts Yet"}
                   </span>
                   <span style={{ marginTop: "4px", color: "#8e8e93", fontSize: "13px" }}>
                     {activeTab === "premium" 
                       ? `When @${creatorUsername} publishes VIP exclusive drops, they will appear here.`
+                      : activeTab === "reposts"
+                      ? `When @${creatorUsername} reposts fellow creators, they will appear here.`
                       : `When @${creatorUsername} uploads posts or reels, they will appear here.`}
                   </span>
                 </div>
               ) : (
                 <div style={{ 
-                  padding: activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "16px 12px 30px 12px" : "14px 4px 24px 4px"),
+                  padding: (activeTab === "posts" || activeTab === "reposts") ? "0 0 30px 0" : (isDesktop ? "16px 12px 30px 12px" : "14px 4px 24px 4px"),
                   width: "100%",
                   boxSizing: "border-box"
                 }}>
-                  {activeTab === "posts" ? (
+                  {(activeTab === "posts" || activeTab === "reposts") ? (
                     <div style={{
                       width: "100%",
                       animation: "fadeIn 0.3s ease-out"
                     }}>
                       {displayedVideos.map((v, idx) => (
                         <FeedPost 
-                          key={`${v.chat_id || ''}:${v.message_id || v.id || idx}`}
+                          key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`}
                           video={v}
                           isLast={idx === displayedVideos.length - 1}
                           onVideoClick={(vData) => handleVideoCardClick(vData)}
@@ -1527,6 +1574,12 @@ export default function CreatorProfileModal({
                           onCreatorClick={(handle, opts) => {
                             if (opts?.autoSubscribe) {
                               setShowSubscribeModal(true);
+                              return;
+                            }
+                            const cleanHandle = String(handle || "").replace(/^@/, "").trim().toLowerCase();
+                            const currentHandle = String(creatorData?.username || creatorUsername || "").replace(/^@/, "").trim().toLowerCase();
+                            if (cleanHandle && cleanHandle !== currentHandle) {
+                              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: { username: cleanHandle } }));
                             }
                           }}
                           onReportClick={(vData) => {

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { 
   ArrowLeft, Settings, Grid3X3, Heart, Lock, Share2,
   Camera, Sparkles, Edit3, MapPin, Globe, Award, ExternalLink, ShieldCheck, Eye,
-  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Bell
+  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Bell, Repeat2
 } from "lucide-react"; 
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
 import DirectMessageIcon from "../components/DirectMessageIcon"; 
@@ -97,6 +97,7 @@ export default function Profile({
   // Live profile stats
   const [creatorStats, setCreatorStats] = useState({
     posts: 0,
+    reposts: 0,
     followers: 0,
     following: 0,
     subscribers: 0,
@@ -343,6 +344,7 @@ export default function Profile({
 
   const { videos: liked, loading: likedLoading, hasMore: hasMoreLiked, loadMore: loadMoreLiked, refresh: refreshLiked } = useVideos("likes", fetchLimit);
   const { videos: saved, loading: savedLoading, hasMore: hasMoreSaved, loadMore: loadMoreSaved, refresh: refreshSaved } = useVideos("saved", fetchLimit);
+  const { videos: reposted, loading: repostsLoading, hasMore: hasMoreReposts, loadMore: loadMoreReposts, refresh: refreshReposts } = useVideos("reposts", fetchLimit);
   const { videos: history, loading: historyLoading, hasMore: hasMoreHistory, loadMore: loadMoreHistory, refresh: refreshHistory } = useVideos("history", fetchLimit);
 
   // User/Creator's own posts state
@@ -362,13 +364,16 @@ export default function Profile({
     if (!user?.username) return;
     setCreatorPostsLoading(true);
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?page=${targetPage}&limit=${fetchLimit}`);
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?page=${targetPage}&limit=${fetchLimit}`,
+        { headers: getAuthAndViewerHeaders() }
+      );
       const data = await res.json();
       if (data?.videos) {
         setCreatorPosts(prev => {
           const combined = isNew ? data.videos : [...prev, ...data.videos];
           const map = new Map();
-          combined.forEach(v => map.set(`${v.chat_id}:${v.message_id}`, v));
+          combined.forEach(v => map.set(`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id}:${v.message_id}`, v));
           return Array.from(map.values());
         });
         setHasMoreCreatorPosts(Boolean(data.hasMore));
@@ -385,7 +390,10 @@ export default function Profile({
     if (!user?.username || !user?.is_creator) return;
     setCreatorPremiumLoading(true);
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?tab=premium&page=${targetPage}&limit=${fetchLimit}`);
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?tab=premium&page=${targetPage}&limit=${fetchLimit}`,
+        { headers: getAuthAndViewerHeaders() }
+      );
       const data = await res.json();
       if (data?.videos) {
         setCreatorPremiumPosts(prev => {
@@ -424,6 +432,55 @@ export default function Profile({
     window.addEventListener("userAvatarUpdated", handleAvatarUpdate);
     return () => window.removeEventListener("userAvatarUpdated", handleAvatarUpdate);
   }, []);
+
+  useEffect(() => {
+    const handleRepostSync = (e) => {
+      const { message_id, reposted, reposts_count, video } = e.detail || {};
+      const targetId = String(message_id || "");
+      if (!targetId) return;
+
+      setCreatorPosts((prev) => {
+        const updated = prev.map((v) =>
+          String(v.message_id || "") === targetId
+            ? {
+                ...v,
+                is_reposted: Boolean(reposted),
+                reposts_count: typeof reposts_count === "number" ? reposts_count : v.reposts_count
+              }
+            : v
+        );
+        if (!reposted) {
+          return updated.filter(
+            (v) => !(String(v.message_id || "") === targetId && v.reposted_by && Number(v.reposted_by.id) === Number(user?.id))
+          );
+        }
+        if (video && user?.id) {
+          const hasRepostEntry = updated.some(
+            (v) => String(v.message_id || "") === targetId && v.reposted_by && Number(v.reposted_by.id) === Number(user.id)
+          );
+          if (!hasRepostEntry) {
+            return [
+              {
+                ...video,
+                is_reposted: true,
+                reposts_count: typeof reposts_count === "number" ? reposts_count : Number(video.reposts_count || 0),
+                reposted_by: {
+                  id: Number(user.id),
+                  username: user.username,
+                  display_name: user.display_name || user.username,
+                  is_verified: Boolean(user.is_verified)
+                }
+              },
+              ...updated
+            ];
+          }
+        }
+        return updated;
+      });
+    };
+    window.addEventListener("videoRepostChanged", handleRepostSync);
+    return () => window.removeEventListener("videoRepostChanged", handleRepostSync);
+  }, [user?.id, user?.username, user?.display_name, user?.is_verified]);
 
   useEffect(() => {
     if (user?.is_creator && user?.username && activeTab === "premium" && !hasLoadedPremiumOnce && !creatorPremiumLoading) {
@@ -478,6 +535,11 @@ export default function Profile({
     loading = savedLoading;
     hasMore = hasMoreSaved;
     loadMore = loadMoreSaved;
+  } else if (activeTab === "reposts") {
+    rawVideosToDisplay = reposted || [];
+    loading = repostsLoading;
+    hasMore = hasMoreReposts;
+    loadMore = loadMoreReposts;
   } else if (activeTab === "history") {
     rawVideosToDisplay = history || [];
     loading = historyLoading;
@@ -529,13 +591,15 @@ export default function Profile({
         if (refreshLiked) await refreshLiked();
       } else if (activeTab === "saved") {
         if (refreshSaved) await refreshSaved();
+      } else if (activeTab === "reposts") {
+        if (refreshReposts) await refreshReposts();
       } else if (activeTab === "history") {
         if (refreshHistory) await refreshHistory();
       }
     } catch (err) {
       console.error("Profile pull-to-refresh error:", err);
     }
-  }, [user?.username, user?.is_creator, activeTab, fetchCreatorPosts, fetchCreatorPremiumPosts, refreshLiked, refreshSaved, refreshHistory, onUpdateUser]);
+  }, [user?.username, user?.is_creator, activeTab, fetchCreatorPosts, fetchCreatorPremiumPosts, refreshLiked, refreshSaved, refreshReposts, refreshHistory, onUpdateUser]);
 
   const handleClearWatchHistory = async () => {
     const ok = await showConfirm({
@@ -1396,7 +1460,7 @@ export default function Profile({
         <div style={{ 
           ...tabsContainerStyle, 
           justifyContent: isDesktop ? "center" : "space-around",
-          gap: isDesktop ? "50px" : "0",
+          gap: isDesktop ? "32px" : "0",
           borderTop: "1px solid #262626",
           top: isDesktop ? "53px" : "48px"
         }}>
@@ -1406,6 +1470,16 @@ export default function Profile({
             onClick={() => setActiveTab("videos")} 
             icon={<Grid3X3 size={isDesktop ? 16 : 22} />} 
             label="POSTS" 
+          />
+          <TabButton 
+            isDesktop={isDesktop} 
+            active={activeTab === "reposts"} 
+            onClick={() => {
+              setActiveTab("reposts");
+              if (refreshReposts) refreshReposts();
+            }} 
+            icon={<Repeat2 size={isDesktop ? 16 : 22} />} 
+            label="REPOSTS" 
           />
           {user?.is_creator && (
             <TabButton 
@@ -1453,7 +1527,7 @@ export default function Profile({
 
         {/* 🌟 VIDEO FEED GRID / SUBSCRIPTIONS */}
         <div style={{ 
-          paddingTop: activeTab === "videos" ? "0" : (isDesktop ? "20px" : "14px"),
+          paddingTop: (activeTab === "videos" || activeTab === "reposts") ? "0" : (isDesktop ? "20px" : "14px"),
           paddingBottom: "30px",
           width: "100%",
           boxSizing: "border-box"
@@ -1560,14 +1634,14 @@ export default function Profile({
             </div>
           ) : (
             <>
-              {activeTab === "videos" && !activeGroup ? (
+              {(activeTab === "videos" || activeTab === "reposts") && !activeGroup ? (
                 <div style={{ 
                   width: "100%",
                   animation: "fadeIn 0.3s ease-out"
                 }}>
                   {videosToDisplay.map((v, idx) => (
                     <FeedPost 
-                      key={`${v.chat_id || ''}:${v.message_id || v.id || idx}`} 
+                      key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`} 
                       video={v} 
                       isLast={idx === videosToDisplay.length - 1} 
                       onVideoClick={(vData) => handleOpenVideo(vData)} 
@@ -1648,6 +1722,8 @@ export default function Profile({
                   <div style={{ width: "60px", height: "60px", borderRadius: "50%", border: "2px solid #333", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px auto" }}>
                     {activeTab === "likes" ? (
                       <Heart size={28} color="#555" />
+                    ) : activeTab === "reposts" ? (
+                      <Repeat2 size={28} color="#555" />
                     ) : activeTab === "saved" ? (
                       <Bookmark size={28} color="#555" />
                     ) : activeTab === "history" ? (
@@ -1661,6 +1737,8 @@ export default function Profile({
                   <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#d4d4d8", margin: "0 0 6px 0" }}>
                     {activeTab === "likes" 
                       ? "No Liked Videos Yet" 
+                      : activeTab === "reposts"
+                      ? "No Reposts Yet"
                       : activeTab === "saved"
                       ? "No Saved Videos Yet"
                       : activeTab === "history"
@@ -1672,6 +1750,8 @@ export default function Profile({
                   <p style={{ fontSize: "13px", color: "#8e8e93", maxWidth: "300px", margin: "0 auto", lineHeight: "1.4" }}>
                     {activeTab === "likes" 
                       ? "Videos you like will appear here." 
+                      : activeTab === "reposts"
+                      ? "Videos you repost will appear here and in your followers' feeds."
                       : activeTab === "saved"
                       ? "Videos you bookmark will appear here for easy access."
                       : activeTab === "history"

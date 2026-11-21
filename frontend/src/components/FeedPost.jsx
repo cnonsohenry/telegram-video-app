@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Heart, MessageCircle, Share2, Eye, Play, Lock, 
-  ChevronLeft, ChevronRight, MoreVertical, Bookmark 
+  ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2 
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
 import { renderClickableCaption } from "./ClickableCaption";
-import { promptLogin, showToast, openShareSheet } from "../utils/toast";
+import { promptLogin, showToast, openShareSheet, promptEmailVerification } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
@@ -372,15 +372,39 @@ function FeedPost({
   }, [thumbSrc]);
   
   const [likesCount, setLikesCount] = useState(Number(video.likes_count || 0));
-  const [isLiked, setIsLiked] = useState(false);
+  const [isLiked, setIsLiked] = useState(Boolean(video.is_liked));
   const [likePopping, setLikePopping] = useState(false);
   const [savePopping, setSavePopping] = useState(false);
+  const [repostPopping, setRepostPopping] = useState(false);
   
   const [savesCount, setSavesCount] = useState(Number(video.saves_count || 0));
-  const [isSaved, setIsSaved] = useState(false);
+  const [isSaved, setIsSaved] = useState(Boolean(video.is_saved));
+
+  const [repostsCount, setRepostsCount] = useState(Number(video.reposts_count || 0));
+  const [isReposted, setIsReposted] = useState(Boolean(video.is_reposted));
   
   const [sharesCount, setSharesCount] = useState(Number(video.shares_count || 0));
   const [commentsCount, setCommentsCount] = useState(Number(video.comments_count || 0));
+
+  useEffect(() => {
+    setRepostsCount(Number(video.reposts_count || 0));
+    if (video.is_reposted !== undefined) setIsReposted(Boolean(video.is_reposted));
+    if (video.is_liked !== undefined) setIsLiked(Boolean(video.is_liked));
+    if (video.is_saved !== undefined) setIsSaved(Boolean(video.is_saved));
+  }, [video.message_id, video.reposts_count, video.is_reposted, video.is_liked, video.is_saved]);
+
+  useEffect(() => {
+    const handleRepostSync = (e) => {
+      if (e.detail && String(e.detail.message_id) === String(video.message_id)) {
+        setIsReposted(Boolean(e.detail.reposted));
+        if (typeof e.detail.reposts_count === "number") {
+          setRepostsCount(e.detail.reposts_count);
+        }
+      }
+    };
+    window.addEventListener("videoRepostChanged", handleRepostSync);
+    return () => window.removeEventListener("videoRepostChanged", handleRepostSync);
+  }, [video.message_id]);
 
   const isPremium = video.category === "premium" || video.is_premium === true;
   const isUnlocked = !isPremium || isUserSubscribedToCreator(user, video);
@@ -485,8 +509,9 @@ function FeedPost({
     })
     .then(res => res.ok ? res.json() : {})
     .then(data => {
-      if (data.isLiked) setIsLiked(true);
-      if (data.isSaved) setIsSaved(true);
+      if (data.isLiked !== undefined) setIsLiked(Boolean(data.isLiked));
+      if (data.isSaved !== undefined) setIsSaved(Boolean(data.isSaved));
+      if (data.isReposted !== undefined) setIsReposted(Boolean(data.isReposted));
     })
     .catch(err => console.error("Failed to fetch interaction state", err));
   }, [isPlaying, video.message_id]);
@@ -724,6 +749,67 @@ function FeedPost({
     } catch (err) {}
   };
 
+  const handleRepost = async (e) => {
+    e.stopPropagation();
+    if (isPremium) return;
+    const token = localStorage.getItem("token");
+    if (!token) return promptLogin("repost");
+
+    if (user && !user.email_verified && user.role !== "admin") {
+      return promptEmailVerification({ reason: "repost", email: user.email });
+    }
+
+    const prevReposted = isReposted;
+    const prevCount = repostsCount;
+    const nextReposted = !prevReposted;
+    const nextCount = prevReposted ? Math.max(0, prevCount - 1) : prevCount + 1;
+
+    setIsReposted(nextReposted);
+    setRepostsCount(nextCount);
+    if (nextReposted) {
+      setRepostPopping(true);
+      setTimeout(() => setRepostPopping(false), 380);
+    }
+    window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+      detail: { message_id: video.message_id, reposted: nextReposted, reposts_count: nextCount, video }
+    }));
+
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/interactions/repost`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ message_id: video.message_id })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const finalState = Boolean(data.reposted);
+        const finalCount = typeof data.reposts_count === "number" ? data.reposts_count : nextCount;
+        setIsReposted(finalState);
+        setRepostsCount(finalCount);
+        window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+          detail: { message_id: video.message_id, reposted: finalState, reposts_count: finalCount, video }
+        }));
+      } else {
+        setIsReposted(prevReposted);
+        setRepostsCount(prevCount);
+        window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+          detail: { message_id: video.message_id, reposted: prevReposted, reposts_count: prevCount, video }
+        }));
+        if (res.status === 403 && data?.requires_email_verification) {
+          promptEmailVerification({ reason: "repost", email: data.email || user?.email });
+        } else if (data?.error) {
+          showToast(data.error, "error");
+        }
+      }
+    } catch (err) {
+      setIsReposted(prevReposted);
+      setRepostsCount(prevCount);
+      window.dispatchEvent(new CustomEvent("videoRepostChanged", {
+        detail: { message_id: video.message_id, reposted: prevReposted, reposts_count: prevCount, video }
+      }));
+    }
+  };
+
   const handleShare = (e) => {
     e.stopPropagation();
     if (isPremium) return;
@@ -787,9 +873,46 @@ function FeedPost({
   const avatarUrl = rawAvatar || (uploaderId ? `${APP_CONFIG.apiUrl}/avatar.jpg?user_id=${uploaderId}&v=2` : (creatorHandle ? `${APP_CONFIG.apiUrl}/avatar.jpg?username=${encodeURIComponent(creatorHandle)}&v=2` : '/assets/default-avatar.png'));
   const displayName = getPostDisplayName(video);
   const formattedDate = formatTwitterDate(video.created_at);
+  const reposter = video.reposted_by;
+  const isSelfReposted = Boolean(user && reposter && (
+    (reposter.id && Number(reposter.id) === Number(user.id)) ||
+    (reposter.username && user.username && String(reposter.username).toLowerCase() === String(user.username).toLowerCase())
+  ));
+  const reposterHandle = reposter?.username;
+  const reposterLabel = reposter
+    ? (isSelfReposted ? "You reposted" : `${reposter.display_name || reposterHandle || "Someone"} reposted`)
+    : null;
 
   return (
-    <div ref={isLast ? lastElementRef : null} style={postStyle}>
+    <div ref={isLast ? lastElementRef : null} style={{ ...postStyle, flexDirection: "column" }}>
+      {reposter && (
+        <div
+          onClick={(e) => {
+            if (reposterHandle && onCreatorClick) {
+              e.stopPropagation();
+              onCreatorClick(reposterHandle);
+            }
+          }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            marginLeft: "26px",
+            marginBottom: "6px",
+            fontSize: "13px",
+            fontWeight: "700",
+            color: "#71767b",
+            cursor: reposterHandle && onCreatorClick ? "pointer" : "default",
+            minWidth: 0
+          }}
+        >
+          <Repeat2 size={14} strokeWidth={2.3} color="#71767b" style={{ flexShrink: 0 }} />
+          <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {reposterLabel}
+          </span>
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "row", minWidth: 0 }}>
       <div style={avatarColumnStyle}>
         <StoryAvatar
           username={creatorHandle}
@@ -1275,6 +1398,20 @@ function FeedPost({
             </div>
 
             <div
+              className="nhm-tactile"
+              style={{ ...actionItemStyle, color: isReposted ? "#10b981" : "#71767b" }}
+              onClick={handleRepost}
+              aria-label="Repost"
+            >
+              <Repeat2
+                size={18}
+                strokeWidth={isReposted ? 2.4 : 2}
+                className={repostPopping ? "nhm-icon-pop" : undefined}
+              />
+              <span>{repostsCount > 0 ? repostsCount : ''}</span>
+            </div>
+
+            <div
               className="nhm-tactile nhm-heart-btn"
               style={{ ...actionItemStyle, color: isLiked ? "#f91880" : "#71767b" }}
               onClick={handleLike}
@@ -1307,6 +1444,7 @@ function FeedPost({
           </div>
         )}
       </div>
+      </div>
     </div>
   );
 }
@@ -1319,6 +1457,9 @@ export default React.memo(FeedPost, (prevProps, nextProps) => {
     prevProps.video.comments_count === nextProps.video.comments_count &&
     prevProps.video.shares_count === nextProps.video.shares_count &&
     prevProps.video.saves_count === nextProps.video.saves_count &&
+    prevProps.video.reposts_count === nextProps.video.reposts_count &&
+    prevProps.video.is_reposted === nextProps.video.is_reposted &&
+    prevProps.video.reposted_by?.username === nextProps.video.reposted_by?.username &&
     prevProps.isLast === nextProps.isLast &&
     prevProps.isAnyModalOpen === nextProps.isAnyModalOpen &&
     prevProps.user?.id === nextProps.user?.id &&

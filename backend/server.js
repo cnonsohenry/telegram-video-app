@@ -465,9 +465,20 @@ async function initDatabase() {
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS comments_count BIGINT DEFAULT 0`);
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS shares_count BIGINT DEFAULT 0`);
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS saves_count BIGINT DEFAULT 0`);
+      await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS reposts_count BIGINT DEFAULT 0`);
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS seo_description TEXT`);
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS search_phrase TEXT`);
       await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS media_group_id TEXT`);
+
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS reposts (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+          message_id TEXT NOT NULL,
+          created_at TIMESTAMP DEFAULT NOW(),
+          UNIQUE(user_id, message_id)
+        )
+      `);
 
       await pool.query(`
         CREATE TABLE IF NOT EXISTS creator_stories (
@@ -558,6 +569,8 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_message_id ON videos (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_likes_user_recent ON likes (user_id, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_saves_user_recent ON saves (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_user_created ON reposts (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_message_id ON reposts (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_active_expires ON creator_stories (expires_at) WHERE is_active = TRUE`);
       
       console.log("✅ Database initialized (Admins, App_Users, Videos, Transactions, Stories & Interactions)");
@@ -2022,6 +2035,23 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
     comments_count: Number(v.comments_count || 0),
     shares_count: Number(v.shares_count || 0),
     saves_count: Number(v.saves_count || 0),
+    reposts_count: Number(v.reposts_count || 0),
+    ...(v.reposted_at ? { reposted_at: v.reposted_at } : {}),
+    ...(v.reposted_by
+      ? { reposted_by: v.reposted_by }
+      : v.repost_actor_id
+        ? {
+            reposted_by: {
+              id: Number(v.repost_actor_id),
+              username: v.repost_actor_username || "creator",
+              display_name: v.repost_actor_display_name || v.repost_actor_username || "Creator",
+              is_verified: Boolean(v.repost_actor_verified)
+            }
+          }
+        : {}),
+    ...(v.is_reposted !== undefined ? { is_reposted: Boolean(v.is_reposted) } : {}),
+    ...(v.is_liked !== undefined ? { is_liked: Boolean(v.is_liked) } : {}),
+    ...(v.is_saved !== undefined ? { is_saved: Boolean(v.is_saved) } : {}),
     duration: v.duration ? Number(v.duration) : null,
     x_score: v.x_score !== undefined ? Number(v.x_score) : undefined
   };
@@ -2203,10 +2233,13 @@ app.get("/api/videos", async (req, res) => {
       const offIdx = fParams.length;
 
       const followingQuery = `
-        WITH DistinctFollowed AS (
+        WITH FollowedOriginals AS (
           SELECT
             v.id,
-            v.created_at,
+            CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END AS post_key,
+            v.created_at AS activity_at,
+            NULL::BIGINT AS repost_actor_id,
+            NULL::TIMESTAMP AS reposted_at,
             ROW_NUMBER() OVER(
               PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
               ORDER BY v.created_at ASC
@@ -2219,11 +2252,48 @@ app.get("/api/videos", async (req, res) => {
             AND ${VIDEO_SAFE_SQL}
             ${negSql}
         ),
+        FollowedReposts AS (
+          SELECT
+            v.id,
+            CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END AS post_key,
+            r.created_at AS activity_at,
+            r.user_id::BIGINT AS repost_actor_id,
+            r.created_at AS reposted_at,
+            1::BIGINT AS group_count
+          FROM reposts r
+          JOIN videos v ON v.message_id = r.message_id
+          WHERE r.user_id = ANY($1::BIGINT[])
+            AND LOWER(COALESCE(v.category, '')) != 'premium'
+            AND ${VIDEO_SAFE_SQL}
+            ${negSql}
+            AND NOT EXISTS (SELECT 1 FROM app_users b_r WHERE b_r.id = r.user_id AND b_r.is_banned = TRUE)
+        ),
+        CombinedFollowing AS (
+          SELECT id, post_key, activity_at, repost_actor_id, reposted_at, group_count
+          FROM FollowedOriginals WHERE rn = 1
+          UNION ALL
+          SELECT id, post_key, activity_at, repost_actor_id, reposted_at, group_count
+          FROM FollowedReposts
+        ),
+        DeduplicatedFollowing AS (
+          SELECT *,
+            ROW_NUMBER() OVER(PARTITION BY post_key ORDER BY activity_at DESC, id ASC) AS post_rn
+          FROM CombinedFollowing
+        ),
         PagedFollowed AS (
-          SELECT id, group_count FROM DistinctFollowed WHERE rn = 1 ORDER BY created_at DESC LIMIT $${limIdx} OFFSET $${offIdx}
+          SELECT id, activity_at, repost_actor_id, reposted_at, group_count
+          FROM DeduplicatedFollowing
+          WHERE post_rn = 1
+          ORDER BY activity_at DESC
+          LIMIT $${limIdx} OFFSET $${offIdx}
         )
         SELECT v.*,
           p.group_count,
+          p.reposted_at,
+          p.repost_actor_id,
+          ra.username AS repost_actor_username,
+          COALESCE(ra.display_name, ra.username) AS repost_actor_display_name,
+          COALESCE(ra.is_verified, FALSE) AS repost_actor_verified,
           COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
           COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
           COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
@@ -2231,13 +2301,36 @@ app.get("/api/videos", async (req, res) => {
           COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
         FROM PagedFollowed p
         JOIN videos v ON v.id = p.id
+        LEFT JOIN app_users ra ON ra.id = p.repost_actor_id
         LEFT JOIN users u ON v.uploader_id = u.user_id
         LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
         LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
-        ORDER BY v.created_at DESC
+        ORDER BY p.activity_at DESC
       `;
 
       const fRes = await pool.query(followingQuery, fParams);
+      const albumGroupIds = [...new Set(
+        fRes.rows
+          .filter((r) => r.repost_actor_id && r.media_group_id && r.media_group_id !== "none")
+          .map((r) => String(r.media_group_id))
+      )];
+      if (albumGroupIds.length > 0) {
+        const gcRes = await pool.query(
+          `SELECT media_group_id, COUNT(*)::int AS cnt
+           FROM videos
+           WHERE media_group_id = ANY($1::TEXT[])
+             AND (status = 'ready' OR status IS NULL)
+             AND (status != 'flagged' AND status != 'deleted')
+           GROUP BY media_group_id`,
+          [albumGroupIds]
+        );
+        const gcMap = new Map(gcRes.rows.map((r) => [String(r.media_group_id), Number(r.cnt || 1)]));
+        fRes.rows.forEach((r) => {
+          if (r.repost_actor_id && r.media_group_id && gcMap.has(String(r.media_group_id))) {
+            r.group_count = gcMap.get(String(r.media_group_id));
+          }
+        });
+      }
       const rawFollowed = interleaveByAuthor(fRes.rows, 2).map((v) => mapVideoToResponse(v, apiBaseUrl));
       const enriched = await attachWatchStateToVideos(pool, viewer, rawFollowed);
 
@@ -2987,8 +3080,11 @@ app.get("/api/interactions/state/:message_id", authenticateToken, async (req, re
     const { message_id } = req.params;
     const user_id = req.user.id;
     
-    const likeRes = await pool.query("SELECT 1 FROM likes WHERE user_id=$1 AND message_id=$2", [user_id, message_id]);
-    const saveRes = await pool.query("SELECT 1 FROM saves WHERE user_id=$1 AND message_id=$2", [user_id, message_id]);
+    const [likeRes, saveRes, repostRes] = await Promise.all([
+      pool.query("SELECT 1 FROM likes WHERE user_id=$1 AND message_id=$2", [user_id, message_id]),
+      pool.query("SELECT 1 FROM saves WHERE user_id=$1 AND message_id=$2", [user_id, message_id]),
+      pool.query("SELECT 1 FROM reposts WHERE user_id=$1 AND message_id=$2", [user_id, message_id]).catch(() => ({ rows: [] }))
+    ]);
     
     let isFollowing = false;
     let isSubscribed = false;
@@ -3028,6 +3124,7 @@ app.get("/api/interactions/state/:message_id", authenticateToken, async (req, re
     res.json({
       isLiked: likeRes.rows.length > 0,
       isSaved: saveRes.rows.length > 0,
+      isReposted: repostRes.rows.length > 0,
       isFollowing: isFollowing,
       isSubscribed: isSubscribed
     });
@@ -3112,6 +3209,199 @@ app.get("/api/interactions/saved", authenticateToken, async (req, res) => {
   } catch (err) {
     console.error("Saved videos error:", err);
     res.status(500).json({ error: "Failed to fetch saved videos" });
+  }
+});
+
+app.get("/api/interactions/reposts", authenticateToken, async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    const user_id = req.user.id;
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.max(1, Math.min(50, Number(req.query.limit || 12)));
+    const offset = (page - 1) * limit;
+    const apiBaseUrl = process.env.API_BASE_URL;
+
+    const [countRes, actorRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)
+         FROM reposts r
+         JOIN videos v ON r.message_id = v.message_id
+         WHERE r.user_id = $1
+           AND LOWER(COALESCE(v.category, '')) != 'premium'
+           AND ${VIDEO_SAFE_SQL}`,
+        [user_id]
+      ),
+      pool.query(
+        "SELECT id, username, COALESCE(display_name, username) AS display_name, COALESCE(is_verified, FALSE) AS is_verified FROM app_users WHERE id = $1 LIMIT 1",
+        [user_id]
+      )
+    ]);
+
+    const total = Number(countRes.rows[0]?.count || 0);
+    const actor = actorRes.rows[0] || {
+      id: user_id,
+      username: req.user.username || "user",
+      display_name: req.user.username || "You",
+      is_verified: false
+    };
+
+    const query = `
+      SELECT v.*,
+        r.created_at AS reposted_at,
+        COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+        COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+        COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+        COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
+        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+      FROM reposts r
+      JOIN videos v ON r.message_id = v.message_id
+      LEFT JOIN users u ON v.uploader_id = u.user_id
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+      WHERE r.user_id = $1
+        AND LOWER(COALESCE(v.category, '')) != 'premium'
+        AND ${VIDEO_SAFE_SQL}
+      ORDER BY r.created_at DESC
+      LIMIT $2 OFFSET $3
+    `;
+
+    const { rows } = await pool.query(query, [user_id, limit, offset]);
+    const albumGroupIds = [...new Set(
+      rows
+        .filter((row) => row.media_group_id && row.media_group_id !== "none")
+        .map((row) => String(row.media_group_id))
+    )];
+    if (albumGroupIds.length > 0) {
+      const gcRes = await pool.query(
+        `SELECT media_group_id, COUNT(*)::int AS cnt
+         FROM videos
+         WHERE media_group_id = ANY($1::TEXT[])
+           AND (status = 'ready' OR status IS NULL)
+           AND (status != 'flagged' AND status != 'deleted')
+         GROUP BY media_group_id`,
+        [albumGroupIds]
+      );
+      const gcMap = new Map(gcRes.rows.map((row) => [String(row.media_group_id), Number(row.cnt || 1)]));
+      rows.forEach((row) => {
+        if (row.media_group_id && gcMap.has(String(row.media_group_id))) {
+          row.group_count = gcMap.get(String(row.media_group_id));
+        }
+      });
+    }
+
+    const reposterInfo = {
+      id: Number(actor.id),
+      username: actor.username,
+      display_name: actor.display_name,
+      is_verified: Boolean(actor.is_verified)
+    };
+
+    const mapped = rows.map((row) => ({
+      ...mapVideoToResponse(row, apiBaseUrl),
+      is_reposted: true,
+      reposted_at: row.reposted_at,
+      reposted_by: reposterInfo
+    }));
+
+    const enriched = await attachWatchStateToVideos(pool, { userId: user_id }, mapped);
+    res.json({ page, limit, total, hasMore: offset + enriched.length < total, videos: enriched });
+  } catch (err) {
+    console.error("Reposted videos error:", err);
+    res.status(500).json({ error: "Failed to fetch reposted videos" });
+  }
+});
+
+app.post("/api/interactions/repost", authenticateToken, requireEmailVerified, async (req, res) => {
+  try {
+    const message_id = String(req.body?.message_id || "").trim();
+    const user_id = req.user.id;
+    if (!message_id) {
+      return res.status(400).json({ error: "Missing message_id" });
+    }
+
+    const vidRes = await pool.query(
+      `SELECT message_id, category, caption, COALESCE(reposts_count, 0) AS reposts_count
+       FROM videos
+       WHERE message_id = $1
+         AND (status = 'ready' OR status IS NULL)
+         AND (status != 'flagged' AND status != 'deleted')
+       LIMIT 1`,
+      [message_id]
+    );
+    if (vidRes.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found" });
+    }
+    const videoRow = vidRes.rows[0];
+    if (String(videoRow.category || "").toLowerCase().trim() === "premium") {
+      return res.status(403).json({ error: "VIP Exclusive content cannot be reposted publicly" });
+    }
+
+    const delRes = await pool.query(
+      "DELETE FROM reposts WHERE user_id = $1 AND message_id = $2 RETURNING id",
+      [user_id, message_id]
+    );
+
+    if (delRes.rows.length > 0) {
+      const upd = await pool.query(
+        "UPDATE videos SET reposts_count = GREATEST(COALESCE(reposts_count, 0) - 1, 0) WHERE message_id = $1 RETURNING COALESCE(reposts_count, 0) AS reposts_count",
+        [message_id]
+      );
+      invalidateForYouCacheForViewer({ userId: user_id });
+      return res.json({
+        reposted: false,
+        reposts_count: Number(upd.rows[0]?.reposts_count || 0)
+      });
+    }
+
+    const insRes = await pool.query(
+      "INSERT INTO reposts (user_id, message_id) VALUES ($1, $2) ON CONFLICT (user_id, message_id) DO NOTHING RETURNING id",
+      [user_id, message_id]
+    );
+
+    let nextCount = Number(videoRow.reposts_count || 0);
+    if (insRes.rows.length > 0) {
+      const upd = await pool.query(
+        "UPDATE videos SET reposts_count = COALESCE(reposts_count, 0) + 1 WHERE message_id = $1 RETURNING COALESCE(reposts_count, 0) AS reposts_count",
+        [message_id]
+      );
+      nextCount = Number(upd.rows[0]?.reposts_count || nextCount + 1);
+
+      Promise.all([
+        pool.query("SELECT username, COALESCE(display_name, username) AS display_name FROM app_users WHERE id = $1 LIMIT 1", [user_id]),
+        pool.query(
+          `SELECT COALESCE(au_id.id, au_tg.id) AS owner_id, v.caption
+           FROM videos v
+           LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+           LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+           WHERE v.message_id = $1 AND COALESCE(au_id.id, au_tg.id) IS NOT NULL
+           LIMIT 1`,
+          [message_id]
+        )
+      ]).then(([actorRes, ownerRes]) => {
+        const ownerId = ownerRes.rows[0]?.owner_id;
+        if (!ownerId || Number(ownerId) === Number(user_id)) return;
+        const actorName = actorRes.rows[0]?.display_name || actorRes.rows[0]?.username || "Someone";
+        const actorHandle = actorRes.rows[0]?.username || null;
+        createNotification(pool, {
+          userId: ownerId,
+          actorId: user_id,
+          type: "repost",
+          title: `${actorName} reposted your post`,
+          body: ownerRes.rows[0]?.caption ? String(ownerRes.rows[0].caption).slice(0, 120) : "",
+          entityId: message_id,
+          creatorUsername: actorHandle
+        });
+      }).catch(() => {});
+    }
+
+    invalidateForYouCacheForViewer({ userId: user_id });
+    return res.json({
+      reposted: true,
+      reposts_count: nextCount
+    });
+  } catch (err) {
+    console.error("Repost toggle error:", err);
+    return res.status(500).json({ error: "Repost toggle failed" });
   }
 });
 

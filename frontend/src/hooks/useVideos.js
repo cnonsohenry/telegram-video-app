@@ -42,6 +42,16 @@ export function useVideos(currentCategory, limit = 12) {
           return;
         }
         url = `${APP_CONFIG.apiUrl}/api/interactions/saved?page=${targetPage}&limit=${limit}`;
+      } else if (currentCategory === "reposts") {
+        const token = localStorage.getItem("token");
+        if (!token) {
+          setVideos([]);
+          setHasMore(false);
+          setLoading(false);
+          isFetching.current = false;
+          return;
+        }
+        url = `${APP_CONFIG.apiUrl}/api/interactions/reposts?page=${targetPage}&limit=${limit}`;
       } else if (currentCategory === "history") {
         url = `${APP_CONFIG.apiUrl}/api/interactions/history?page=${targetPage}&limit=${limit}`;
       } else {
@@ -115,11 +125,48 @@ export function useVideos(currentCategory, limit = 12) {
         setHasMore(false);
       }
     };
+    const handleRepostChanged = (e) => {
+      const { message_id, reposted, reposts_count, video } = e.detail || {};
+      const targetId = String(message_id || "");
+      if (!targetId) return;
+
+      if (currentCategory === "reposts") {
+        if (!reposted) {
+          setVideos((prev) => prev.filter((v) => String(v.message_id || "") !== targetId));
+        } else if (video) {
+          setVideos((prev) => {
+            const exists = prev.some((v) => String(v.message_id || "") === targetId);
+            if (exists) {
+              return prev.map((v) =>
+                String(v.message_id || "") === targetId
+                  ? { ...v, is_reposted: true, reposts_count: typeof reposts_count === "number" ? reposts_count : v.reposts_count }
+                  : v
+              );
+            }
+            return [{ ...video, is_reposted: true, reposts_count: typeof reposts_count === "number" ? reposts_count : Number(video.reposts_count || 0) }, ...prev];
+          });
+        }
+      } else {
+        setVideos((prev) =>
+          prev.map((v) =>
+            String(v.message_id || "") === targetId
+              ? {
+                  ...v,
+                  is_reposted: Boolean(reposted),
+                  reposts_count: typeof reposts_count === "number" ? reposts_count : v.reposts_count
+                }
+              : v
+          )
+        );
+      }
+    };
     window.addEventListener("videoNotInterested", handleNotInterested);
     window.addEventListener("watchHistoryCleared", handleHistoryCleared);
+    window.addEventListener("videoRepostChanged", handleRepostChanged);
     return () => {
       window.removeEventListener("videoNotInterested", handleNotInterested);
       window.removeEventListener("watchHistoryCleared", handleHistoryCleared);
+      window.removeEventListener("videoRepostChanged", handleRepostChanged);
     };
   }, [currentCategory]);
 
