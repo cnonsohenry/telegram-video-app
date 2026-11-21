@@ -9,7 +9,7 @@ import { expandApp } from "../utils/telegram";
 import { triggerSmartlinkIfEligible } from "../utils/adManager";
 import LegalFooter from "../components/LegalFooter";
 import { APP_CONFIG } from "../config"; 
-import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription"; 
+import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "../utils/subscription"; 
 import { showToast, promptLogin } from "../utils/toast"; 
 import { isBackgroundScrollLocked } from "../utils/scrollLock";
 import {
@@ -715,7 +715,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     localStorage.setItem("unlockedVideos", JSON.stringify([...nextSet]));
 
     // 🟢 Centralized Ad & Smartlink Management (Reduced frequency, cooldown & VIP exemption)
-    await triggerSmartlinkIfEligible(user);
+    await triggerSmartlinkIfEligible(user, e);
     playVideo(video);
   }, [user, unlockedVideos, activeGroup]);
   
@@ -1079,7 +1079,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
                     )}
                  </div>
 
-                 {actualVideosToDisplay.length > 0 && !activeGroup && (
+                 {actualVideosToDisplay.length > 0 && !activeGroup && !isUserAdExempt(user) && (
                    <ExoClickWidget />
                  )}
                  

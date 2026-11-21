@@ -966,7 +966,7 @@ function FeedPost({
                       return;
                     }
                     if (onVideoClick) {
-                      onVideoClick({ ...item, video_url: idx === 0 ? videoUrl : null });
+                      onVideoClick({ ...item, video_url: idx === 0 ? videoUrl : null }, e);
                     }
                   }}
                   style={albumVideoCardStyle}
@@ -1090,7 +1090,7 @@ function FeedPost({
               aspectRatio: isPortrait ? "4 / 5" : "16 / 9",
               transition: "aspect-ratio 0.2s ease, max-width 0.2s ease"
             }} 
-            onClick={() => {
+            onClick={(e) => {
               if (!isUnlocked) {
                 const token = localStorage.getItem("token");
                 if (!token) {
@@ -1107,7 +1107,7 @@ function FeedPost({
                 return;
               }
               if (onVideoClick) {
-                onVideoClick({ ...video, video_url: videoUrl || video.video_url });
+                onVideoClick({ ...video, video_url: videoUrl || video.video_url }, e);
               }
             }}
           >

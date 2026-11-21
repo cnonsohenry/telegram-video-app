@@ -30,12 +30,34 @@ export function getMinCooldownMs() {
 }
 
 /**
- * Check if the user is eligible for an ad and triggers the smartlink if so.
+ * Checks localStorage auth exemption state cleanly while /api/auth/me may still be hydrating.
+ */
+function hasPendingAuthExemption(user) {
+  if (isUserAdExempt(user)) return true;
+  if (!user && typeof window !== "undefined") {
+    try {
+      const token = localStorage.getItem("token");
+      if (!token) return false;
+      if (localStorage.getItem("vip_ad_free") === "true") return true;
+      const rawUser = localStorage.getItem("user");
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (isUserAdExempt(parsed)) return true;
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+/**
+ * Check if the user is eligible for an ad and triggers either Adsterra Smartlink
+ * or ExoClick Popunder (both strictly gated to video-open taps and bypassed for
+ * VIP / Subscriber / Creator / Admin accounts).
  * Returns true if an ad was displayed, false if skipped.
  */
-export async function triggerSmartlinkIfEligible(user) {
+export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
   // 1. VIP / Subscriber / Creator / Admin Exemption
-  if (isUserAdExempt(user)) {
+  if (hasPendingAuthExemption(user)) {
     return false;
   }
 
@@ -45,13 +67,13 @@ export async function triggerSmartlinkIfEligible(user) {
   const nextCount = currentCount + 1;
   localStorage.setItem("ad_frequency_counter", nextCount.toString());
 
-  // 3. Frequency check (e.g. video #6, #12, #18)
-  const frequency = getAdFrequency();
-  if (nextCount < frequency || nextCount % frequency !== 0) {
+  // 3. Respect initial ad-free grace period (first N videos free)
+  const initialFree = Number(APP_CONFIG?.ads?.initialFreeVideos) || 2;
+  if (nextCount <= initialFree) {
     return false;
   }
 
-  // 4. Cooldown time check (prevents rapid-fire popups if browsing quickly)
+  // 4. Shared Cooldown time check (prevents rapid-fire popups if browsing quickly)
   const lastSmartlinkTime = parseInt(localStorage.getItem("last_smartlink_timestamp") || "0", 10);
   const lastGlobalAdTime = parseInt(localStorage.getItem("last_ad_timestamp") || "0", 10);
   const lastAdTime = Math.max(lastSmartlinkTime, lastGlobalAdTime);
@@ -61,19 +83,39 @@ export async function triggerSmartlinkIfEligible(user) {
     return false;
   }
 
-  // 5. Eligible! Record timestamp, mark mutual exclusion flag, and open smartlink
-  localStorage.setItem("last_smartlink_timestamp", now.toString());
-  localStorage.setItem("last_ad_timestamp", now.toString());
-  sessionStorage.setItem("just_saw_smartlink", "true");
+  // 5. Adsterra Smartlink Frequency check (e.g. video #6, #12, #18)
+  const frequency = getAdFrequency();
+  if (nextCount >= frequency && nextCount % frequency === 0) {
+    localStorage.setItem("last_smartlink_timestamp", now.toString());
+    localStorage.setItem("last_ad_timestamp", now.toString());
+    sessionStorage.setItem("just_saw_smartlink", "true");
 
-  try {
-    openSmartlink();
-    await adReturnWatcher();
-    return true;
-  } catch (err) {
-    console.warn("[AD MANAGER] Error during ad display:", err);
-    return false;
+    try {
+      openSmartlink();
+      await adReturnWatcher();
+      return true;
+    } catch (err) {
+      console.warn("[AD MANAGER] Error during ad display:", err);
+      return false;
+    }
   }
+
+  // 6. Otherwise allow ExoClick Popunder ONLY on this video-open tap (subject to its 60-min cookie cap)
+  if (typeof window !== "undefined" && typeof window.triggerExoClickPopunder === "function") {
+    try {
+      const opened = window.triggerExoClickPopunder(clickEvent);
+      if (opened) {
+        localStorage.setItem("last_ad_timestamp", now.toString());
+        sessionStorage.setItem("just_saw_smartlink", "true");
+        await adReturnWatcher();
+        return true;
+      }
+    } catch (err) {
+      console.warn("[AD MANAGER] ExoClick popunder error:", err);
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -82,7 +124,7 @@ export async function triggerSmartlinkIfEligible(user) {
  */
 export function shouldPlayVastAd(user) {
   // 1. VIP / Subscriber / Creator / Admin Exemption
-  if (isUserAdExempt(user)) {
+  if (hasPendingAuthExemption(user)) {
     return false;
   }
 
@@ -161,17 +203,31 @@ export function openSmartlink() {
 export const openRewardedAd = openSmartlink;
 
 /**
- * Syncs user VIP ad-free state to localStorage and coordinates with ExoClick popMagic
+ * Syncs user VIP / Admin / Creator / Subscriber ad-free state to localStorage and ExoClick popMagic
  */
-export function syncVipAdFreeState(user) {
+export function syncVipAdFreeState(user, { isHydrating = false } = {}) {
   try {
     localStorage.removeItem("post_login_ad_free");
     localStorage.removeItem("last_login_timestamp");
   } catch (e) {}
 
+  if (!user && isHydrating) {
+    const stillExempt = hasPendingAuthExemption(null);
+    if (typeof window !== "undefined") {
+      window.__isAdExemptUser = stillExempt;
+    }
+    return stillExempt;
+  }
+
   const isExempt = isUserAdExempt(user);
+  if (typeof window !== "undefined") {
+    window.__isAdExemptUser = isExempt;
+  }
+
   if (isExempt) {
-    localStorage.setItem("vip_ad_free", "true");
+    try {
+      localStorage.setItem("vip_ad_free", "true");
+    } catch (_) {}
     if (window.popMagic) {
       try {
         window.popMagic.config.capping_enabled = true;
@@ -179,7 +235,14 @@ export function syncVipAdFreeState(user) {
       } catch (e) {}
     }
   } else {
-    localStorage.removeItem("vip_ad_free");
+    try {
+      localStorage.removeItem("vip_ad_free");
+    } catch (_) {}
+    if (window.popMagic && window.popMagic.open_count === 999999) {
+      try {
+        window.popMagic.open_count = window.popMagic.getCountFromCookie();
+      } catch (_) {}
+    }
   }
   return isExempt;
 }

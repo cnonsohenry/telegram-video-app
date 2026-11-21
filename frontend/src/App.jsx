@@ -1062,10 +1062,12 @@ export default function App() {
 
   // 🟢 Synchronize VIP Ad-Free status to localStorage and ad scripts
   useEffect(() => {
-    syncVipAdFreeState(user);
-  }, [user]);
+    syncVipAdFreeState(user, { isHydrating: Boolean(token && !user) });
+  }, [user, token]);
 
-  const isVipExempt = isUserAdExempt(user);
+  const isVipExempt =
+    isUserAdExempt(user) ||
+    (!user && Boolean(token) && localStorage.getItem("vip_ad_free") === "true");
   const isAdFreeZone = isVipExempt || activeTab === "profile" || activeTab === "admin" || (showPaywall && isLoggedIn) || !!activeLegalPage || !!viewingCreator || (!!activeVideo && !isSharedVideoView) || !!activeCommentVideo;
   
   useAdZapper(isAdFreeZone);
@@ -1357,6 +1359,7 @@ export default function App() {
     localStorage.removeItem("post_login_ad_free");
     localStorage.removeItem("last_login_timestamp");
     localStorage.removeItem("vip_ad_free");
+    window.__isAdExemptUser = false;
     setToken(null);
     setUser(null);
     handleTabSwitch("home", true);
@@ -1372,10 +1375,13 @@ export default function App() {
       .then(res => res.ok ? res.json() : Promise.reject())
       .then(data => {
         setUser(data);
+        syncVipAdFreeState(data, { isHydrating: false });
         if (data.settings?.theme) applyTheme(data.settings.theme);
       })
       .catch(() => {
         localStorage.removeItem("token");
+        localStorage.removeItem("vip_ad_free");
+        window.__isAdExemptUser = false;
         setToken(null);
       });
     }
@@ -1424,7 +1430,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  const handleOpenVideo = async (video) => {
+  const handleOpenVideo = async (video, clickEvent = null) => {
     setVideoZIndex(getNextZIndex());
     try {
       if (video.category === "premium" || video.is_premium) {
@@ -1442,8 +1448,8 @@ export default function App() {
           return;
         }
       } else {
-        // Free video from Explore or Creator profile: check ad eligibility
-        await triggerSmartlinkIfEligible(user);
+        // Free video from Explore or Creator profile: check ad eligibility (Smartlink or ExoClick popunder)
+        await triggerSmartlinkIfEligible(user, clickEvent);
       }
 
       activeCommentVideoRef.current = null;
