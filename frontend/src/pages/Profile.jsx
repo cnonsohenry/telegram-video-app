@@ -48,6 +48,7 @@ export default function Profile({
   onCommentClick
 }) {
   const [activeTab, setActiveTab] = useState("videos");
+  const [visitedTabs, setVisitedTabs] = useState({ videos: true });
   const [currentView, setCurrentView] = useState("profile");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
   const [showDiscoverModal, setShowDiscoverModal] = useState(false);
@@ -105,6 +106,11 @@ export default function Profile({
     views: 0
   });
   const [highlights, setHighlights] = useState([]);
+  // User/Creator's own posts state (hydrated in 1 shot alongside stats & highlights)
+  const [creatorPosts, setCreatorPosts] = useState([]);
+  const [creatorPostsLoading, setCreatorPostsLoading] = useState(false);
+  const [creatorPostsPage, setCreatorPostsPage] = useState(1);
+  const [hasMoreCreatorPosts, setHasMoreCreatorPosts] = useState(true);
 
   // 🟢 NEW: Scroll Tracking State
   const [isUIHidden, setIsUIHidden] = useState(false);
@@ -159,27 +165,34 @@ export default function Profile({
     return () => window.removeEventListener("openCreatorStudio", handleOpenStudio);
   }, []);
 
-  // Fetch live stats & highlights for user/creator profile from DB
+  // Fetch live stats, highlights & page-1 posts for user/creator profile in one request
   useEffect(() => {
     if (!user?.username) return;
     let isMounted = true;
+    setCreatorPostsLoading(true);
 
-    const token = localStorage.getItem("token");
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const headers = getAuthAndViewerHeaders();
 
     fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}`, { headers })
       .then(res => res.ok ? res.json() : null)
       .then(data => {
-        if (isMounted && data?.creator) {
-          if (data.creator.stats) {
-            setCreatorStats(data.creator.stats);
-          }
-          if (Array.isArray(data.creator.highlights)) {
-            setHighlights(data.creator.highlights);
-          }
+        if (!isMounted || !data?.creator) return;
+        if (data.creator.stats) {
+          setCreatorStats(data.creator.stats);
+        }
+        if (Array.isArray(data.creator.highlights)) {
+          setHighlights(data.creator.highlights);
+        }
+        if (Array.isArray(data.videos)) {
+          setCreatorPosts(data.videos);
+          setHasMoreCreatorPosts(data.videos.length >= 12);
+          setCreatorPostsPage(2);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (isMounted) setCreatorPostsLoading(false);
+      });
 
     return () => {
       isMounted = false;
@@ -391,17 +404,12 @@ export default function Profile({
   }, [activeTab]);
 
   const fetchLimit = isDesktop ? 15 : 12;
+  const creatorPostsLimit = 12;
 
-  const { videos: liked, loading: likedLoading, hasMore: hasMoreLiked, loadMore: loadMoreLiked, refresh: refreshLiked } = useVideos("likes", fetchLimit);
-  const { videos: saved, loading: savedLoading, hasMore: hasMoreSaved, loadMore: loadMoreSaved, refresh: refreshSaved } = useVideos("saved", fetchLimit);
-  const { videos: reposted, loading: repostsLoading, hasMore: hasMoreReposts, loadMore: loadMoreReposts, refresh: refreshReposts } = useVideos("reposts", fetchLimit);
-  const { videos: history, loading: historyLoading, hasMore: hasMoreHistory, loadMore: loadMoreHistory, refresh: refreshHistory } = useVideos("history", fetchLimit);
-
-  // User/Creator's own posts state
-  const [creatorPosts, setCreatorPosts] = useState([]);
-  const [creatorPostsLoading, setCreatorPostsLoading] = useState(false);
-  const [creatorPostsPage, setCreatorPostsPage] = useState(1);
-  const [hasMoreCreatorPosts, setHasMoreCreatorPosts] = useState(true);
+  const { videos: liked, loading: likedLoading, hasMore: hasMoreLiked, loadMore: loadMoreLiked, refresh: refreshLiked } = useVideos("likes", fetchLimit, Boolean(visitedTabs.likes));
+  const { videos: saved, loading: savedLoading, hasMore: hasMoreSaved, loadMore: loadMoreSaved, refresh: refreshSaved } = useVideos("saved", fetchLimit, Boolean(visitedTabs.saved));
+  const { videos: reposted, loading: repostsLoading, hasMore: hasMoreReposts, loadMore: loadMoreReposts, refresh: refreshReposts } = useVideos("reposts", fetchLimit, Boolean(visitedTabs.reposts));
+  const { videos: history, loading: historyLoading, hasMore: hasMoreHistory, loadMore: loadMoreHistory, refresh: refreshHistory } = useVideos("history", fetchLimit, Boolean(visitedTabs.history));
 
   // Creator's VIP Exclusive posts state
   const [creatorPremiumPosts, setCreatorPremiumPosts] = useState([]);
@@ -415,7 +423,7 @@ export default function Profile({
     setCreatorPostsLoading(true);
     try {
       const res = await fetch(
-        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?page=${targetPage}&limit=${fetchLimit}`,
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/videos?page=${targetPage}&limit=${creatorPostsLimit}`,
         { headers: getAuthAndViewerHeaders() }
       );
       const data = await res.json();
@@ -434,7 +442,7 @@ export default function Profile({
     } finally {
       setCreatorPostsLoading(false);
     }
-  }, [user?.username, fetchLimit]);
+  }, [user?.username]);
 
   const fetchCreatorPremiumPosts = useCallback(async (targetPage, isNew) => {
     if (!user?.username || !user?.is_creator) return;
@@ -462,13 +470,6 @@ export default function Profile({
       setCreatorPremiumLoading(false);
     }
   }, [user?.username, user?.is_creator, fetchLimit]);
-
-  useEffect(() => {
-    if (user?.username) {
-      setCreatorPostsPage(1);
-      fetchCreatorPosts(1, true);
-    }
-  }, [user?.username, fetchCreatorPosts]);
 
   // 🟢 Live Avatar Sync: Immediately update creator's cached tab videos when avatar is updated
   useEffect(() => {
@@ -969,6 +970,10 @@ export default function Profile({
       if (refreshFn) refreshFn();
       return;
     }
+    const alreadyVisited = Boolean(visitedTabs[nextTab]);
+    if (!alreadyVisited) {
+      setVisitedTabs(prev => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+    }
     if (!isBackgroundScrollLocked()) {
       subTabScrollRef.current[activeTab] = getProfileScrollY();
     }
@@ -976,14 +981,14 @@ export default function Profile({
     scrollPositionRef.current = nextY;
     activeProfileTabRef.current = nextTab;
     setActiveTab(nextTab);
-    if (refreshFn) refreshFn();
+    if (alreadyVisited && refreshFn) refreshFn();
     requestAnimationFrame(() => {
       setProfileScrollY(nextY);
       setTimeout(() => {
         if (Math.abs(getProfileScrollY() - nextY) > 6) setProfileScrollY(nextY);
       }, 45);
     });
-  }, [activeTab, getProfileScrollY, setProfileScrollY]);
+  }, [activeTab, visitedTabs, getProfileScrollY, setProfileScrollY]);
 
   const handleShareProfile = () => {
     const shareUrl = `${window.location.origin}/?creator=${user?.username}`;
@@ -1712,13 +1717,13 @@ export default function Profile({
             <>
               {(activeTab === "videos" || activeTab === "reposts") && !activeGroup ? (
                 <div style={{ 
-                  width: "100%",
-                  animation: "fadeIn 0.3s ease-out"
+                  width: "100%"
                 }}>
                   {videosToDisplay.map((v, idx) => (
                     <FeedPost 
                       key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`} 
                       video={v} 
+                      priority={idx < 2}
                       isLast={idx === videosToDisplay.length - 1} 
                       onVideoClick={(vData) => handleOpenVideo(vData)} 
                       onCommentClick={(vData) => {

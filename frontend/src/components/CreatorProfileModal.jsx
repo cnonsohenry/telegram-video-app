@@ -428,30 +428,61 @@ export default function CreatorProfileModal({
       setSubscribersCount(subsCount);
       setFollowersCount(follsCount);
       setFollowingCount(follingCount);
+      const existingCached = getCachedCreator(targetKey);
+      let resolvedPosts = initialVideos;
       if (!isSilent) {
         setHighlights(hls);
         setVideos(initialVideos);
         setTabVideos(prev => ({ ...prev, posts: initialVideos }));
       } else {
         // On background refresh, preserve paginated tail and skip redundant list replacement if unchanged
+        const curPosts = existingCached?.tabVideos?.posts || [];
+        const nextLeadId = initialVideos[0]?.message_id || null;
+        const curLeadId = curPosts[0]?.message_id || null;
+        const shouldPreserveTail =
+          (curPosts.length > initialVideos.length && nextLeadId && nextLeadId === curLeadId) ||
+          (curPosts.length === initialVideos.length && nextLeadId === curLeadId && curPosts.length > 0);
+        if (shouldPreserveTail) {
+          resolvedPosts = curPosts;
+        }
         setTabVideos(prev => {
-          const curPosts = prev.posts || [];
-          const nextLeadId = initialVideos[0]?.message_id || null;
-          const curLeadId = curPosts[0]?.message_id || null;
-          if (curPosts.length > initialVideos.length && nextLeadId && nextLeadId === curLeadId) {
+          const livePosts = prev.posts || [];
+          const liveLead = livePosts[0]?.message_id || null;
+          if (livePosts.length > initialVideos.length && nextLeadId && nextLeadId === liveLead) {
             return prev;
           }
-          if (curPosts.length === initialVideos.length && nextLeadId === curLeadId && curPosts.length > 0) {
+          if (livePosts.length === initialVideos.length && nextLeadId === liveLead && livePosts.length > 0) {
             return prev;
           }
           return { ...prev, posts: initialVideos };
         });
       }
 
-      // Cache the complete snapshot
+      // Cache the complete snapshot including posts tab & pagination state
+      const prevCachedTabs = existingCached?.tabVideos || {};
+      const prevCachedPages = existingCached?.tabPages || { posts: 1, reposts: 1, reels: 1, premium: 1 };
+      const prevCachedHasMore = existingCached?.tabHasMore || { posts: false, reposts: false, reels: false, premium: false };
+      const prevCachedLoaded = existingCached?.loadedTabs || { posts: true, reposts: false, reels: false, premium: false };
+
       setCachedCreator(targetKey, {
         creatorData: data.creator,
-        videos: initialVideos,
+        videos: resolvedPosts,
+        tabVideos: {
+          reposts: [],
+          reels: [],
+          premium: [],
+          ...prevCachedTabs,
+          posts: resolvedPosts
+        },
+        tabPages: !isSilent
+          ? { ...prevCachedPages, posts: 1 }
+          : prevCachedPages,
+        tabHasMore: !isSilent
+          ? { ...prevCachedHasMore, posts: Boolean(initialVideos.length >= 12) }
+          : prevCachedHasMore,
+        loadedTabs: !isSilent
+          ? { posts: true, reposts: false, reels: false, premium: false }
+          : { ...prevCachedLoaded, posts: true },
         highlights: hls,
         isSubscribed: isSub,
         isFollowing: isFoll,
@@ -518,9 +549,19 @@ export default function CreatorProfileModal({
 
     const cached = getCachedCreator(targetKey);
     if (cached && cached.creatorData) {
+      const cachedPostsFallback = (cached.tabVideos?.posts && cached.tabVideos.posts.length > 0)
+        ? cached.tabVideos.posts
+        : (cached.videos || []);
+      const hydratedTabVideos = {
+        reposts: [],
+        reels: [],
+        premium: [],
+        ...(cached.tabVideos || {}),
+        posts: cachedPostsFallback
+      };
       setCreatorData(cached.creatorData);
-      setVideos(cached.videos || []);
-      setTabVideos(cached.tabVideos || { posts: [], reposts: [], reels: [], premium: [] });
+      setVideos(cached.videos || cachedPostsFallback);
+      setTabVideos(hydratedTabVideos);
       setTabPages(cached.tabPages || { posts: 1, reposts: 1, reels: 1, premium: 1 });
       setTabHasMore(cached.tabHasMore || { posts: false, reposts: false, reels: false, premium: false });
       setLoadedTabs(cached.loadedTabs || { posts: true, reposts: false, reels: false, premium: false });
@@ -1589,6 +1630,7 @@ export default function CreatorProfileModal({
                         <FeedPost 
                           key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`}
                           video={v}
+                          priority={idx < 2}
                           isLast={idx === displayedVideos.length - 1}
                           onVideoClick={(vData) => handleVideoCardClick(vData)}
                           onCommentClick={(vData) => {

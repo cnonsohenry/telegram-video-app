@@ -4,13 +4,15 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { APP_CONFIG } from "../config"; 
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 
-export function useVideos(currentCategory, limit = 12) {
+export function useVideos(currentCategory, limit = 12, enabled = true) {
   const [videos, setVideos] = useState([]);
   const [sidebarSuggestions, setSidebarSuggestions] = useState([]);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const isFetching = useRef(false);
+  const initializedKeyRef = useRef(null);
+  const hasInitialFetchedRef = useRef(false);
   const sessionSeed = useRef(Math.random().toString(36).substring(7));
 
   const fetchData = useCallback(async (targetPage, isNew) => {
@@ -98,20 +100,25 @@ export function useVideos(currentCategory, limit = 12) {
     }
   }, [currentCategory, limit]);
 
-  // Initial Load Effect (LOOP PROOF)
+  // Initial Load Effect (LOOP PROOF + optional deferred tab activation)
   useEffect(() => {
-    // Reset state specifically for the new category
-    isFetching.current = false; 
-    setHasMore(true);
-    setVideos([]); 
-    setSidebarSuggestions([]); // Clear the sidebar so the skeleton animation plays!
-    setPage(1);
-    sessionSeed.current = Math.random().toString(36).substring(7);
-    
-    // Trigger the first fetch
-    fetchData(1, true);
-    
-  }, [currentCategory, fetchData]);
+    const fetchKey = `${currentCategory}:${limit}`;
+    if (initializedKeyRef.current !== fetchKey) {
+      initializedKeyRef.current = fetchKey;
+      hasInitialFetchedRef.current = false;
+      isFetching.current = false;
+      setHasMore(true);
+      setVideos([]);
+      setSidebarSuggestions([]);
+      setPage(1);
+      sessionSeed.current = Math.random().toString(36).substring(7);
+    }
+
+    if (enabled && !hasInitialFetchedRef.current) {
+      hasInitialFetchedRef.current = true;
+      fetchData(1, true);
+    }
+  }, [currentCategory, limit, enabled, fetchData]);
 
   useEffect(() => {
     const handleNotInterested = (e) => {

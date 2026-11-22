@@ -151,6 +151,18 @@ const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUs
     }
   }
 
+  const isPremiumVideo = String(v.category || "").toLowerCase().trim() === "premium";
+  let publicVideoUrl = null;
+  if (!isPremiumVideo && v.cloudflare_id && v.cloudflare_id !== "none") {
+    if (v.cloudflare_id.startsWith("r2:")) {
+      const publicDomain = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
+      publicVideoUrl = `${publicDomain}/${v.cloudflare_id.replace("r2:", "")}`;
+    } else {
+      const cleanId = v.cloudflare_id.split("?")[0];
+      publicVideoUrl = `https://videodelivery.net/${cleanId}/manifest/video.m3u8`;
+    }
+  }
+
   return {
     id: v.id,
     chat_id: v.chat_id,
@@ -163,7 +175,7 @@ const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUs
     avatar_url: avatarUrl,
     subscription_price: subPrice,
     is_verified: isVerified,
-    is_premium: String(v.category || "").toLowerCase().trim() === "premium",
+    is_premium: isPremiumVideo,
     category: v.category,
     caption: v.caption,
     views: Number(v.views || 0),
@@ -183,7 +195,7 @@ const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUs
     } : {}),
     duration: v.duration ? Number(v.duration) : null,
     thumbnail_url: formatThumbnailUrl(v, apiBaseUrl),
-    video_url: null,
+    video_url: publicVideoUrl,
     is_group: isGroupOverride !== null ? isGroupOverride : Number(v.group_count || 1) > 1,
     group_count: groupCountOverride !== null ? groupCountOverride : Number(v.group_count || 1),
     created_at: v.created_at
@@ -1351,7 +1363,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
   if (!username) return res.status(400).json({ error: "Username required" });
 
   try {
-    // 1. Search in app_users
+    // 1. Search in app_users (use indexed numeric match only when param is numeric)
+    const isNumericTarget = /^-?\d+$/.test(String(username).trim());
     let creatorQuery = await pool.query(
       `SELECT id, username, avatar_url, role, is_premium, settings,
               is_creator, is_managed, telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
@@ -1360,8 +1373,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
        FROM app_users 
        WHERE LOWER(username) = LOWER($1) 
           OR LOWER(COALESCE(display_name, '')) = LOWER($1)
-          OR (source_channel = $1)
-          OR (telegram_user_id IS NOT NULL AND CAST(telegram_user_id AS TEXT) = $1)`,
+          OR source_channel = $1
+          ${isNumericTarget ? "OR telegram_user_id = $1::BIGINT OR id = $1::BIGINT" : ""}`,
       [username]
     );
 
@@ -1513,18 +1526,6 @@ router.get("/:username", optionalAuth, async (req, res) => {
     if (!creator.banner_url) creator.banner_url = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80";
     if (!creator.creator_category) creator.creator_category = creator.is_creator ? "Creator" : "Community Member";
 
-    // 2. Fetch Creator Stats
-    let subCount = 0;
-    try {
-      if (creator.id && Number(creator.id) !== 0) {
-        const subRes = await pool.query(
-          "SELECT COUNT(*) FROM creator_subscriptions WHERE (creator_id = $1 OR ($2::BIGINT IS NOT NULL AND creator_id = $2::BIGINT)) AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())",
-          [creator.id, creator.telegram_user_id || null]
-        );
-        subCount = Number(subRes.rows[0]?.count || 0);
-      }
-    } catch (e) {}
-
     const isOfficialCreator = 
       String(creator.id) === "458" ||
       String(creator.username || "").toLowerCase() === "naijaxxx" ||
@@ -1541,226 +1542,118 @@ router.get("/:username", optionalAuth, async (req, res) => {
       ? "OR (LOWER(v.category) = 'premium' AND (v.uploader_id = 458 OR v.uploader_id = -1004344719694 OR v.uploader_id IS NULL OR v.uploader_id = 0 OR (v.chat_id != 'internal' AND (v.cloudflare_id IS NULL OR NOT v.cloudflare_id LIKE 'r2:%'))))"
       : "";
 
-    // Video & views stats
-    const statsRes = await pool.query(
-      `SELECT 
-         COUNT(*) as posts_count,
-         COALESCE(SUM(v.views), 0) as views_count,
-         COALESCE(SUM(v.likes_count), 0) as likes_count
-       FROM videos v
-       LEFT JOIN users u ON v.uploader_id = u.user_id
-       WHERE (
-            LOWER(COALESCE(u.username, '')) = LOWER($1) 
-         OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-         OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-         OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-         OR CAST(v.uploader_id AS TEXT) = CAST($3 AS TEXT)
-         OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-         ${legacyCondition}
-       )`,
-      [creator.username, username, String(creator.id || '0'), creator.telegram_user_id || null]
-    );
-
-    const postsCount = Number(statsRes.rows[0]?.posts_count || 0);
-    const viewsCount = Number(statsRes.rows[0]?.views_count || 0);
-    const likesCount = Number(statsRes.rows[0]?.likes_count || 0);
-
-    // 3. Determine followers, following and reposts counts
-    let followCount = 0;
-    let followingCount = 0;
-    let repostsCount = 0;
-    try {
-      const hasValidCreatorId = Boolean(creator.id && Number(creator.id) !== 0 && !creator.is_telegram_only);
-      const [followRes, followingRes, repostCountRes] = await Promise.all([
-        pool.query(
-          "SELECT COUNT(*) FROM creator_follows WHERE creator_id = $1 OR ($2::BIGINT IS NOT NULL AND creator_id = $2::BIGINT)",
-          [creator.id, creator.telegram_user_id || null]
-        ),
-        hasValidCreatorId
-          ? pool.query("SELECT COUNT(*) FROM creator_follows WHERE follower_id = $1", [creator.id])
-          : Promise.resolve({ rows: [{ count: 0 }] }),
-        hasValidCreatorId
-          ? pool.query(
-              `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
-               FROM reposts r
-               JOIN videos v ON v.message_id = r.message_id
-               WHERE r.user_id = $1
-                 AND LOWER(COALESCE(v.category, '')) != 'premium'
-                 AND (v.status = 'ready' OR v.status IS NULL)
-                 AND (v.status != 'flagged' AND v.status != 'deleted')
-                 AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
-              [creator.id]
-            ).catch(() => ({ rows: [{ count: 0 }] }))
-          : Promise.resolve({ rows: [{ count: 0 }] })
-      ]);
-      followCount = Number(followRes.rows[0]?.count || 0);
-      followingCount = Number(followingRes.rows[0]?.count || 0);
-      repostsCount = Number(repostCountRes.rows[0]?.count || 0);
-    } catch (e) {}
-
-    const totalFollowers = followCount;
-
-    // 4. Determine if requesting user is following & subscribed
-    let isFollowing = false;
-    let isSubscribed = false;
-    let isOwner = false;
-    let reqUserRole = null;
-
-    if (req.user) {
-      try {
-        const reqUserRes = await pool.query("SELECT id, username, role, is_premium, telegram_user_id FROM app_users WHERE id = $1", [req.user.id]);
-        if (reqUserRes.rows.length > 0) {
-          req.user = reqUserRes.rows[0];
-          reqUserRole = req.user.role;
-        }
-      } catch (e) {}
-
-      const isReqUserOwner = Boolean(
-        (creator.id && Number(req.user.id) === Number(creator.id)) ||
-        (creator.telegram_user_id && req.user.telegram_user_id && String(req.user.telegram_user_id) === String(creator.telegram_user_id)) ||
-        (creator.username && req.user.username && creator.username.toLowerCase() === req.user.username.toLowerCase())
-      );
-
-      if (isReqUserOwner) {
-        isOwner = true;
-        isSubscribed = true;
-      } else if (req.user.role === "admin") {
-        isSubscribed = true;
-      } else if (req.user.is_premium && isOfficialCreator) {
-        isSubscribed = true;
-      } else if (creator.id && Number(creator.id) !== 0) {
-        try {
-          const [checkFollow, checkSub] = await Promise.all([
-            pool.query(
-              "SELECT id FROM creator_follows WHERE follower_id = $1 AND (creator_id = $2 OR ($3::BIGINT IS NOT NULL AND creator_id = $3::BIGINT))",
-              [req.user.id, creator.id, creator.telegram_user_id || null]
-            ),
-            pool.query(
-              "SELECT id FROM creator_subscriptions WHERE subscriber_id = $1 AND (creator_id = $2 OR ($3::BIGINT IS NOT NULL AND creator_id = $3::BIGINT)) AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())",
-              [req.user.id, creator.id, creator.telegram_user_id || null]
-            )
-          ]);
-          isFollowing = checkFollow.rows.length > 0;
-          isSubscribed = checkSub.rows.length > 0;
-        } catch (e) {}
-      }
-    }
-
-    const rawSettings = creator.settings && typeof creator.settings === "object" ? creator.settings : {};
-    const isPrivateProfile = Boolean(rawSettings.private_profile);
-    const hideFollowList = Boolean(rawSettings.hide_follow_list || rawSettings.private_profile);
-    const canViewFollowList = Boolean(isOwner || reqUserRole === "admin" || !hideFollowList);
-
-    // 5. Fetch First 12 Videos (tab-aware, blending own posts + public reposts on Posts/Reposts tabs)
     const tab = (req.query.tab || req.query.category || "").toLowerCase().trim();
-    const canQueryReposts = Boolean(creator.id && Number(creator.id) > 0 && !creator.is_telegram_only);
-    let videosRes;
+    const creatorIdNum = Number(creator.id || 0);
+    const hasValidCreatorId = Boolean(creatorIdNum > 0 && !creator.is_telegram_only);
+    const canQueryReposts = hasValidCreatorId;
+    const currentUserId = req.user?.id || null;
+    const creatorHandleLowerTarget = creator.username || username;
 
-    if (tab === "reposts") {
-      videosRes = canQueryReposts
-        ? await pool.query(
-            `WITH RankedReposts AS (
-              SELECT v.*,
-                TRUE AS is_repost_entry,
-                r.created_at AS reposted_at,
-                r.created_at AS sort_at,
-                COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-                COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-                COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-                COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-                COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-                ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-                1::BIGINT AS group_count
-              FROM reposts r
-              JOIN videos v ON v.message_id = r.message_id
-              LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-              LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-              LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-              WHERE r.user_id = $1::BIGINT
-                AND LOWER(COALESCE(v.category, '')) != 'premium'
-                AND (v.status = 'ready' OR v.status IS NULL)
-                AND (v.status != 'flagged' AND v.status != 'deleted')
-                AND (v.flags_count < 5 OR v.flags_count IS NULL)
-                AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-                AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-            )
-            SELECT * FROM RankedReposts WHERE rn = 1 ORDER BY sort_at DESC LIMIT 12`,
-            [Number(creator.id)]
-          ).catch(() => ({ rows: [] }))
-        : { rows: [] };
-    } else if ((tab === "" || tab === "posts" || tab === "all") && canQueryReposts) {
-      videosRes = await pool.query(
-        `WITH OwnGrouped AS (
-          SELECT v.*,
-            COALESCE(u.username, u.full_name, $1) AS uploader_name,
-            FALSE AS is_repost_entry,
-            NULL::TIMESTAMP AS reposted_at,
-            v.created_at AS sort_at,
-            NULL::TEXT AS orig_uploader_handle,
-            NULL::TEXT AS orig_uploader_name,
-            NULL::TEXT AS orig_avatar_url,
-            NULL::BOOLEAN AS orig_is_verified,
-            NULL::NUMERIC AS orig_sub_price,
-            ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) AS rn,
-            COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) AS group_count
-          FROM videos v
-          LEFT JOIN users u ON v.uploader_id = u.user_id
-          WHERE (
-               LOWER(COALESCE(u.username, '')) = LOWER($1)
-            OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-            OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-            OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-            OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-            OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-            ${legacyCondition}
+    const buildVideosPromise = () => {
+      if (tab === "reposts") {
+        if (!canQueryReposts) return Promise.resolve({ rows: [] });
+        return pool.query(
+          `WITH RankedReposts AS (
+            SELECT v.*,
+              TRUE AS is_repost_entry,
+              r.created_at AS reposted_at,
+              r.created_at AS sort_at,
+              COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
+              COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
+              COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
+              COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
+              COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
+              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
+              1::BIGINT AS group_count
+            FROM reposts r
+            JOIN videos v ON v.message_id = r.message_id
+            LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
+            LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
+            LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
+            WHERE r.user_id = $1::BIGINT
+              AND LOWER(COALESCE(v.category, '')) != 'premium'
+              AND (v.status = 'ready' OR v.status IS NULL)
+              AND (v.status != 'flagged' AND v.status != 'deleted')
+              AND (v.flags_count < 5 OR v.flags_count IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
+              AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
           )
-          AND (v.status = 'ready' OR v.status IS NULL)
-          AND (v.status != 'flagged' AND v.status != 'deleted')
-          AND (v.flags_count < 5 OR v.flags_count IS NULL)
-        ),
-        RepostGrouped AS (
-          SELECT v.*,
-            COALESCE(orig_au_id.username, orig_u.username, 'creator') AS uploader_name,
-            TRUE AS is_repost_entry,
-            r.created_at AS reposted_at,
-            r.created_at AS sort_at,
-            COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-            COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-            COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-            COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-            COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-            ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-            1::BIGINT AS group_count
-          FROM reposts r
-          JOIN videos v ON v.message_id = r.message_id
-          LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-          LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-          LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-          WHERE r.user_id = $3::BIGINT
-            AND LOWER(COALESCE(v.category, '')) != 'premium'
+          SELECT * FROM RankedReposts WHERE rn = 1 ORDER BY sort_at DESC LIMIT 12`,
+          [creatorIdNum]
+        ).catch(() => ({ rows: [] }));
+      }
+      if ((tab === "" || tab === "posts" || tab === "all") && canQueryReposts) {
+        return pool.query(
+          `WITH OwnGrouped AS (
+            SELECT v.*,
+              COALESCE(u.username, u.full_name, $1) AS uploader_name,
+              FALSE AS is_repost_entry,
+              NULL::TIMESTAMP AS reposted_at,
+              v.created_at AS sort_at,
+              NULL::TEXT AS orig_uploader_handle,
+              NULL::TEXT AS orig_uploader_name,
+              NULL::TEXT AS orig_avatar_url,
+              NULL::BOOLEAN AS orig_is_verified,
+              NULL::NUMERIC AS orig_sub_price,
+              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) AS rn,
+              COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) AS group_count
+            FROM videos v
+            LEFT JOIN users u ON v.uploader_id = u.user_id
+            WHERE (
+                 LOWER(COALESCE(u.username, '')) = LOWER($1)
+              OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
+              OR LOWER(COALESCE(u.username, '')) = LOWER($2)
+              OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
+              OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
+              OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
+              ${legacyCondition}
+            )
             AND (v.status = 'ready' OR v.status IS NULL)
             AND (v.status != 'flagged' AND v.status != 'deleted')
             AND (v.flags_count < 5 OR v.flags_count IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-            AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-        ),
-        Combined AS (
-          SELECT * FROM OwnGrouped WHERE rn = 1
-          UNION ALL
-          SELECT * FROM RepostGrouped WHERE rn = 1
-        )
-        SELECT * FROM Combined ORDER BY sort_at DESC LIMIT 12`,
-        [creator.username, username, Number(creator.id || 0), creator.telegram_user_id || null]
-      );
-    } else {
+          ),
+          RepostGrouped AS (
+            SELECT v.*,
+              COALESCE(orig_au_id.username, orig_u.username, 'creator') AS uploader_name,
+              TRUE AS is_repost_entry,
+              r.created_at AS reposted_at,
+              r.created_at AS sort_at,
+              COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
+              COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
+              COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
+              COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
+              COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
+              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
+              1::BIGINT AS group_count
+            FROM reposts r
+            JOIN videos v ON v.message_id = r.message_id
+            LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
+            LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
+            LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
+            WHERE r.user_id = $3::BIGINT
+              AND LOWER(COALESCE(v.category, '')) != 'premium'
+              AND (v.status = 'ready' OR v.status IS NULL)
+              AND (v.status != 'flagged' AND v.status != 'deleted')
+              AND (v.flags_count < 5 OR v.flags_count IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
+              AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
+          ),
+          Combined AS (
+            SELECT * FROM OwnGrouped WHERE rn = 1
+            UNION ALL
+            SELECT * FROM RepostGrouped WHERE rn = 1
+          )
+          SELECT * FROM Combined ORDER BY sort_at DESC LIMIT 12`,
+          [creator.username, username, creatorIdNum, creator.telegram_user_id || null]
+        );
+      }
       let tabFilter = "";
       if (tab === "premium") {
         tabFilter = "AND LOWER(v.category) = 'premium'";
       } else if (tab === "reels") {
         tabFilter = "AND (v.media_group_id IS NULL OR v.media_group_id = 'none')";
       }
-
-      videosRes = await pool.query(
+      return pool.query(
         `WITH GroupedVideos AS (
           SELECT v.*,
             COALESCE(u.username, u.full_name, $1) as uploader_name,
@@ -1777,16 +1670,146 @@ router.get("/:username", optionalAuth, async (req, res) => {
             OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
             OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
             ${legacyCondition}
-          ) 
+          )
           AND (v.status = 'ready' OR v.status IS NULL)
           AND (v.status != 'flagged' AND v.status != 'deleted')
           AND (v.flags_count < 5 OR v.flags_count IS NULL)
           ${tabFilter}
         )
         SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT 12`,
-        [creator.username, username, Number(creator.id || 0), creator.telegram_user_id || null]
+        [creator.username, username, creatorIdNum, creator.telegram_user_id || null]
       );
+    };
+
+    // Execute independent creator profile queries concurrently in one parallel batch
+    const [
+      subRes,
+      statsRes,
+      followRes,
+      followingRes,
+      repostCountRes,
+      reqUserRes,
+      videosRes,
+      storyRes,
+      hlRes
+    ] = await Promise.all([
+      (creator.id && Number(creator.id) !== 0)
+        ? pool.query(
+            "SELECT COUNT(*) FROM creator_subscriptions WHERE (creator_id = $1 OR ($2::BIGINT IS NOT NULL AND creator_id = $2::BIGINT)) AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())",
+            [creator.id, creator.telegram_user_id || null]
+          ).catch(() => ({ rows: [{ count: 0 }] }))
+        : Promise.resolve({ rows: [{ count: 0 }] }),
+      pool.query(
+        `SELECT 
+           COUNT(*) as posts_count,
+           COALESCE(SUM(v.views), 0) as views_count,
+           COALESCE(SUM(v.likes_count), 0) as likes_count
+         FROM videos v
+         LEFT JOIN users u ON v.uploader_id = u.user_id
+         WHERE (
+              LOWER(COALESCE(u.username, '')) = LOWER($1)
+           OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
+           OR LOWER(COALESCE(u.username, '')) = LOWER($2)
+           OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
+           OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
+           OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
+           ${legacyCondition}
+         )`,
+        [creator.username, username, creatorIdNum, creator.telegram_user_id || null]
+      ),
+      pool.query(
+        "SELECT COUNT(*) FROM creator_follows WHERE creator_id = $1 OR ($2::BIGINT IS NOT NULL AND creator_id = $2::BIGINT)",
+        [creator.id, creator.telegram_user_id || null]
+      ).catch(() => ({ rows: [{ count: 0 }] })),
+      hasValidCreatorId
+        ? pool.query("SELECT COUNT(*) FROM creator_follows WHERE follower_id = $1", [creator.id]).catch(() => ({ rows: [{ count: 0 }] }))
+        : Promise.resolve({ rows: [{ count: 0 }] }),
+      hasValidCreatorId
+        ? pool.query(
+            `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
+             FROM reposts r
+             JOIN videos v ON v.message_id = r.message_id
+             WHERE r.user_id = $1
+               AND LOWER(COALESCE(v.category, '')) != 'premium'
+               AND (v.status = 'ready' OR v.status IS NULL)
+               AND (v.status != 'flagged' AND v.status != 'deleted')
+               AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
+            [creator.id]
+          ).catch(() => ({ rows: [{ count: 0 }] }))
+        : Promise.resolve({ rows: [{ count: 0 }] }),
+      currentUserId
+        ? pool.query(
+            "SELECT id, username, role, is_premium, telegram_user_id, COALESCE(email_verified, FALSE) AS email_verified, is_managed, is_verified FROM app_users WHERE id = $1",
+            [currentUserId]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      buildVideosPromise(),
+      pool.query(
+        `SELECT s.id, s.creator_id, s.username, s.thumbnail_url, s.duration, s.sound_title, s.created_at, s.expires_at
+                ${currentUserId ? ", s.video_url, CASE WHEN v.id IS NOT NULL THEN TRUE ELSE FALSE END as has_viewed" : ", NULL as video_url, FALSE as has_viewed, TRUE as requires_auth"}
+         FROM creator_stories s
+         ${currentUserId ? "LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $2)" : ""}
+         WHERE LOWER(s.username) = LOWER($1)
+           AND s.is_active = TRUE
+           AND s.expires_at > NOW()
+         ORDER BY s.created_at ASC`,
+        currentUserId ? [creatorHandleLowerTarget, currentUserId] : [creatorHandleLowerTarget]
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT id, creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
+         FROM creator_story_highlights
+         WHERE LOWER(username) = LOWER($1) AND is_active = TRUE
+         ORDER BY updated_at DESC, id DESC`,
+        [creatorHandleLowerTarget]
+      ).catch(() => ({ rows: [] }))
+    ]);
+
+    const subCount = Number(subRes.rows[0]?.count || 0);
+    const postsCount = Number(statsRes.rows[0]?.posts_count || 0);
+    const viewsCount = Number(statsRes.rows[0]?.views_count || 0);
+    const likesCount = Number(statsRes.rows[0]?.likes_count || 0);
+    const totalFollowers = Number(followRes.rows[0]?.count || 0);
+    const followingCount = Number(followingRes.rows[0]?.count || 0);
+    const repostsCount = Number(repostCountRes.rows[0]?.count || 0);
+
+    let isFollowing = false;
+    let isSubscribed = false;
+    let isOwner = false;
+    let reqUserRole = null;
+    let isVerifiedViewer = false;
+
+    if (req.user) {
+      if (reqUserRes.rows.length > 0) {
+        req.user = reqUserRes.rows[0];
+        reqUserRole = req.user.role;
+      }
+      isVerifiedViewer = Boolean(
+        req.user?.role === "admin" ||
+        req.user?.email_verified ||
+        req.user?.is_managed ||
+        req.user?.is_verified
+      );
+
+      const isReqUserOwner = Boolean(
+        (creator.id && Number(req.user.id) === Number(creator.id)) ||
+        (creator.telegram_user_id && req.user.telegram_user_id && String(req.user.telegram_user_id) === String(creator.telegram_user_id)) ||
+        (creator.username && req.user.username && creator.username.toLowerCase() === req.user.username.toLowerCase())
+      );
+
+      if (isReqUserOwner) {
+        isOwner = true;
+        isSubscribed = true;
+      } else if (req.user.role === "admin") {
+        isSubscribed = true;
+      } else if (req.user.is_premium && isOfficialCreator) {
+        isSubscribed = true;
+      }
     }
+
+    const rawSettings = creator.settings && typeof creator.settings === "object" ? creator.settings : {};
+    const isPrivateProfile = Boolean(rawSettings.private_profile);
+    const hideFollowList = Boolean(rawSettings.hide_follow_list || rawSettings.private_profile);
+    const canViewFollowList = Boolean(isOwner || reqUserRole === "admin" || !hideFollowList);
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const creatorSubPrice = Number(creator.subscription_price || 0);
@@ -1802,157 +1825,144 @@ router.get("/:username", optionalAuth, async (req, res) => {
       creatorIsVerified: Boolean(creator.is_verified),
       apiBaseUrl
     };
-    const albumAttached = await attachAlbumSiblingsToCreatorVideos(
-      videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
-      videoMeta
-    );
+
+    const needFollowCheck = Boolean(req.user && creator.id && Number(creator.id) !== 0 && !isOwner);
+    const needSubCheck = Boolean(needFollowCheck && !isSubscribed);
+    const hlRows = hlRes.rows || [];
+    const allStoryIds = hlRows.length > 0 ? [...new Set(hlRows.flatMap(h => h.story_ids || []))] : [];
+
+    // Run secondary hydration queries concurrently
+    const [
+      checkFollowRes,
+      checkSubRes,
+      albumAttached,
+      highlightStoriesRes
+    ] = await Promise.all([
+      needFollowCheck
+        ? pool.query(
+            "SELECT id FROM creator_follows WHERE follower_id = $1 AND (creator_id = $2 OR ($3::BIGINT IS NOT NULL AND creator_id = $3::BIGINT))",
+            [req.user.id, creator.id, creator.telegram_user_id || null]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      needSubCheck
+        ? pool.query(
+            "SELECT id FROM creator_subscriptions WHERE subscriber_id = $1 AND (creator_id = $2 OR ($3::BIGINT IS NOT NULL AND creator_id = $3::BIGINT)) AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())",
+            [req.user.id, creator.id, creator.telegram_user_id || null]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      attachAlbumSiblingsToCreatorVideos(
+        videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
+        videoMeta
+      ),
+      hlRows.length > 0
+        ? (allStoryIds.length > 0
+            ? pool.query(
+                `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+                 FROM creator_stories
+                 WHERE id = ANY($1::INT[])`,
+                [allStoryIds]
+              ).catch(() => ({ rows: [] }))
+            : Promise.resolve({ rows: [] }))
+        : pool.query(
+            `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+             FROM creator_stories
+             WHERE LOWER(username) = LOWER($1) AND (is_archived = TRUE OR expires_at <= NOW())
+             ORDER BY created_at DESC LIMIT 30`,
+            [creatorHandleLowerTarget]
+          ).catch(() => ({ rows: [] }))
+    ]);
+
+    if (needFollowCheck) isFollowing = checkFollowRes.rows.length > 0;
+    if (needSubCheck) isSubscribed = checkSubRes.rows.length > 0;
+
     const mappedVideos = req.user?.id
       ? await attachWatchStateToVideos(pool, { userId: req.user.id }, albumAttached)
       : albumAttached;
 
-    // Fetch Active 24-Hour Status Stories (Multi-story support)
+    const canAccessVideo = Boolean(currentUserId && isVerifiedViewer);
     let activeStory = null;
     let activeStories = [];
     let hasViewedStory = false;
-    try {
-      const currentUserId = req.user?.id || null;
-      let isVerifiedViewer = false;
-      if (currentUserId) {
-        if (req.user?.role === "admin") {
-          isVerifiedViewer = true;
-        } else {
-          const vRes = await pool.query("SELECT COALESCE(email_verified, FALSE) as email_verified, is_managed, is_verified FROM app_users WHERE id = $1", [currentUserId]);
-          isVerifiedViewer = Boolean(vRes.rows[0]?.email_verified || vRes.rows[0]?.is_managed || vRes.rows[0]?.is_verified);
-        }
-      }
-      const canAccessVideo = currentUserId && isVerifiedViewer;
-      const storyRes = await pool.query(
-        `SELECT s.id, s.creator_id, s.username, s.thumbnail_url, s.duration, s.sound_title, s.created_at, s.expires_at
-                ${canAccessVideo ? ", s.video_url, CASE WHEN v.id IS NOT NULL THEN TRUE ELSE FALSE END as has_viewed" : ", NULL as video_url, FALSE as has_viewed, " + (!currentUserId ? "TRUE as requires_auth" : "TRUE as requires_email_verification")}
-         FROM creator_stories s
-         ${currentUserId ? "LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $2)" : ""}
-         WHERE LOWER(s.username) = LOWER($1) 
-           AND s.is_active = TRUE 
-           AND s.expires_at > NOW() 
-         ORDER BY s.created_at ASC`,
-        currentUserId ? [creator.username || username, currentUserId] : [creator.username || username]
-      );
-      if (storyRes.rows.length > 0) {
-        activeStories = storyRes.rows.map(s => ({
-          id: s.id,
-          creator_id: s.creator_id,
-          username: s.username,
-          video_url: s.video_url,
-          thumbnail_url: s.thumbnail_url,
-          duration: Number(s.duration || 10.0),
-          sound_title: s.sound_title || "Trending TikTok Sound",
-          created_at: s.created_at,
-          expires_at: s.expires_at,
-          requires_auth: !currentUserId,
-          requires_email_verification: Boolean(currentUserId && !isVerifiedViewer),
-          has_viewed: Boolean(s.has_viewed)
-        }));
-        const hasViewedAll = currentUserId ? activeStories.every(s => s.has_viewed) : false;
-        const firstUnviewed = activeStories.find(s => !s.has_viewed) || activeStories[0];
-        activeStory = firstUnviewed;
-        hasViewedStory = hasViewedAll;
-      }
-    } catch (sErr) {}
+    if (storyRes.rows.length > 0) {
+      activeStories = storyRes.rows.map(s => ({
+        id: s.id,
+        creator_id: s.creator_id,
+        username: s.username,
+        video_url: canAccessVideo ? s.video_url : null,
+        thumbnail_url: s.thumbnail_url,
+        duration: Number(s.duration || 10.0),
+        sound_title: s.sound_title || "Trending TikTok Sound",
+        created_at: s.created_at,
+        expires_at: s.expires_at,
+        requires_auth: !currentUserId,
+        requires_email_verification: Boolean(currentUserId && !isVerifiedViewer),
+        has_viewed: canAccessVideo ? Boolean(s.has_viewed) : false
+      }));
+      const hasViewedAll = currentUserId ? activeStories.every(s => s.has_viewed) : false;
+      activeStory = activeStories.find(s => !s.has_viewed) || activeStories[0];
+      hasViewedStory = hasViewedAll;
+    }
 
-    // 6. Fetch Story Highlights (with smart fallback from archived stories)
     let highlights = [];
-    try {
-      const currentUserId = req.user?.id || null;
-      const hlRes = await pool.query(
-        `SELECT id, creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
-         FROM creator_story_highlights
-         WHERE LOWER(username) = LOWER($1) AND is_active = TRUE
-         ORDER BY updated_at DESC, id DESC`,
-        [creator.username || username]
-      );
+    if (hlRows.length > 0) {
+      const storiesMap = new Map();
+      highlightStoriesRes.rows.forEach(st => {
+        storiesMap.set(st.id, {
+          id: st.id,
+          creator_id: st.creator_id,
+          username: st.username,
+          video_url: currentUserId ? st.video_url : null,
+          thumbnail_url: st.thumbnail_url,
+          duration: Number(st.duration || 10.0),
+          sound_title: st.sound_title || "Trending TikTok Sound",
+          created_at: st.created_at,
+          expires_at: st.expires_at,
+          requires_auth: !currentUserId
+        });
+      });
 
-      if (hlRes.rows.length > 0) {
-        const allStoryIds = [...new Set(hlRes.rows.flatMap(h => h.story_ids || []))];
-        let storiesMap = new Map();
-        if (allStoryIds.length > 0) {
-          const sRes = await pool.query(
-            `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
-             FROM creator_stories
-             WHERE id = ANY($1::INT[])`,
-            [allStoryIds]
-          );
-          sRes.rows.forEach(st => {
-            storiesMap.set(st.id, {
-              id: st.id,
-              creator_id: st.creator_id,
-              username: st.username,
-              video_url: currentUserId ? st.video_url : null,
-              thumbnail_url: st.thumbnail_url,
-              duration: Number(st.duration || 10.0),
-              sound_title: st.sound_title || "Trending TikTok Sound",
-              created_at: st.created_at,
-              expires_at: st.expires_at,
-              requires_auth: !currentUserId
-            });
-          });
-        }
+      highlights = hlRows.map(h => {
+        const stList = (h.story_ids || []).map(sid => storiesMap.get(sid)).filter(Boolean);
+        const cover = h.cover_url || (stList[0]?.thumbnail_url) || creator.avatar_url;
+        return {
+          id: h.id,
+          creator_id: h.creator_id,
+          username: h.username,
+          title: h.title,
+          cover_url: cover,
+          story_ids: h.story_ids,
+          stories: stList,
+          story_count: stList.length,
+          created_at: h.created_at,
+          updated_at: h.updated_at
+        };
+      }).filter(h => h.story_count > 0);
+    } else if (highlightStoriesRes.rows.length > 0) {
+      const archStories = highlightStoriesRes.rows.map(st => ({
+        id: st.id,
+        creator_id: st.creator_id,
+        username: st.username,
+        video_url: currentUserId ? st.video_url : null,
+        thumbnail_url: st.thumbnail_url,
+        duration: Number(st.duration || 10.0),
+        sound_title: st.sound_title || "Trending TikTok Sound",
+        created_at: st.created_at,
+        expires_at: st.expires_at,
+        requires_auth: !currentUserId
+      }));
 
-        highlights = hlRes.rows.map(h => {
-          const stList = (h.story_ids || []).map(sid => storiesMap.get(sid)).filter(Boolean);
-          const cover = h.cover_url || (stList[0]?.thumbnail_url) || creator.avatar_url;
-          return {
-            id: h.id,
-            creator_id: h.creator_id,
-            username: h.username,
-            title: h.title,
-            cover_url: cover,
-            story_ids: h.story_ids,
-            stories: stList,
-            story_count: stList.length,
-            created_at: h.created_at,
-            updated_at: h.updated_at
-          };
-        }).filter(h => h.story_count > 0);
-      } else {
-        // Fallback: Check if creator has archived stories
-        const archRes = await pool.query(
-          `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
-           FROM creator_stories
-           WHERE LOWER(username) = LOWER($1) AND (is_archived = TRUE OR expires_at <= NOW())
-           ORDER BY created_at DESC LIMIT 30`,
-          [creator.username || username]
-        );
-
-        if (archRes.rows.length > 0) {
-          const archStories = archRes.rows.map(st => ({
-            id: st.id,
-            creator_id: st.creator_id,
-            username: st.username,
-            video_url: currentUserId ? st.video_url : null,
-            thumbnail_url: st.thumbnail_url,
-            duration: Number(st.duration || 10.0),
-            sound_title: st.sound_title || "Trending TikTok Sound",
-            created_at: st.created_at,
-            expires_at: st.expires_at,
-            requires_auth: !currentUserId
-          }));
-
-          highlights = [{
-            id: `auto_${creator.username || username}_1`,
-            creator_id: creator.id,
-            username: creator.username || username,
-            title: "Highlights",
-            cover_url: archStories[0].thumbnail_url,
-            story_ids: archStories.map(s => s.id),
-            stories: archStories.slice(0, 10),
-            story_count: Math.min(archStories.length, 10),
-            created_at: archStories[0].created_at,
-            is_auto: true
-          }];
-        }
-      }
-    } catch (hlErr) {
-      console.warn("[HIGHLIGHTS QUERY ERROR]", hlErr);
+      highlights = [{
+        id: `auto_${creator.username || username}_1`,
+        creator_id: creator.id,
+        username: creator.username || username,
+        title: "Highlights",
+        cover_url: archStories[0].thumbnail_url,
+        story_ids: archStories.map(s => s.id),
+        stories: archStories.slice(0, 10),
+        story_count: Math.min(archStories.length, 10),
+        created_at: archStories[0].created_at,
+        is_auto: true
+      }];
     }
 
     res.json({
@@ -3025,7 +3035,7 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
               OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
               OR LOWER(COALESCE(u.username, '')) = LOWER($2)
               OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-              OR CAST(v.uploader_id AS TEXT) = CAST($3 AS TEXT)
+              OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
               OR ($6::BIGINT IS NOT NULL AND v.uploader_id = $6::BIGINT)
               ${legacyCondition}
             )
@@ -3035,7 +3045,7 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
             ${tabFilter}
           )
           SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT $4 OFFSET $5`,
-          [username, creatorUsername, String(creatorId || '0'), limit, offset, creatorTgId]
+          [username, creatorUsername, Number(creatorId || 0), limit, offset, creatorTgId]
         ),
         pool.query(
           `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END)
@@ -3046,7 +3056,7 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
              OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
              OR LOWER(COALESCE(u.username, '')) = LOWER($2)
              OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-             OR CAST(v.uploader_id AS TEXT) = CAST($3 AS TEXT)
+             OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
              OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
              ${legacyCondition}
            )
@@ -3054,7 +3064,7 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
            AND (v.status != 'flagged' AND v.status != 'deleted')
            AND (v.flags_count < 5 OR v.flags_count IS NULL)
            ${tabFilterCount}`,
-          [username, creatorUsername, String(creatorId || '0'), creatorTgId]
+          [username, creatorUsername, Number(creatorId || 0), creatorTgId]
         )
       ]);
       videosRes = vRes;

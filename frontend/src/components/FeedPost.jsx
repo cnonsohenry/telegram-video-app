@@ -303,6 +303,7 @@ function FeedPost({
   video, 
   isLast = false, 
   lastElementRef = null, 
+  priority = false,
   onVideoClick, 
   onCommentClick, 
   isAnyModalOpen = false, 
@@ -314,6 +315,8 @@ function FeedPost({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNear, setIsNear] = useState(false);
   const [videoUrl, setVideoUrl] = useState(video.video_url || null);
+  const [videoFrameReady, setVideoFrameReady] = useState(false);
+  const [streamDelayElapsed, setStreamDelayElapsed] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState(() => getPlaybackPrefs());
   const [detectedDuration, setDetectedDuration] = useState(() => Number(video.duration || 0));
   const playStartedAtRef = useRef(null);
@@ -364,11 +367,13 @@ function FeedPost({
   }, [video.thumbnail_url, video.chat_id, video.message_id]);
 
   const [imgLoaded, setImgLoaded] = useState(() => loadedThumbnailsCache.has(thumbSrc));
+  const [albumSlideLoaded, setAlbumSlideLoaded] = useState(() => {
+    const firstAlbumThumb = Array.isArray(video.group_videos) && video.group_videos[0]?.thumbnail_url;
+    return Boolean(firstAlbumThumb && loadedThumbnailsCache.has(firstAlbumThumb));
+  });
 
   useEffect(() => {
-    if (thumbSrc && loadedThumbnailsCache.has(thumbSrc)) {
-      setImgLoaded(true);
-    }
+    setImgLoaded(Boolean(thumbSrc && loadedThumbnailsCache.has(thumbSrc)));
   }, [thumbSrc]);
   
   const [likesCount, setLikesCount] = useState(Number(video.likes_count || 0));
@@ -499,8 +504,41 @@ function FeedPost({
     isAnyModalOpenRef.current = isAnyModalOpen;
   }, [isPlaying, isAnyModalOpen]);
 
+  const thumbnailReady = isAlbum ? albumSlideLoaded : (!thumbSrc || imgLoaded);
+  const canAttachVideoStream = Boolean(
+    isPlaying &&
+    !isAnyModalOpen &&
+    shouldAutoplayFeed &&
+    isUnlocked &&
+    videoUrl &&
+    (thumbnailReady || streamDelayElapsed)
+  );
+
+  // If playing in viewport and thumbnail takes too long, allow video stream after 900ms fallback
+  useEffect(() => {
+    if (!isPlaying || isAnyModalOpen || !shouldAutoplayFeed || !isUnlocked || thumbnailReady) {
+      setStreamDelayElapsed(false);
+      return;
+    }
+    const timer = setTimeout(() => setStreamDelayElapsed(true), 900);
+    return () => clearTimeout(timer);
+  }, [isPlaying, isAnyModalOpen, shouldAutoplayFeed, isUnlocked, thumbnailReady]);
+
+  useEffect(() => {
+    if (!canAttachVideoStream) {
+      setVideoFrameReady(false);
+    }
+  }, [canAttachVideoStream]);
+
   useEffect(() => {
     if (!isPlaying) return;
+    if (
+      video.is_liked !== undefined &&
+      video.is_saved !== undefined &&
+      video.is_reposted !== undefined
+    ) {
+      return;
+    }
     const token = localStorage.getItem("token");
     if (!token) return;
 
@@ -514,7 +552,7 @@ function FeedPost({
       if (data.isReposted !== undefined) setIsReposted(Boolean(data.isReposted));
     })
     .catch(err => console.error("Failed to fetch interaction state", err));
-  }, [isPlaying, video.message_id]);
+  }, [isPlaying, video.message_id, video.is_liked, video.is_saved, video.is_reposted]);
 
   // Keep videoUrl synced if feed provides direct public CDN url
   useEffect(() => {
@@ -523,7 +561,7 @@ function FeedPost({
     }
   }, [video.video_url, videoUrl]);
 
-  // Two-stage observer: prewarm metadata 500px ahead, play immediately at 35% visibility
+  // Two-stage observer: resolve legacy stream JSON near viewport, play only when actually in view & thumbnail painted
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -601,10 +639,23 @@ function FeedPost({
     return () => { cancelled = true; };
   }, [isNear, isPlaying, isUnlocked, shouldAutoplayFeed, video.chat_id, video.message_id, video.video_url, videoUrl]);
 
-  // Attach HLS or video src whenever videoUrl is available
+  // Attach HLS or video src only when actively playing & thumbnail already loaded (avoids competing with thumbnail JPEGs)
   useEffect(() => {
     const el = videoRef.current;
-    if (!videoUrl || !el || !shouldAutoplayFeed) return;
+    if (!el || !canAttachVideoStream) {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (el && !isNear && el.getAttribute("src")) {
+        try {
+          el.pause();
+          el.removeAttribute("src");
+          el.load();
+        } catch (_) {}
+      }
+      return;
+    }
 
     if (videoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       if (hlsRef.current) {
@@ -663,14 +714,14 @@ function FeedPost({
         hlsRef.current = null;
       }
     };
-  }, [videoUrl, shouldAutoplayFeed]);
+  }, [videoUrl, canAttachVideoStream, isNear]);
 
   // Control playback & feed dwell watch telemetry
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !videoUrl || !shouldAutoplayFeed) return;
 
-    if (isPlaying && !isAnyModalOpen) {
+    if (isPlaying && !isAnyModalOpen && canAttachVideoStream) {
       el.muted = true;
       if (!playStartedAtRef.current) playStartedAtRef.current = Date.now();
       const playPromise = el.play();
@@ -703,7 +754,7 @@ function FeedPost({
         } catch (e) {}
       }
     }
-  }, [isPlaying, isAnyModalOpen, videoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
+  }, [isPlaying, isAnyModalOpen, canAttachVideoStream, videoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
 
   const handleLike = async (e) => {
     e.stopPropagation();
@@ -884,7 +935,7 @@ function FeedPost({
     : null;
 
   return (
-    <div ref={isLast ? lastElementRef : null} style={{ ...postStyle, flexDirection: "column" }}>
+    <div ref={isLast ? lastElementRef : null} style={{ ...postStyle, flexDirection: "column", ...(priority ? { animation: "none" } : {}) }}>
       {reposter && (
         <div
           onClick={(e) => {
@@ -1094,11 +1145,41 @@ function FeedPost({
                   }}
                   style={albumVideoCardStyle}
                 >
-                  {/* Thumbnail / Video */}
-                  {idx === 0 && isPlaying && shouldAutoplayFeed && videoUrl && isUnlocked ? (
+                  {/* Thumbnail / Video (always keep crisp thumbnail underneath playing video) */}
+                  <img 
+                    src={item.thumbnail_url} 
+                    alt={`Video ${idx + 1}`} 
+                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", position: "absolute", inset: 0, zIndex: 1 }} 
+                    loading={priority && idx <= 1 ? "eager" : "lazy"}
+                    decoding={priority && idx === 0 ? "sync" : "async"}
+                    fetchPriority={priority && idx === 0 ? "high" : "auto"}
+                    onLoad={(e) => {
+                      loadedThumbnailsCache.add(item.thumbnail_url);
+                      if (idx === 0) setAlbumSlideLoaded(true);
+                      handleMediaLoad(e, item);
+                    }}
+                    onError={() => {
+                      if (idx === 0) setAlbumSlideLoaded(true);
+                    }}
+                  />
+                  {idx === 0 && isUnlocked && shouldAutoplayFeed && (
                     <video 
                       ref={videoRef} 
-                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" }} 
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        display: "block",
+                        position: "absolute",
+                        inset: 0,
+                        zIndex: 2,
+                        opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
+                        transition: "opacity 0.2s ease",
+                        pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
+                        userSelect: "none",
+                        WebkitUserSelect: "none",
+                        WebkitTouchCallout: "none"
+                      }} 
                       muted 
                       loop 
                       playsInline 
@@ -1107,17 +1188,10 @@ function FeedPost({
                       disableRemotePlayback
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                       onDragStart={(e) => e.preventDefault()}
-                      poster={item.thumbnail_url} 
-                      preload={isPlaying ? "auto" : (isNear ? "metadata" : "none")} 
-                      onLoadedMetadata={(e) => handleMediaLoad(e, item)} 
-                    />
-                  ) : (
-                    <img 
-                      src={item.thumbnail_url} 
-                      alt={`Video ${idx + 1}`} 
-                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} 
-                      loading="lazy" 
-                      onLoad={(e) => handleMediaLoad(e, item)} 
+                      preload={canAttachVideoStream ? "auto" : "none"} 
+                      onLoadedMetadata={(e) => handleMediaLoad(e, item)}
+                      onLoadedData={() => setVideoFrameReady(true)}
+                      onPlaying={() => setVideoFrameReady(true)}
                     />
                   )}
 
@@ -1253,8 +1327,9 @@ function FeedPost({
             <img 
               src={thumbSrc} 
               alt="thumbnail" 
-              loading="lazy" 
-              decoding="async"
+              loading={priority ? "eager" : "lazy"} 
+              decoding={priority ? "sync" : "async"}
+              fetchPriority={priority ? "high" : "auto"}
               onLoad={(e) => {
                 loadedThumbnailsCache.add(thumbSrc);
                 setImgLoaded(true);
@@ -1271,7 +1346,7 @@ function FeedPost({
                 inset: 0,
                 zIndex: 2,
                 opacity: imgLoaded ? 1 : 0,
-                transition: loadedThumbnailsCache.has(thumbSrc) ? "none" : "opacity 0.2s ease-out",
+                transition: (priority || loadedThumbnailsCache.has(thumbSrc)) ? "none" : "opacity 0.16s ease-out",
                 transform: "translateZ(0)",
                 WebkitTransform: "translateZ(0)",
                 backfaceVisibility: "hidden",
@@ -1279,7 +1354,7 @@ function FeedPost({
               }} 
             />
 
-            {/* Video preview layered smoothly on top of image */}
+            {/* Video preview layered smoothly on top of image once thumbnail & first frame are ready */}
             {isUnlocked && shouldAutoplayFeed && (
               <video 
                 ref={videoRef} 
@@ -1292,9 +1367,9 @@ function FeedPost({
                   position: "absolute",
                   inset: 0,
                   zIndex: 3,
-                  opacity: (isPlaying && videoUrl) ? 1 : 0,
-                  pointerEvents: (isPlaying && videoUrl) ? "auto" : "none",
-                  transition: "opacity 0.25s ease",
+                  opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
+                  pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
+                  transition: "opacity 0.2s ease",
                   userSelect: "none", 
                   WebkitUserSelect: "none", 
                   WebkitTouchCallout: "none" 
@@ -1307,9 +1382,10 @@ function FeedPost({
                 disableRemotePlayback
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onDragStart={(e) => e.preventDefault()}
-                poster={thumbSrc} 
-                preload={isPlaying ? "auto" : (isNear ? "metadata" : "none")} 
-                onLoadedMetadata={handleMediaLoad} 
+                preload={canAttachVideoStream ? "auto" : "none"} 
+                onLoadedMetadata={handleMediaLoad}
+                onLoadedData={() => setVideoFrameReady(true)}
+                onPlaying={() => setVideoFrameReady(true)}
               />
             )}
 
@@ -1461,8 +1537,10 @@ export default React.memo(FeedPost, (prevProps, nextProps) => {
     prevProps.video.is_reposted === nextProps.video.is_reposted &&
     prevProps.video.reposted_by?.username === nextProps.video.reposted_by?.username &&
     prevProps.isLast === nextProps.isLast &&
+    prevProps.priority === nextProps.priority &&
     prevProps.isAnyModalOpen === nextProps.isAnyModalOpen &&
     prevProps.user?.id === nextProps.user?.id &&
-    prevProps.video.thumbnail_url === nextProps.video.thumbnail_url
+    prevProps.video.thumbnail_url === nextProps.video.thumbnail_url &&
+    prevProps.video.video_url === nextProps.video.video_url
   );
 });
