@@ -12,6 +12,26 @@ import AdminDownloadsTab from "./AdminDownloadsTab";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
 import { showToast, showConfirm } from "../utils/toast";
+import {
+  CF,
+  cfStyles,
+  cfBadgeStyle,
+  CfStatusPill,
+  CF_CATEGORY_COLORS,
+  cfCategoryBadgeStyle,
+  cfSegmentBtnStyle
+} from "./adminTheme";
+
+const ADMIN_TAB_META = {
+  overview: { section: "Analytics", title: "Overview" },
+  stories: { section: "Analytics", title: "Story Intelligence" },
+  downloads: { section: "Analytics", title: "Download Audit" },
+  creators: { section: "Operations", title: "Creators & CRM" },
+  videos: { section: "Operations", title: "Content Catalog" },
+  users: { section: "Operations", title: "User Accounts" },
+  transactions: { section: "Finance & Trust", title: "Transactions" },
+  moderation: { section: "Finance & Trust", title: "Incident Queue" }
+};
 
 export default function AdminDashboard({ user, onLogout }) {
   const [activeTab, setActiveTab] = useState("overview");
@@ -337,10 +357,10 @@ export default function AdminDashboard({ user, onLogout }) {
   };
 
   const SortIcon = ({ columnKey }) => {
-    if (sortConfig.key !== columnKey) return <ChevronDown size={14} color="#71717a" style={{ marginLeft: "4px" }} />;
-    return sortConfig.direction === 'asc' 
-      ? <ChevronUp size={14} color="#f43f5e" style={{ marginLeft: "4px" }} />
-      : <ChevronDown size={14} color="#f43f5e" style={{ marginLeft: "4px" }} />;
+    if (sortConfig.key !== columnKey) return <ChevronDown size={13} color={CF.textMuted} style={{ marginLeft: "4px" }} />;
+    return sortConfig.direction === 'asc'
+      ? <ChevronUp size={13} color={CF.accent} style={{ marginLeft: "4px" }} />
+      : <ChevronDown size={13} color={CF.accent} style={{ marginLeft: "4px" }} />;
   };
 
   // Creators filtering
@@ -451,9 +471,9 @@ export default function AdminDashboard({ user, onLogout }) {
 
   const renderTableScrollControls = (tableContainerId, totalCols = 10) => (
     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-      <span style={{ fontSize: "11px", color: "#71717a", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-        <ArrowRightLeft size={12} color="#71717a" />
-        <span className="hide-on-mobile">{totalCols} cols • Scroll</span>
+      <span style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500", fontFamily: CF.mono, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+        <ArrowRightLeft size={12} color={CF.textMuted} />
+        <span className="hide-on-mobile">{totalCols} cols</span>
       </span>
       <button
         type="button"
@@ -510,12 +530,12 @@ export default function AdminDashboard({ user, onLogout }) {
         {/* Left: Range text & Limit selector */}
         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <span style={pageTextStyle}>
-            Showing <strong style={{ color: "#f4f4f5" }}>{startItem.toLocaleString()}</strong> to <strong style={{ color: "#f4f4f5" }}>{endItem.toLocaleString()}</strong> of <strong style={{ color: "#f4f4f5" }}>{totalItems.toLocaleString()}</strong> {itemLabel}
+            Showing <strong style={{ color: CF.textPrimary, fontVariantNumeric: "tabular-nums" }}>{startItem.toLocaleString()}</strong>–<strong style={{ color: CF.textPrimary, fontVariantNumeric: "tabular-nums" }}>{endItem.toLocaleString()}</strong> of <strong style={{ color: CF.textPrimary, fontVariantNumeric: "tabular-nums" }}>{totalItems.toLocaleString()}</strong> {itemLabel}
           </span>
 
           {onLimitChange && (
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span style={{ fontSize: "11px", color: "#71717a" }}>Per page:</span>
+              <span style={{ fontSize: "11px", color: CF.textMuted }}>Rows:</span>
               <select
                 value={itemsPerPage}
                 onChange={(e) => {
@@ -523,11 +543,11 @@ export default function AdminDashboard({ user, onLogout }) {
                   onPageChange(1);
                 }}
                 style={{
-                  background: "#27272a",
-                  border: "1px solid rgba(255,255,255,0.08)",
+                  background: CF.bgElevated,
+                  border: `1px solid ${CF.borderStrong}`,
                   borderRadius: "6px",
-                  color: "#f4f4f5",
-                  padding: "3px 8px",
+                  color: CF.textPrimary,
+                  padding: "4px 8px",
                   fontSize: "11px",
                   outline: "none",
                   cursor: "pointer"
@@ -542,7 +562,7 @@ export default function AdminDashboard({ user, onLogout }) {
         </div>
 
         {/* Right: Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
           <button
             disabled={currentPage === 1}
             onClick={() => onPageChange(1)}
@@ -562,18 +582,21 @@ export default function AdminDashboard({ user, onLogout }) {
 
           {pageNumbers.map((p, idx) => (
             p === '...' ? (
-              <span key={`ellipsis-${idx}`} style={{ color: "#71717a", padding: "0 4px", fontSize: "12px" }}>…</span>
+              <span key={`ellipsis-${idx}`} style={{ color: CF.textMuted, padding: "0 4px", fontSize: "12px" }}>…</span>
             ) : (
               <button
                 key={`page-${p}`}
                 onClick={() => onPageChange(p)}
                 style={{
                   ...pageBtnStyle,
-                  background: currentPage === p ? "#f43f5e" : "#27272a",
-                  color: currentPage === p ? "#d4d4d8" : "#a1a1aa",
+                  background: currentPage === p ? CF.accent : CF.bgElevated,
+                  borderColor: currentPage === p ? CF.accent : CF.borderStrong,
+                  color: currentPage === p ? CF.accentTextOnFill : CF.textSecondary,
                   fontWeight: currentPage === p ? "700" : "500",
-                  padding: "4px 10px",
-                  minWidth: "28px"
+                  fontVariantNumeric: "tabular-nums",
+                  padding: "4px 9px",
+                  minWidth: "28px",
+                  justifyContent: "center"
                 }}
               >
                 {p}
@@ -1049,10 +1072,12 @@ export default function AdminDashboard({ user, onLogout }) {
   if (!user || user.role !== 'admin') {
     return (
       <div style={errorScreenStyle}>
-        <ShieldCheck size={56} color="#f43f5e" style={{ marginBottom: "18px" }} />
-        <h2 style={{ margin: "0 0 8px 0", color: "#f4f4f5", fontSize: "24px", fontWeight: "800" }}>Access Denied</h2>
-        <p style={{ color: "#a1a1aa", marginBottom: "26px", fontSize: "14px" }}>You need administrator privileges to view this portal.</p>
-        <button onClick={onLogout} style={goBackBtnStyle}>Return to Home</button>
+        <div style={{ width: "48px", height: "48px", borderRadius: "8px", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "16px" }}>
+          <ShieldCheck size={24} color={CF.danger} />
+        </div>
+        <h2 style={{ margin: "0 0 6px 0", color: CF.textPrimary, fontSize: "18px", fontWeight: "600", letterSpacing: "-0.2px" }}>Administrator Access Required</h2>
+        <p style={{ color: CF.textSecondary, marginBottom: "22px", fontSize: "13px" }}>Your current session lacks permission to access the control plane.</p>
+        <button onClick={onLogout} style={goBackBtnStyle}>Return to Application</button>
       </div>
     );
   }
@@ -1065,6 +1090,7 @@ export default function AdminDashboard({ user, onLogout }) {
   const storage = statsData?.storage || {};
   const timeSeries = statsData?.time_series || [];
   const topCreators = statsData?.top_creators || [];
+  const activeMeta = ADMIN_TAB_META[activeTab] || { section: "Console", title: activeTab };
 
   return (
     <div style={dashboardContainerStyle} className="admin-dashboard-root">
@@ -1111,29 +1137,40 @@ export default function AdminDashboard({ user, onLogout }) {
           overscroll-behavior-y: contain !important;
         }
 
-        .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: #f4f4f5; cursor: pointer; padding: 0; }
+        .cf-table tbody tr:hover {
+          background: ${CF.bgHover} !important;
+        }
+
+        .cf-nav-item:hover {
+          background: ${CF.bgElevated} !important;
+          color: ${CF.textPrimary} !important;
+        }
+
+        .cf-focus-input:focus {
+          border-color: ${CF.borderFocus} !important;
+          box-shadow: 0 0 0 2px rgba(246, 130, 31, 0.14) !important;
+        }
+
+        .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: ${CF.textPrimary}; cursor: pointer; padding: 4px; border-radius: 6px; }
         .mobile-overlay { display: none; pointer-events: none; }
         
-        /* Custom visible horizontal & vertical scrollbars for Admin Dashboard */
         .admin-dashboard-root ::-webkit-scrollbar {
           display: block !important;
-          width: 8px !important;
-          height: 10px !important;
+          width: 7px !important;
+          height: 8px !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-track {
-          background: #18181b !important;
-          border-radius: 6px !important;
+          background: ${CF.bgCanvas} !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-thumb {
-          background: #3f3f46 !important;
-          border-radius: 6px !important;
-          border: 2px solid #18181b !important;
+          background: ${CF.borderStrong} !important;
+          border-radius: 4px !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-thumb:hover {
-          background: #71717a !important;
+          background: ${CF.textMuted} !important;
         }
 
         .admin-table-scroll {
@@ -1141,43 +1178,41 @@ export default function AdminDashboard({ user, onLogout }) {
           overflow-y: visible !important;
           width: 100% !important;
           scrollbar-width: thin !important;
-          scrollbar-color: #52525b #121214 !important;
+          scrollbar-color: ${CF.borderStrong} ${CF.bgCanvas} !important;
           touch-action: pan-x pan-y !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar {
           display: block !important;
-          height: 11px !important;
+          height: 9px !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-track {
-          background: #121214 !important;
-          border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
-          border-radius: 0 0 14px 14px !important;
+          background: ${CF.bgCanvas} !important;
+          border-top: 1px solid ${CF.borderSubtle} !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-thumb {
-          background: #52525b !important;
-          border-radius: 6px !important;
-          border: 2px solid #121214 !important;
+          background: ${CF.borderStrong} !important;
+          border-radius: 4px !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-thumb:hover {
-          background: #a1a1aa !important;
+          background: ${CF.textMuted} !important;
         }
 
         @media (max-width: 900px) {
-          .admin-sidebar { position: fixed !important; left: -100%; transition: left 0.28s cubic-bezier(0.4, 0, 0.2, 1); z-index: 999999; height: 100dvh; box-shadow: 10px 0 40px rgba(0,0,0,0.8); }
+          .admin-sidebar { position: fixed !important; left: -100%; transition: left 0.24s cubic-bezier(0.4, 0, 0.2, 1); z-index: 999999; height: 100dvh; box-shadow: 10px 0 40px rgba(0,0,0,0.85); }
           .admin-sidebar.open { left: 0; }
-          .hamburger-btn { display: block; }
-          .mobile-close-btn { display: block; }
-          .mobile-overlay.open { display: block; position: fixed; inset: 0; background: rgba(0,0,0,0.75); backdrop-filter: blur(5px); z-index: 999998; pointer-events: auto; }
-          .top-bar-container { flex-direction: column !important; align-items: flex-start !important; gap: 14px; padding: 18px 20px !important; }
-          .header-title-group { width: 100%; }
-          .search-container { width: 100% !important; margin-top: 8px; }
-          .top-bar-actions { width: 100%; display: flex; gap: 10px; }
+          .hamburger-btn { display: inline-flex; align-items: center; justify-content: center; }
+          .mobile-close-btn { display: inline-flex; align-items: center; justify-content: center; }
+          .mobile-overlay.open { display: block; position: fixed; inset: 0; background: rgba(4,5,7,0.78); backdrop-filter: blur(4px); z-index: 999998; pointer-events: auto; }
+          .top-bar-container { flex-direction: column !important; align-items: stretch !important; gap: 10px; padding: 12px 16px !important; }
+          .header-title-group { width: 100%; justify-content: space-between; }
+          .search-container { width: 100% !important; margin-left: 0 !important; }
+          .top-bar-actions { width: 100%; display: flex; gap: 8px; }
           .top-bar-actions button { flex: 1; justify-content: center; }
-          .content-area { padding: 20px !important; }
+          .content-area { padding: 16px !important; }
           .hide-on-mobile { display: none; }
         }
       `}</style>
@@ -1185,102 +1220,146 @@ export default function AdminDashboard({ user, onLogout }) {
       {/* Mobile Drawer Overlay */}
       <div className={`mobile-overlay ${sidebarOpen ? 'open' : ''}`} onClick={() => setSidebarOpen(false)} />
 
-      {/* Executive Sidebar */}
+      {/* Enterprise Cloudflare-style Control Plane Sidebar */}
       <div className={`admin-sidebar ${sidebarOpen ? 'open' : ''}`} style={sidebarStyle}>
-        <div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "24px", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
-            <div>
-              <div style={logoStyle}>
-                {APP_CONFIG.appNamePrefix || "NAIJA"}
-                <span style={{ color: "#f43f5e", marginLeft: "2px" }}>ADMIN</span>
+        <div style={{ display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", paddingBottom: "16px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "14px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{
+                width: "28px",
+                height: "28px",
+                borderRadius: "6px",
+                background: CF.accentBg,
+                border: `1px solid ${CF.accentBorder}`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: CF.accent,
+                fontWeight: "700",
+                fontSize: "13px",
+                fontFamily: CF.mono
+              }}>
+                {(APP_CONFIG.appNamePrefix || "NH").slice(0, 2).toUpperCase()}
               </div>
-              <div style={{ fontSize: "11px", color: "#71717a", fontWeight: "600", marginTop: "2px", letterSpacing: "0.5px" }}>COMMAND CENTER</div>
+              <div>
+                <div style={logoStyle}>
+                  {APP_CONFIG.appNamePrefix || "Naija"}
+                  <span style={{ color: CF.accent, marginLeft: "4px" }}>Console</span>
+                </div>
+                <div style={{ fontSize: "10px", color: CF.textMuted, fontWeight: "600", fontFamily: CF.mono, letterSpacing: "0.06em" }}>CONTROL PLANE</div>
+              </div>
             </div>
-            <button className="mobile-close-btn" onClick={() => setSidebarOpen(false)}><X size={22} /></button>
+            <button className="mobile-close-btn" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
           </div>
           
-          <div style={{ marginTop: "24px", display: "flex", flexDirection: "column", gap: "6px" }}>
-            <SidebarBtn active={activeTab === "overview" && !searchQuery} onClick={() => handleTabSwitch("overview")} icon={<LayoutDashboard size={18} />} label="Overview & Charts" />
-            <SidebarBtn 
-              active={activeTab === "stories" && !searchQuery} 
-              onClick={() => handleTabSwitch("stories")} 
-              icon={<Radio size={18} />} 
-              label="Story Intelligence" 
-              badge={overview.active_stories > 0 ? `${overview.active_stories} Live` : null} 
-            />
-            <SidebarBtn active={activeTab === "creators" && !searchQuery} onClick={() => handleTabSwitch("creators")} icon={<Sparkles size={18} />} label="Creators & Funnels" />
-            <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={18} />} label="Content Library" count={overview.total_videos} />
-            <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={18} />} label="User Accounts" count={overview.total_users} />
-            <SidebarBtn active={activeTab === "transactions" && !searchQuery} onClick={() => handleTabSwitch("transactions")} icon={<CreditCard size={18} />} label="Financials & Orders" />
-            <SidebarBtn 
-              active={activeTab === "moderation" && !searchQuery} 
-              onClick={() => handleTabSwitch("moderation")} 
-              icon={<Flag size={18} />} 
-              label="Moderation Queue" 
-              badge={overview.pending_reports > 0 ? overview.pending_reports : null} 
-            />
-            <SidebarBtn 
-              active={activeTab === "downloads" && !searchQuery} 
-              onClick={() => handleTabSwitch("downloads")} 
-              icon={<Download size={18} />} 
-              label="Video Downloads" 
-              badge={overview.today_downloads > 0 ? `${overview.today_downloads} Today` : null}
-              count={overview.total_downloads} 
-            />
+          <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+            {/* Section 1: Analytics & Telemetry */}
+            <div>
+              <div style={navGroupLabelStyle}>Analytics & Telemetry</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                <SidebarBtn active={activeTab === "overview" && !searchQuery} onClick={() => handleTabSwitch("overview")} icon={<LayoutDashboard size={15} />} label="Overview" />
+                <SidebarBtn
+                  active={activeTab === "stories" && !searchQuery}
+                  onClick={() => handleTabSwitch("stories")}
+                  icon={<Radio size={15} />}
+                  label="Story Intelligence"
+                  badge={overview.active_stories > 0 ? `${overview.active_stories} Live` : null}
+                  badgeTone="success"
+                />
+                <SidebarBtn
+                  active={activeTab === "downloads" && !searchQuery}
+                  onClick={() => handleTabSwitch("downloads")}
+                  icon={<Download size={15} />}
+                  label="Download Audit"
+                  badge={overview.today_downloads > 0 ? `${overview.today_downloads} Today` : null}
+                  count={overview.total_downloads}
+                />
+              </div>
+            </div>
+
+            {/* Section 2: Operations & Directory */}
+            <div>
+              <div style={navGroupLabelStyle}>Operations</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                <SidebarBtn active={activeTab === "creators" && !searchQuery} onClick={() => handleTabSwitch("creators")} icon={<Sparkles size={15} />} label="Creators & CRM" count={overview.total_creators} />
+                <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={15} />} label="Content Catalog" count={overview.total_videos} />
+                <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={15} />} label="User Accounts" count={overview.total_users} />
+              </div>
+            </div>
+
+            {/* Section 3: Finance & Trust */}
+            <div>
+              <div style={navGroupLabelStyle}>Finance & Trust</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                <SidebarBtn active={activeTab === "transactions" && !searchQuery} onClick={() => handleTabSwitch("transactions")} icon={<CreditCard size={15} />} label="Transactions" />
+                <SidebarBtn
+                  active={activeTab === "moderation" && !searchQuery}
+                  onClick={() => handleTabSwitch("moderation")}
+                  icon={<Flag size={15} />}
+                  label="Incident Queue"
+                  badge={overview.pending_reports > 0 ? overview.pending_reports : null}
+                  badgeTone="danger"
+                />
+              </div>
+            </div>
           </div>
         </div>
 
-        <div style={{ borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "18px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "14px", padding: "0 4px" }}>
-            <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: "#27272a", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: "#f43f5e", fontSize: "13px" }}>
+        <div style={{ borderTop: `1px solid ${CF.borderSubtle}`, paddingTop: "14px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", padding: "0 2px" }}>
+            <div style={{ width: "28px", height: "28px", borderRadius: "6px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}>
               {user.username ? user.username.charAt(0).toUpperCase() : "A"}
             </div>
-            <div style={{ overflow: "hidden" }}>
-              <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <div style={{ overflow: "hidden", flex: 1 }}>
+              <div style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: CF.mono }}>
                 @{user.username}
               </div>
-              <div style={{ fontSize: "11px", color: "#71717a" }}>System Administrator</div>
+              <div style={{ fontSize: "11px", color: CF.textMuted }}>Administrator</div>
             </div>
           </div>
-          <button onClick={onLogout} style={logoutBtnStyle}><LogOut size={16} /> Exit Admin</button>
+          <button onClick={onLogout} style={logoutBtnStyle}><LogOut size={14} /> Exit Console</button>
         </div>
       </div>
 
       {/* Main Content Area */}
       <div className="admin-main-content" style={mainContentStyle}>
-        {/* Top Action Bar */}
+        {/* Top Enterprise Header & Breadcrumb Bar */}
         <div className="top-bar-container" style={topBarStyle}>
-          <div className="header-title-group" style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap", flex: 1 }}>
-            <button className="hamburger-btn" onClick={() => setSidebarOpen(true)}>
-              <Menu size={24} />
+          <div className="header-title-group" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", flex: 1, minWidth: 0 }}>
+            <button className="hamburger-btn" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+              <Menu size={20} />
             </button>
-            <div>
-              <h1 style={{ margin: 0, fontSize: "20px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.5px", textTransform: "capitalize" }}>
-                {searchQuery ? "Global Database Search" : activeTab === "overview" ? "Executive Dashboard" : activeTab === "stories" ? "Story Views & Status Intelligence" : activeTab === "downloads" ? "Video Download Intelligence & Audit" : activeTab}
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", minWidth: 0 }}>
+              <span className="hide-on-mobile" style={{ color: CF.textMuted, fontWeight: "500" }}>NaijaHomemade</span>
+              <span className="hide-on-mobile" style={{ color: CF.borderStrong }}>/</span>
+              <span className="hide-on-mobile" style={{ color: CF.textSecondary, fontWeight: "500" }}>{activeMeta.section}</span>
+              <span className="hide-on-mobile" style={{ color: CF.borderStrong }}>/</span>
+              <h1 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary, letterSpacing: "-0.01em", whiteSpace: "nowrap" }}>
+                {searchQuery ? "Global Search" : activeMeta.title}
               </h1>
             </div>
             
-            {/* Global Search Bar */}
+            {/* Command Search Bar */}
             <div className="search-container" style={searchBarStyle}>
-              <Search size={15} color="#71717a" />
+              <Search size={14} color={CF.textMuted} style={{ flexShrink: 0 }} />
               <input 
                 type="text" 
-                placeholder="Search entire database (users, videos, creators)..." 
+                placeholder="Search users, videos, creators..." 
                 value={searchQuery} 
                 onChange={(e) => setSearchQuery(e.target.value)} 
                 style={searchInputStyle} 
               />
-              {searchQuery && <X size={14} color="#71717a" style={{ cursor: "pointer" }} onClick={() => setSearchQuery("")} />}
+              {searchQuery && <X size={13} color={CF.textMuted} style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setSearchQuery("")} />}
             </div>
           </div>
           
-          <div className="top-bar-actions" style={{ display: "flex", gap: "10px" }}>
-            <button onClick={() => setShowUploadModal(true)} style={uploadBtnStyle}>
-              <UploadCloud size={16} /> <span className="hide-on-mobile">Direct Ingest</span>
+          <div className="top-bar-actions" style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+            <button onClick={fetchData} style={refreshBtnStyle} disabled={loading || !!searchQuery} title="Refresh workspace telemetry">
+              <RefreshCw size={14} style={{ animation: loading ? "spin 1s linear infinite" : "none" }} /> 
+              <span className="hide-on-mobile">Refresh</span>
             </button>
-            <button onClick={fetchData} style={refreshBtnStyle} disabled={loading || !!searchQuery}>
-              <RefreshCw size={15} style={{ animation: loading ? "spin 1s linear infinite" : "none" }} /> 
-              <span className="hide-on-mobile">Sync</span>
+            <button onClick={() => setShowUploadModal(true)} style={uploadBtnStyle}>
+              <UploadCloud size={14} /> <span>Upload Media</span>
             </button>
           </div>
         </div>
@@ -1290,21 +1369,21 @@ export default function AdminDashboard({ user, onLogout }) {
           {/* Global Search Results Override */}
           {searchQuery.trim() ? (
             isSearching ? (
-              <div style={centerFlex}><RefreshCw size={36} color="#f43f5e" style={{ animation: "spin 1s linear infinite" }} /></div>
+              <div style={centerFlex}><RefreshCw size={28} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
             ) : globalSearchResults ? (
               <div>
-                <div style={{ color: "#a1a1aa", fontSize: "14px", marginBottom: "20px" }}>
-                  Search results for <strong>"{searchQuery}"</strong>
+                <div style={{ color: CF.textSecondary, fontSize: "13px", marginBottom: "18px" }}>
+                  Search results for <strong style={{ color: CF.textPrimary, fontFamily: CF.mono }}>"{searchQuery}"</strong>
                 </div>
 
                 {/* Users Found */}
-                <h3 style={{ color: "#f4f4f5", fontSize: "15px", fontWeight: "700", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <Users size={16} color="#a1a1aa" /> Users ({globalSearchResults.users?.length || 0})
+                <h3 style={{ color: CF.textPrimary, fontSize: "13px", fontWeight: "600", marginBottom: "10px", display: "flex", alignItems: "center", gap: "8px", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  <Users size={14} color={CF.textMuted} /> Users ({globalSearchResults.users?.length || 0})
                 </h3>
                 {globalSearchResults.users?.length > 0 && (
-                  <div style={{ ...tableContainerStyle, marginBottom: "30px" }}>
+                  <div style={{ ...tableContainerStyle, marginBottom: "24px" }}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "850px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "850px" }}>
                         <thead>
                           <tr>
                             <th style={thStyle}>Username</th>
@@ -1317,12 +1396,12 @@ export default function AdminDashboard({ user, onLogout }) {
                           {globalSearchResults.users.map(u => (
                             <tr key={u.id} style={trStyle}>
                               <td style={{ ...tdStyle, fontWeight: "600" }}>{u.username}</td>
-                              <td style={{ ...tdStyle, color: "#a1a1aa" }}>{u.email}</td>
-                              <td style={tdStyle}>{u.is_premium ? <span style={premiumBadge}>Premium</span> : <span style={freeBadge}>Free</span>}</td>
+                              <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono, fontSize: "12px" }}>{u.email}</td>
+                              <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User"><Edit3 size={15} /></button>
-                                  <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: "#f43f5e" }} title="Delete"><Trash2 size={15} /></button>
+                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User"><Edit3 size={14} /></button>
+                                  <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete"><Trash2 size={14} /></button>
                                 </div>
                               </td>
                             </tr>
@@ -1334,13 +1413,13 @@ export default function AdminDashboard({ user, onLogout }) {
                 )}
 
                 {/* Videos Found */}
-                <h3 style={{ color: "#f4f4f5", fontSize: "15px", fontWeight: "700", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-                  <Video size={16} color="#a1a1aa" /> Videos ({globalSearchResults.videos?.length || 0})
+                <h3 style={{ color: CF.textPrimary, fontSize: "13px", fontWeight: "600", marginBottom: "10px", display: "flex", alignItems: "center", gap: "8px", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  <Video size={14} color={CF.textMuted} /> Videos ({globalSearchResults.videos?.length || 0})
                 </h3>
                 {globalSearchResults.videos?.length > 0 && (
-                  <div style={{ ...tableContainerStyle, marginBottom: "30px" }}>
+                  <div style={{ ...tableContainerStyle, marginBottom: "24px" }}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "850px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "850px" }}>
                         <thead>
                           <tr>
                             <th style={thStyle}>Preview</th>
@@ -1354,15 +1433,15 @@ export default function AdminDashboard({ user, onLogout }) {
                           {globalSearchResults.videos.map(v => (
                             <tr key={v.id} style={trStyle}>
                               <td style={tdStyle}>
-                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "42px", height: "42px", objectFit: "cover", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.08)" }} />
+                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "4px", border: `1px solid ${CF.borderStrong}` }} />
                               </td>
-                              <td style={{ ...tdStyle, fontWeight: "600", maxWidth: "300px" }}>{v.caption || "Untitled"}</td>
-                              <td style={{ ...tdStyle, textTransform: "capitalize" }}>{v.category}</td>
-                              <td style={tdStyle}>{(v.views || 0).toLocaleString()}</td>
+                              <td style={{ ...tdStyle, fontWeight: "500", maxWidth: "300px" }}>{v.caption || "Untitled"}</td>
+                              <td style={tdStyle}><span style={cfCategoryBadgeStyle(v.category)}>{v.category}</span></td>
+                              <td style={{ ...tdStyle, fontFamily: CF.mono, fontSize: "12px" }}>{(v.views || 0).toLocaleString()}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'video', data: v })} style={iconBtnStyle} title="Edit"><Edit3 size={15} /></button>
-                                  <button onClick={() => setDeleteWarning({ type: 'video', id: v.id, name: v.caption })} style={{ ...iconBtnStyle, color: "#f43f5e" }} title="Delete"><Trash2 size={15} /></button>
+                                  <button onClick={() => setEditingItem({ type: 'video', data: v })} style={iconBtnStyle} title="Edit"><Edit3 size={14} /></button>
+                                  <button onClick={() => setDeleteWarning({ type: 'video', id: v.id, name: v.caption })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete"><Trash2 size={14} /></button>
                                 </div>
                               </td>
                             </tr>
@@ -1376,12 +1455,12 @@ export default function AdminDashboard({ user, onLogout }) {
                 {/* Creators Found */}
                 {globalSearchResults.creators?.length > 0 && (
                   <>
-                    <h3 style={{ color: "#f4f4f5", fontSize: "15px", fontWeight: "700", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-                      <Sparkles size={16} color="#a1a1aa" /> Creators ({globalSearchResults.creators.length})
+                    <h3 style={{ color: CF.textPrimary, fontSize: "13px", fontWeight: "600", marginBottom: "10px", display: "flex", alignItems: "center", gap: "8px", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                      <Sparkles size={14} color={CF.textMuted} /> Creators ({globalSearchResults.creators.length})
                     </h3>
-                    <div style={{ ...tableContainerStyle, marginBottom: "30px" }}>
+                    <div style={{ ...tableContainerStyle, marginBottom: "24px" }}>
                       <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                        <table style={{ ...tableStyle, minWidth: "850px" }}>
+                        <table className="cf-table" style={{ ...tableStyle, minWidth: "850px" }}>
                           <thead>
                             <tr>
                               <th style={thStyle}>Creator</th>
@@ -1396,23 +1475,23 @@ export default function AdminDashboard({ user, onLogout }) {
                               <tr key={c.id} style={trStyle}>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                    <img src={c.avatar_url || '/assets/default-avatar.png'} alt="" style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: "1px solid rgba(255,255,255,0.08)" }} />
+                                    <img src={c.avatar_url || '/assets/default-avatar.png'} alt="" style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} />
                                     <div>
-                                      <div style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>{c.display_name || c.username}</div>
-                                      <div style={{ fontSize: "11px", color: "#71717a" }}>@{c.username}</div>
+                                      <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>{c.display_name || c.username}</div>
+                                      <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.username}</div>
                                     </div>
                                   </div>
                                 </td>
-                                <td style={tdStyle}>{c.creator_category || "Creator"}</td>
-                                <td style={{ ...tdStyle, color: "#f43f5e", fontWeight: "700" }}>
+                                <td style={{ ...tdStyle, color: CF.textSecondary }}>{c.creator_category || "Creator"}</td>
+                                <td style={{ ...tdStyle, fontFamily: CF.mono, color: Number(c.subscription_price) > 0 ? CF.textPrimary : CF.textMuted, fontWeight: "600" }}>
                                   {Number(c.subscription_price) > 0 ? `$${Number(c.subscription_price).toLocaleString()}/mo` : "Free"}
                                 </td>
                                 <td style={tdStyle}>
-                                  {c.is_verified ? <TwitterVerifiedBadge size={14} /> : <span style={{ color: "#71717a", fontSize: "12px" }}>No</span>}
+                                  {c.is_verified ? <TwitterVerifiedBadge size={14} /> : <span style={{ color: CF.textMuted, fontSize: "12px" }}>Unverified</span>}
                                 </td>
                                 <td style={tdStyle}>
-                                  <button onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: c.username }))} style={{ ...iconBtnStyle, color: "#38bdf8" }}>
-                                    <ExternalLink size={15} />
+                                  <button onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: c.username }))} style={iconBtnStyle} title="View Public Profile">
+                                    <ExternalLink size={14} />
                                   </button>
                                 </td>
                               </tr>
@@ -1424,91 +1503,87 @@ export default function AdminDashboard({ user, onLogout }) {
                   </>
                 )}
               </div>
-            ) : <div style={centerFlex}><p style={{ color: "#71717a" }}>No results found.</p></div>
+            ) : <div style={centerFlex}><p style={{ color: CF.textMuted }}>No results found.</p></div>
           ) : loading && !statsData && !storyAnalytics ? (
-            <div style={centerFlex}><RefreshCw size={36} color="#f43f5e" style={{ animation: "spin 1s linear infinite" }} /></div>
+            <div style={centerFlex}><RefreshCw size={28} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
           ) : (
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
               {activeTab === "overview" && statsData && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "28px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
                   
-                  {/* Row 1: Primary Executive KPIs */}
+                  {/* Row 1: Primary KPI Spec Strip */}
                   <div style={gridStatsStyle}>
-                    <StatCard 
-                      title="Total Catalog Videos" 
-                      value={(overview.total_videos || 0).toLocaleString()} 
-                      subtitle={`${(overview.total_views || 0).toLocaleString()} catalog views`}
-                      icon={<Video size={20} color="#f43f5e" />} 
-                      bg="rgba(225, 29, 72, 0.12)" 
+                    <StatCard
+                      title="Catalog Videos"
+                      value={(overview.total_videos || 0).toLocaleString()}
+                      subtitle={`${(overview.total_views || 0).toLocaleString()} total impressions`}
+                      icon={<Video size={15} color={CF.textMuted} />}
                     />
-                    <StatCard 
-                      title="Registered User Base" 
-                      value={(overview.total_users || 0).toLocaleString()} 
-                      subtitle={`${overview.premium_users || 0} active premium VIPs`}
-                      icon={<Users size={20} color="#38bdf8" />} 
-                      bg="rgba(56, 189, 248, 0.12)" 
+                    <StatCard
+                      title="Registered Users"
+                      value={(overview.total_users || 0).toLocaleString()}
+                      subtitle={`${overview.premium_users || 0} active VIP accounts`}
+                      icon={<Users size={15} color={CF.textMuted} />}
                     />
-                    <StatCard 
-                      title="Approved USD Crypto" 
-                      value={`$${(financials.approved_usd || 0).toFixed(2)}`} 
+                    <StatCard
+                      title="Approved USD Crypto"
+                      value={`$${(financials.approved_usd || 0).toFixed(2)}`}
                       subtitle={`${financials.approved_usd_count || 0} orders • $${(financials.pending_crypto_usd || 0).toLocaleString()} pending`}
-                      icon={<TrendingUp size={20} color="#34d399" />} 
-                      bg="rgba(52, 211, 153, 0.12)" 
+                      icon={<TrendingUp size={15} color={CF.textMuted} />}
                     />
-                    <StatCard 
-                      title="Approved NGN Bank" 
-                      value={`₦${(financials.approved_ngn || 0).toLocaleString()}`} 
+                    <StatCard
+                      title="Approved NGN Bank"
+                      value={`₦${(financials.approved_ngn || 0).toLocaleString()}`}
                       subtitle={`${financials.approved_ngn_count || 0} transfers • ₦${(financials.pending_bank_ngn || 0).toLocaleString()} pending`}
-                      icon={<CreditCard size={20} color="#fbbf24" />} 
-                      bg="rgba(251, 191, 36, 0.12)" 
+                      icon={<CreditCard size={15} color={CF.textMuted} />}
                     />
-                    <StatCard 
-                      title="Video Downloads" 
-                      value={(overview.total_downloads || 0).toLocaleString()} 
-                      subtitle={`${overview.today_downloads || 0} saved offline today`} 
-                      icon={<Download size={20} color="#a855f7" />} 
-                      bg="rgba(168, 85, 247, 0.12)" 
+                    <StatCard
+                      title="Video Downloads"
+                      value={(overview.total_downloads || 0).toLocaleString()}
+                      subtitle={`${overview.today_downloads || 0} completed in last 24h`}
+                      icon={<Download size={15} color={CF.textMuted} />}
                     />
                   </div>
 
                   {/* Row 2: Interactive Platform Growth Chart */}
                   <div style={cardContainerStyle}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px", flexWrap: "wrap", gap: "12px" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <BarChart3 size={18} color="#f43f5e" />
-                          <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
-                            Platform Trajectory & Growth Curves
+                          <BarChart3 size={16} color={CF.accent} />
+                          <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
+                            Platform Trajectory
                           </h2>
                         </div>
-                        <p style={{ margin: "4px 0 0 0", fontSize: "12px", color: "#71717a" }}>
-                          Continuous rolling time-series telemetry across key operational vectors.
+                        <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: CF.textMuted }}>
+                          Rolling time-series telemetry across core acquisition and ingest vectors.
                         </p>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                         {/* Metric Selector */}
-                        <div style={{ display: "flex", background: "#27272a", borderRadius: "8px", padding: "3px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                        <div style={{ display: "flex", gap: "4px", background: CF.bgCanvas, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
                           {[
-                            { id: "signups", label: "Signups", color: "#f43f5e" },
-                            { id: "uploads", label: "Uploads", color: "#38bdf8" },
-                            { id: "stories", label: "24h Stories", color: "#34d399" },
-                            { id: "revenue", label: "USD Revenue", color: "#fbbf24" }
+                            { id: "signups", label: "Signups" },
+                            { id: "uploads", label: "Uploads" },
+                            { id: "stories", label: "24h Stories" },
+                            { id: "revenue", label: "USD Revenue" }
                           ].map(m => (
                             <button
                               key={m.id}
                               onClick={() => setChartMetric(m.id)}
                               style={{
                                 border: "none",
-                                background: chartMetric === m.id ? m.color : "transparent",
-                                color: chartMetric === m.id ? (m.id === "revenue" ? "#09090b" : "#d4d4d8") : "#a1a1aa",
-                                padding: "5px 12px",
-                                borderRadius: "6px",
+                                background: chartMetric === m.id ? CF.bgElevated : "transparent",
+                                borderBottom: chartMetric === m.id ? `2px solid ${CF.accent}` : "2px solid transparent",
+                                color: chartMetric === m.id ? CF.textPrimary : CF.textSecondary,
+                                padding: "5px 11px",
+                                borderRadius: "4px",
                                 fontSize: "12px",
-                                fontWeight: "700",
+                                fontWeight: chartMetric === m.id ? "600" : "500",
                                 cursor: "pointer",
-                                transition: "all 0.15s ease"
+                                transition: "all 0.12s ease"
                               }}
                             >
                               {m.label}
@@ -1517,7 +1592,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         </div>
 
                         {/* Timeframe Selector */}
-                        <div style={{ display: "flex", background: "#27272a", borderRadius: "8px", padding: "3px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                        <div style={{ display: "flex", gap: "2px", background: CF.bgCanvas, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
                           {[
                             { id: "7", label: "7D" },
                             { id: "14", label: "14D" },
@@ -1528,12 +1603,13 @@ export default function AdminDashboard({ user, onLogout }) {
                               onClick={() => setChartTimeframe(tf.id)}
                               style={{
                                 border: "none",
-                                background: chartTimeframe === tf.id ? "rgba(255,255,255,0.12)" : "transparent",
-                                color: chartTimeframe === tf.id ? "#f4f4f5" : "#71717a",
-                                padding: "5px 10px",
-                                borderRadius: "6px",
+                                background: chartTimeframe === tf.id ? CF.accentBg : "transparent",
+                                color: chartTimeframe === tf.id ? CF.accent : CF.textMuted,
+                                padding: "5px 9px",
+                                borderRadius: "4px",
                                 fontSize: "11px",
-                                fontWeight: "700",
+                                fontWeight: "600",
+                                fontFamily: CF.mono,
                                 cursor: "pointer"
                               }}
                             >
@@ -1552,18 +1628,18 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
 
                   {/* Row 3: Category Distribution & Storage Architecture */}
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "20px" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "16px" }}>
                     
                     {/* Category Breakdown */}
                     <div style={cardContainerStyle}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <PieChart size={18} color="#38bdf8" />
-                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "800", color: "#f4f4f5" }}>
-                            Content Category Distribution
+                          <PieChart size={16} color={CF.textSecondary} />
+                          <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
+                            Catalog Distribution
                           </h3>
                         </div>
-                        <span style={{ fontSize: "12px", color: "#71717a" }}>{(overview.total_videos || 0).toLocaleString()} Videos</span>
+                        <span style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>{(overview.total_videos || 0).toLocaleString()} items</span>
                       </div>
 
                       {/* Stacked Proportional Bar */}
@@ -1574,10 +1650,11 @@ export default function AdminDashboard({ user, onLogout }) {
                         selectedCategory={selectedCategoryDetail}
                       />
 
-                      {/* Category Grid Pills */}
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: "8px", marginTop: "16px" }}>
+                      {/* Category Grid Tiles */}
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))", gap: "8px", marginTop: "14px" }}>
                         {categories.slice(0, 8).map(c => {
                           const pct = (((c.count || 0) / (overview.total_videos || 1)) * 100).toFixed(1);
+                          const isVip = String(c.category).toLowerCase() === "premium" || String(c.category).toLowerCase() === "vip";
                           return (
                             <div 
                               key={c.category}
@@ -1586,20 +1663,20 @@ export default function AdminDashboard({ user, onLogout }) {
                                 setActiveTab("videos");
                               }}
                               style={{
-                                background: "#27272a",
-                                border: "1px solid rgba(255,255,255,0.06)",
-                                borderRadius: "8px",
+                                background: CF.bgElevated,
+                                border: `1px solid ${CF.borderSubtle}`,
+                                borderRadius: "6px",
                                 padding: "8px 10px",
                                 cursor: "pointer",
-                                transition: "border-color 0.15s"
+                                transition: "border-color 0.12s"
                               }}
-                              title="Click to view videos in this category"
+                              title="Click to inspect videos in this category"
                             >
-                              <div style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5", textTransform: "capitalize", display: "flex", justifyContent: "space-between" }}>
+                              <div style={{ fontSize: "12px", fontWeight: "600", color: isVip ? CF.accent : CF.textPrimary, textTransform: "capitalize", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                                 <span>{c.category}</span>
-                                <span style={{ color: "#71717a", fontSize: "11px" }}>{pct}%</span>
+                                <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>{pct}%</span>
                               </div>
-                              <div style={{ fontSize: "11px", color: "#a1a1aa", marginTop: "2px" }}>
+                              <div style={{ fontSize: "11px", color: CF.textSecondary, marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
                                 {c.count.toLocaleString()} vids • {(c.views || 0).toLocaleString()} views
                               </div>
                             </div>
@@ -1610,16 +1687,16 @@ export default function AdminDashboard({ user, onLogout }) {
 
                     {/* Infrastructure & Engagement Health */}
                     <div style={cardContainerStyle}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "16px" }}>
-                        <Database size={18} color="#34d399" />
-                        <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "800", color: "#f4f4f5" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "14px" }}>
+                        <Database size={16} color={CF.textSecondary} />
+                        <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
                           Infrastructure & Community Velocity
                         </h3>
                       </div>
 
                       {/* Storage Distribution */}
-                      <div style={{ marginBottom: "20px" }}>
-                        <div style={{ fontSize: "12px", color: "#71717a", fontWeight: "700", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      <div style={{ marginBottom: "18px" }}>
+                        <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "600", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
                           Storage Pipeline Architecture
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1627,63 +1704,63 @@ export default function AdminDashboard({ user, onLogout }) {
                             name="Cloudflare R2 Storage (Direct CDN)" 
                             count={storage.r2 || 0} 
                             total={overview.total_videos || 1} 
-                            color="#f43f5e" 
+                            color={CF.accent} 
                           />
                           <StorageRow 
                             name="Cloudflare Stream HLS Nodes" 
                             count={storage.stream || 0} 
                             total={overview.total_videos || 1} 
-                            color="#38bdf8" 
+                            color="#e5e7eb" 
                           />
                           <StorageRow 
                             name="Telegram Fast CDN Fallback" 
                             count={storage.telegram || 0} 
                             total={overview.total_videos || 1} 
-                            color="#a1a1aa" 
+                            color="#6b7280" 
                           />
                         </div>
                       </div>
 
                       {/* Engagement Ratios */}
                       <div>
-                        <div style={{ fontSize: "12px", color: "#71717a", fontWeight: "700", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                          Platform Engagement Metrics
+                        <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "600", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                          Platform Engagement Telemetry
                         </div>
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "10px" }}>
-                          <EngagementCard title="Video Likes" count={overview.total_likes || 0} icon={<Heart size={14} color="#f43f5e" />} />
-                          <EngagementCard title="Comments" count={overview.total_comments || 0} icon={<Activity size={14} color="#38bdf8" />} />
-                          <EngagementCard title="Bookmark Saves" count={overview.total_saves || 0} icon={<Star size={14} color="#fbbf24" />} />
-                          <EngagementCard title="Creator Follows" count={overview.total_follows || 0} icon={<Users size={14} color="#34d399" />} />
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "8px" }}>
+                          <EngagementCard title="Video Likes" count={overview.total_likes || 0} icon={<Heart size={13} color={CF.textMuted} />} />
+                          <EngagementCard title="Comments" count={overview.total_comments || 0} icon={<Activity size={13} color={CF.textMuted} />} />
+                          <EngagementCard title="Bookmark Saves" count={overview.total_saves || 0} icon={<Star size={13} color={CF.textMuted} />} />
+                          <EngagementCard title="Creator Follows" count={overview.total_follows || 0} icon={<Users size={13} color={CF.textMuted} />} />
                         </div>
                       </div>
                     </div>
                   </div>
 
                   {/* Row 4: Top Creators Performance Leaderboard */}
-                  <div style={cardContainerStyle}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+                  <div style={tableContainerStyle}>
+                    <div style={cfStyles.panelHeader}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <Sparkles size={18} color="#fbbf24" />
-                        <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "800", color: "#f4f4f5" }}>
-                          Top Content Producers & Audience Engines
+                        <Sparkles size={15} color={CF.accent} />
+                        <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
+                          Top Content Producers
                         </h3>
                       </div>
                       <button 
                         onClick={() => handleTabSwitch("creators")} 
-                        style={{ border: "none", background: "transparent", color: "#f43f5e", fontSize: "12px", fontWeight: "700", cursor: "pointer", display: "flex", alignItems: "center", gap: "4px" }}
+                        style={{ ...cfStyles.btnSecondary, padding: "5px 10px", color: CF.accent, borderColor: CF.accentBorder, background: CF.accentBg }}
                       >
-                        Manage All {overview.total_creators || 0} Creators <ArrowUpRight size={14} />
+                        View All {overview.total_creators || 0} Creators <ArrowUpRight size={13} />
                       </button>
                     </div>
 
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "850px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "850px" }}>
                         <thead>
                           <tr>
                             <th style={thStyle}>Rank & Creator</th>
                             <th style={thStyle}>Type</th>
                             <th style={thStyle}>Category</th>
-                            <th style={thStyle}>Total Catalog Views</th>
+                            <th style={thStyle}>Total Views</th>
                             <th style={thStyle}>Videos</th>
                             <th style={thStyle}>Active Subscribers</th>
                             <th style={thStyle}>Followers</th>
@@ -1695,50 +1772,46 @@ export default function AdminDashboard({ user, onLogout }) {
                             <tr key={c.id} style={trStyle}>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                  <span style={{ fontSize: "12px", fontWeight: "800", color: idx === 0 ? "#fbbf24" : idx === 1 ? "#e4e4e7" : idx === 2 ? "#cd7f32" : "#71717a", width: "16px" }}>
+                                  <span style={{ fontSize: "11px", fontWeight: "600", fontFamily: CF.mono, color: idx === 0 ? CF.accent : CF.textMuted, width: "22px" }}>
                                     #{idx + 1}
                                   </span>
                                   <img 
                                     src={c.avatar_url || '/assets/default-avatar.png'} 
                                     alt="" 
-                                    style={{ width: "34px", height: "34px", borderRadius: "50%", objectFit: "cover", border: "1px solid rgba(255,255,255,0.08)" }} 
+                                    style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} 
                                     onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                   />
                                   <div>
                                     <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                                      <span style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>{c.display_name || c.username}</span>
+                                      <span style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>{c.display_name || c.username}</span>
                                       {c.is_verified && <TwitterVerifiedBadge size={13} />}
                                     </div>
-                                    <span style={{ fontSize: "11px", color: "#71717a" }}>@{c.username}</span>
+                                    <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.username}</span>
                                   </div>
                                 </div>
                               </td>
                               <td style={tdStyle}>
                                 {c.is_managed ? (
-                                  <span style={{ background: "rgba(56, 189, 248, 0.12)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.25)", borderRadius: "6px", padding: "1px 6px", fontSize: "10px", fontWeight: "800" }}>
-                                    TELEGRAM
-                                  </span>
+                                  <span style={cfBadgeStyle("neutral")}>TELEGRAM</span>
                                 ) : (
-                                  <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "6px", padding: "1px 6px", fontSize: "10px", fontWeight: "800" }}>
-                                    WEB
-                                  </span>
+                                  <span style={cfBadgeStyle("accent")}>WEB</span>
                                 )}
                               </td>
                               <td style={tdStyle}>
-                                <span style={{ color: "#a1a1aa", fontSize: "12px", textTransform: "capitalize" }}>{c.creator_category || "Creator"}</span>
+                                <span style={{ color: CF.textSecondary, fontSize: "12px", textTransform: "capitalize" }}>{c.creator_category || "Creator"}</span>
                               </td>
-                              <td style={{ ...tdStyle, fontWeight: "700", color: "#f4f4f5" }}>
+                              <td style={{ ...tdStyle, fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                                 {Number(c.total_views || 0).toLocaleString()}
                               </td>
-                              <td style={{ ...tdStyle, color: "#a1a1aa" }}>{c.total_posts || 0}</td>
-                              <td style={{ ...tdStyle, fontWeight: "700", color: Number(c.active_subs) > 0 ? "#34d399" : "#71717a" }}>
+                              <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono }}>{c.total_posts || 0}</td>
+                              <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, color: Number(c.active_subs) > 0 ? CF.success : CF.textMuted }}>
                                 {c.active_subs || 0} VIP
                               </td>
-                              <td style={{ ...tdStyle, color: "#a1a1aa" }}>{c.followers_count || 0}</td>
+                              <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono }}>{c.followers_count || 0}</td>
                               <td style={tdStyle}>
                                 <button 
                                   onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: c.username }))}
-                                  style={{ ...iconBtnStyle, color: "#38bdf8" }} 
+                                  style={iconBtnStyle} 
                                   title="View Public Profile"
                                 >
                                   <ExternalLink size={14} />
@@ -1756,63 +1829,51 @@ export default function AdminDashboard({ user, onLogout }) {
 
               {/* 🟢 STORY VIEWS & STATUS INTELLIGENCE TAB */}
               {activeTab === "stories" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
                   {/* Row 1: Story Pulse KPIs */}
                   <div style={gridStatsStyle}>
                     <StatCard 
                       title="Total Story Views" 
                       value={(storyAnalytics?.summary?.total_views || 0).toLocaleString()} 
                       subtitle={`${(storyAnalytics?.summary?.views_30d || 0).toLocaleString()} in rolling 30 days`}
-                      icon={<Eye size={20} color="#f43f5e" />} 
-                      bg="rgba(225, 29, 72, 0.12)" 
+                      icon={<Eye size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
                       title="Today's Views (24h)" 
                       value={(storyAnalytics?.summary?.views_24h || 0).toLocaleString()} 
                       subtitle={`${storyAnalytics?.summary?.unique_viewers_24h || 0} unique viewers active today`}
-                      icon={<TrendingUp size={20} color="#34d399" />} 
-                      bg="rgba(52, 211, 153, 0.12)" 
+                      icon={<TrendingUp size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
                       title="Weekly Views (7d)" 
                       value={(storyAnalytics?.summary?.views_7d || 0).toLocaleString()} 
-                      subtitle={`7-day rolling story engagement`}
-                      icon={<Calendar size={20} color="#38bdf8" />} 
-                      bg="rgba(56, 189, 248, 0.12)" 
+                      subtitle="7-day rolling story engagement"
+                      icon={<Calendar size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
                       title="Live Active Stories" 
                       value={`${storyAnalytics?.summary?.active_stories_count || 0} Stories`} 
-                      subtitle={`Across ${storyAnalytics?.summary?.active_creators_count || 0} creators (Avg ${storyAnalytics?.summary?.avg_views_per_story || 0} views/story)`}
-                      icon={<Radio size={20} color="#fbbf24" />} 
-                      bg="rgba(251, 191, 36, 0.12)" 
+                      subtitle={`Across ${storyAnalytics?.summary?.active_creators_count || 0} creators (Avg ${storyAnalytics?.summary?.avg_views_per_story || 0}/story)`}
+                      icon={<Radio size={15} color={CF.accent} />} 
                     />
                   </div>
 
                   {/* Subtab Navigator */}
-                  <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid rgba(255,255,255,0.06)", paddingBottom: "12px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: "8px", borderBottom: `1px solid ${CF.borderSubtle}`, paddingBottom: "12px", flexWrap: "wrap" }}>
                     {[
-                      { id: "creators", label: "Creator Performance (Day / Week / Month)", icon: <Users size={15} /> },
-                      { id: "catalog", label: `Story Catalog & Real-Time Status (${storiesData.total || 0})`, icon: <PlayCircle size={15} /> },
-                      { id: "feed", label: `Live Viewers Telemetry Feed (${storyAnalytics?.recent_views?.length || 0})`, icon: <Activity size={15} /> }
+                      { id: "creators", label: "Creator Performance (24h / 7d / 30d)", icon: <Users size={14} /> },
+                      { id: "catalog", label: `Story Catalog (${storiesData.total || 0})`, icon: <PlayCircle size={14} /> },
+                      { id: "feed", label: `Live Viewers Feed (${storyAnalytics?.recent_views?.length || 0})`, icon: <Activity size={14} /> }
                     ].map(st => (
                       <button
                         key={st.id}
                         onClick={() => setStorySubTab(st.id)}
                         style={{
+                          ...cfSegmentBtnStyle(storySubTab === st.id),
                           display: "inline-flex",
                           alignItems: "center",
-                          gap: "8px",
-                          padding: "8px 16px",
-                          borderRadius: "8px",
-                          fontSize: "13px",
-                          fontWeight: "700",
-                          border: "1px solid",
-                          borderColor: storySubTab === st.id ? "rgba(244, 63, 94, 0.4)" : "rgba(255,255,255,0.08)",
-                          background: storySubTab === st.id ? "rgba(244, 63, 94, 0.12)" : "#18181b",
-                          color: storySubTab === st.id ? "#f43f5e" : "#a1a1aa",
-                          cursor: "pointer",
-                          transition: "all 0.15s ease"
+                          gap: "7px",
+                          padding: "7px 14px"
                         }}
                       >
                         {st.icon} {st.label}
@@ -1824,34 +1885,26 @@ export default function AdminDashboard({ user, onLogout }) {
                   {storySubTab === "creators" && (
                     <div>
                       {/* Search & Sort Bar */}
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "12px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "12px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px", background: "#18181b", border: "1px solid rgba(255,255,255,0.08)", padding: "7px 12px", borderRadius: "8px", width: "260px" }}>
-                            <Search size={14} color="#71717a" />
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, padding: "6px 10px", borderRadius: "6px", width: "250px" }}>
+                            <Search size={14} color={CF.textMuted} />
                             <input 
                               type="text" 
                               placeholder="Filter creators by handle or name..." 
                               value={creatorStorySearch} 
                               onChange={(e) => setCreatorStorySearch(e.target.value)} 
-                              style={{ background: "transparent", border: "none", color: "#f4f4f5", outline: "none", width: "100%", fontSize: "12px" }}
+                              style={{ background: "transparent", border: "none", color: CF.textPrimary, outline: "none", width: "100%", fontSize: "12px" }}
                             />
-                            {creatorStorySearch && <X size={12} color="#71717a" style={{ cursor: "pointer" }} onClick={() => setCreatorStorySearch("")} />}
+                            {creatorStorySearch && <X size={12} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => setCreatorStorySearch("")} />}
                           </div>
 
                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <span style={{ fontSize: "12px", color: "#71717a", fontWeight: "600" }}>Sort Primary:</span>
+                            <span style={{ fontSize: "12px", color: CF.textMuted, fontWeight: "500" }}>Sort:</span>
                             <select
                               value={creatorStorySort}
                               onChange={(e) => setCreatorStorySort(e.target.value)}
-                              style={{
-                                background: "#18181b",
-                                border: "1px solid rgba(255,255,255,0.08)",
-                                borderRadius: "8px",
-                                color: "#f4f4f5",
-                                padding: "6px 12px",
-                                fontSize: "12px",
-                                outline: "none"
-                              }}
+                              style={cfStyles.select}
                             >
                               <option value="views_24h">Today's Views (24h)</option>
                               <option value="views_7d">This Week's Views (7d)</option>
@@ -1875,15 +1928,15 @@ export default function AdminDashboard({ user, onLogout }) {
                           onWheel={handleTableWheel}
                           style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}
                         >
-                          <table style={{ ...tableStyle, minWidth: "1100px" }}>
+                          <table className="cf-table" style={{ ...tableStyle, minWidth: "1100px" }}>
                             <thead>
                               <tr>
                                 <th style={thStyle}>Creator Profile</th>
                                 <th style={thStyle}>Category</th>
                                 <th style={thStyle}>Stories Status</th>
-                                <th style={{ ...thStyle, color: "#34d399" }}>Today (24h)</th>
-                                <th style={{ ...thStyle, color: "#38bdf8" }}>Week (7d)</th>
-                                <th style={{ ...thStyle, color: "#fbbf24" }}>Month (30d)</th>
+                                <th style={{ ...thStyle, color: CF.accent }}>Today (24h)</th>
+                                <th style={thStyle}>Week (7d)</th>
+                                <th style={thStyle}>Month (30d)</th>
                                 <th style={thStyle}>Total Views</th>
                                 <th style={thStyle}>Unique Viewers</th>
                                 <th style={thStyle}>Last Story</th>
@@ -1893,7 +1946,7 @@ export default function AdminDashboard({ user, onLogout }) {
                             <tbody>
                               {paginatedStoryCreators.length === 0 ? (
                                 <tr>
-                                  <td colSpan={10} style={{ ...tdStyle, textAlign: "center", padding: "40px", color: "#71717a" }}>
+                                  <td colSpan={10} style={{ ...tdStyle, textAlign: "center", padding: "36px", color: CF.textMuted }}>
                                     No creator matches found.
                                   </td>
                                 </tr>
@@ -1905,85 +1958,67 @@ export default function AdminDashboard({ user, onLogout }) {
                                         <img 
                                           src={c.avatar_url || '/assets/default-avatar.png'} 
                                           alt="" 
-                                          style={{ width: "36px", height: "36px", borderRadius: "50%", objectFit: "cover", border: "1px solid rgba(255,255,255,0.08)" }}
+                                          style={{ width: "32px", height: "32px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                           onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                         />
                                         <div>
                                           <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                                            <span style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>{c.display_name || c.creator_username}</span>
+                                            <span style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>{c.display_name || c.creator_username}</span>
                                             {c.is_verified && <TwitterVerifiedBadge size={13} />}
                                           </div>
                                           <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>
-                                            <span style={{ fontSize: "11px", color: "#71717a" }}>@{c.creator_username}</span>
-                                            {c.is_managed ? (
-                                              <span style={{ background: "rgba(56, 189, 248, 0.12)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.25)", borderRadius: "4px", padding: "1px 5px", fontSize: "9px", fontWeight: "800" }}>
-                                                TELEGRAM
-                                              </span>
-                                            ) : (
-                                              <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "4px", padding: "1px 5px", fontSize: "9px", fontWeight: "800" }}>
-                                                WEB
-                                              </span>
-                                            )}
+                                            <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.creator_username}</span>
+                                            <span style={{ ...cfBadgeStyle(c.is_managed ? "neutral" : "accent"), fontSize: "9px", padding: "1px 5px" }}>
+                                              {c.is_managed ? "TELEGRAM" : "WEB"}
+                                            </span>
                                           </div>
                                         </div>
                                       </div>
                                     </td>
                                     <td style={tdStyle}>
-                                      <span style={{ background: "#27272a", color: "#a1a1aa", borderRadius: "6px", padding: "2px 8px", fontSize: "11px", fontWeight: "700" }}>
+                                      <span style={cfBadgeStyle("neutral")}>
                                         {c.creator_category || "Creator"}
                                       </span>
                                     </td>
                                     <td style={tdStyle}>
-                                      <div style={{ fontSize: "12px", color: "#f4f4f5", fontWeight: "600" }}>
+                                      <div style={{ fontSize: "12px", color: CF.textPrimary, fontWeight: "600", fontFamily: CF.mono }}>
                                         {c.total_stories_posted || 0} total
                                       </div>
-                                      <div style={{ fontSize: "11px", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "11px", marginTop: "3px" }}>
                                         {c.active_stories > 0 ? (
-                                          <span style={{ color: "#34d399", fontWeight: "700" }}>● {c.active_stories} Active Live</span>
+                                          <CfStatusPill tone="success" label={`${c.active_stories} Active`} mono />
                                         ) : (
-                                          <span style={{ color: "#71717a" }}>0 active</span>
+                                          <span style={{ color: CF.textMuted, fontFamily: CF.mono }}>0 active</span>
                                         )}
                                       </div>
                                     </td>
                                     <td style={tdStyle}>
-                                      <span style={{ background: "rgba(52, 211, 153, 0.12)", color: "#34d399", border: "1px solid rgba(52, 211, 153, 0.25)", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", fontWeight: "800" }}>
+                                      <span style={{ ...cfBadgeStyle("accent"), fontFamily: CF.mono, fontWeight: "600" }}>
                                         {(c.views_24h || 0).toLocaleString()}
                                       </span>
                                     </td>
-                                    <td style={{ ...tdStyle, fontWeight: "700", color: "#38bdf8" }}>
+                                    <td style={{ ...tdStyle, fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                                       {(c.views_7d || 0).toLocaleString()}
                                     </td>
-                                    <td style={{ ...tdStyle, fontWeight: "700", color: "#fbbf24" }}>
+                                    <td style={{ ...tdStyle, fontWeight: "500", color: CF.textSecondary, fontFamily: CF.mono }}>
                                       {(c.views_30d || 0).toLocaleString()}
                                     </td>
-                                    <td style={{ ...tdStyle, fontWeight: "800", color: "#f4f4f5" }}>
+                                    <td style={{ ...tdStyle, fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                                       {(c.total_views || 0).toLocaleString()}
                                     </td>
-                                    <td style={{ ...tdStyle, color: "#a1a1aa", fontWeight: "600" }}>
+                                    <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono }}>
                                       {(c.unique_viewers || 0).toLocaleString()} users
                                     </td>
-                                    <td style={{ ...tdStyle, color: "#71717a", fontSize: "11px", whiteSpace: "nowrap" }}>
+                                    <td style={{ ...tdStyle, color: CF.textMuted, fontSize: "11px", whiteSpace: "nowrap", fontFamily: CF.mono }}>
                                       {formatRelativeTime(c.last_story_at)}
                                     </td>
                                     <td style={tdStyle}>
                                       <button
                                         onClick={() => handleOpenCreatorStoryViewers(c)}
-                                        style={{
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          gap: "6px",
-                                          background: "#27272a",
-                                          border: "1px solid rgba(255,255,255,0.08)",
-                                          color: "#f4f4f5",
-                                          padding: "5px 10px",
-                                          borderRadius: "6px",
-                                          fontSize: "11px",
-                                          fontWeight: "700",
-                                          cursor: "pointer"
-                                        }}
+                                        style={{ ...cfStyles.btnSecondary, padding: "5px 10px", fontSize: "11px" }}
                                         title="View list of all users who watched this creator's stories"
                                       >
-                                        <Users size={13} color="#f43f5e" /> Viewers
+                                        <Users size={13} color={CF.accent} /> Viewers
                                       </button>
                                     </td>
                                   </tr>
@@ -2012,13 +2047,13 @@ export default function AdminDashboard({ user, onLogout }) {
                   {storySubTab === "catalog" && (
                     <div>
                       {/* Filter Bar */}
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                         <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                           {/* Status Filter */}
-                          <div style={{ display: "flex", background: "#18181b", borderRadius: "8px", padding: "3px", border: "1px solid rgba(255,255,255,0.08)" }}>
+                          <div style={{ display: "flex", gap: "4px", background: CF.bgSurface, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
                             {[
                               { id: "all", label: "All Stories" },
-                              { id: "active", label: `Active Only (${storyAnalytics?.summary?.active_stories_count || 0})` },
+                              { id: "active", label: `Active (${storyAnalytics?.summary?.active_stories_count || 0})` },
                               { id: "expired", label: "Expired" }
                             ].map(sf => (
                               <button
@@ -2026,12 +2061,12 @@ export default function AdminDashboard({ user, onLogout }) {
                                 onClick={() => { setStoryFilter(sf.id); setStoriesPage(1); }}
                                 style={{
                                   border: "none",
-                                  background: storyFilter === sf.id ? "rgba(244, 63, 94, 0.15)" : "transparent",
-                                  color: storyFilter === sf.id ? "#f43f5e" : "#a1a1aa",
-                                  padding: "5px 12px",
-                                  borderRadius: "6px",
+                                  background: storyFilter === sf.id ? CF.accentBg : "transparent",
+                                  color: storyFilter === sf.id ? CF.accent : CF.textSecondary,
+                                  padding: "5px 10px",
+                                  borderRadius: "4px",
                                   fontSize: "12px",
-                                  fontWeight: "700",
+                                  fontWeight: storyFilter === sf.id ? "600" : "500",
                                   cursor: "pointer"
                                 }}
                               >
@@ -2044,15 +2079,7 @@ export default function AdminDashboard({ user, onLogout }) {
                           <select
                             value={storyCreatorFilter}
                             onChange={(e) => { setStoryCreatorFilter(e.target.value); setStoriesPage(1); }}
-                            style={{
-                              background: "#18181b",
-                              border: "1px solid rgba(255,255,255,0.08)",
-                              borderRadius: "8px",
-                              color: "#f4f4f5",
-                              padding: "6px 12px",
-                              fontSize: "12px",
-                              outline: "none"
-                            }}
+                            style={cfStyles.select}
                           >
                             <option value="all">All Creators</option>
                             {(storyAnalytics?.creators || []).map(c => (
@@ -2063,23 +2090,23 @@ export default function AdminDashboard({ user, onLogout }) {
                           </select>
 
                           {/* Search Input */}
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px", background: "#18181b", padding: "5px 10px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.08)" }}>
-                            <Search size={14} color="#71717a" />
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "6px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+                            <Search size={13} color={CF.textMuted} />
                             <input
                               type="text"
-                              placeholder="Search track anthem or handle..."
+                              placeholder="Search anthem or handle..."
                               value={storySearchTerm}
                               onChange={(e) => setStorySearchTerm(e.target.value)}
                               onKeyDown={(e) => { if (e.key === 'Enter') { setStoriesPage(1); fetchStoriesCatalogOnly(); } }}
-                              style={{ background: "transparent", border: "none", color: "#f4f4f5", fontSize: "12px", outline: "none", width: "180px" }}
+                              style={{ background: "transparent", border: "none", color: CF.textPrimary, fontSize: "12px", outline: "none", width: "180px" }}
                             />
-                            {storySearchTerm && <X size={12} color="#71717a" style={{ cursor: "pointer" }} onClick={() => { setStorySearchTerm(""); setStoriesPage(1); }} />}
+                            {storySearchTerm && <X size={12} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => { setStorySearchTerm(""); setStoriesPage(1); }} />}
                           </div>
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-                          <div style={{ fontSize: "12px", color: "#71717a" }}>
-                            Total: <strong style={{ color: "#f4f4f5" }}>{storiesData.total.toLocaleString()}</strong> stories
+                        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                          <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
+                            Total: <strong style={{ color: CF.textPrimary }}>{storiesData.total.toLocaleString()}</strong>
                           </div>
                           {renderTableScrollControls("catalog-story-table-container", 9)}
                         </div>
@@ -2093,18 +2120,18 @@ export default function AdminDashboard({ user, onLogout }) {
                           onWheel={handleTableWheel}
                           style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}
                         >
-                          <table style={{ ...tableStyle, minWidth: "1150px" }}>
+                          <table className="cf-table" style={{ ...tableStyle, minWidth: "1150px" }}>
                             <thead>
                               <tr>
-                                <th style={thStyle}>Story Preview</th>
+                                <th style={thStyle}>Preview</th>
                                 <th style={thStyle}>Creator</th>
-                                <th style={thStyle}>Real-Time Status & Lifecycle</th>
-                                <th style={thStyle}>Music Anthem</th>
+                                <th style={thStyle}>Lifecycle Status</th>
+                                <th style={thStyle}>Audio Track</th>
                                 <th style={thStyle}>Duration</th>
                                 <th style={thStyle}>Views</th>
                                 <th style={thStyle}>Unique Viewers</th>
-                                <th style={thStyle}>Created At</th>
-                                <th style={thStyle}>Viewers Action</th>
+                                <th style={thStyle}>Created</th>
+                                <th style={thStyle}>Inspect</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -2116,16 +2143,16 @@ export default function AdminDashboard({ user, onLogout }) {
                                       <div 
                                         onClick={() => setStoryPreviewModal(s)}
                                         style={{ 
-                                          width: "48px", 
-                                          height: "64px", 
-                                          borderRadius: "6px", 
-                                          background: "#27272a", 
+                                          width: "44px", 
+                                          height: "58px", 
+                                          borderRadius: "4px", 
+                                          background: CF.bgElevated, 
                                           position: "relative", 
                                           overflow: "hidden", 
                                           cursor: "pointer",
-                                          border: isActive ? "1.5px solid #34d399" : "1px solid rgba(255,255,255,0.08)"
+                                          border: isActive ? `1px solid ${CF.success}` : `1px solid ${CF.borderStrong}`
                                         }}
-                                        title="Click to preview vertical reel video"
+                                        title="Preview vertical story clip"
                                       >
                                         <img 
                                           src={s.thumbnail_url || '/assets/default-avatar.png'} 
@@ -2133,8 +2160,8 @@ export default function AdminDashboard({ user, onLogout }) {
                                           style={{ width: "100%", height: "100%", objectFit: "cover" }}
                                           onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                         />
-                                        <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.35)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                                          <Play size={16} color="#d4d4d8" fill="#d4d4d8" />
+                                        <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                          <Play size={14} color={CF.textPrimary} fill={CF.textPrimary} />
                                         </div>
                                       </div>
                                     </td>
@@ -2143,35 +2170,30 @@ export default function AdminDashboard({ user, onLogout }) {
                                         <img 
                                           src={s.avatar_url || '/assets/default-avatar.png'} 
                                           alt="" 
-                                          style={{ width: "30px", height: "30px", borderRadius: "50%", objectFit: "cover" }}
+                                          style={{ width: "28px", height: "28px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                           onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                         />
                                         <div>
-                                          <div style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px", display: "flex", alignItems: "center", gap: "4px" }}>
+                                          <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px", display: "flex", alignItems: "center", gap: "4px" }}>
                                             {s.display_name || s.username}
                                             {s.is_verified && <TwitterVerifiedBadge size={12} />}
                                           </div>
-                                          <div style={{ fontSize: "11px", color: "#71717a" }}>@{s.username}</div>
+                                          <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{s.username}</div>
                                         </div>
                                       </div>
                                     </td>
                                     <td style={tdStyle}>
                                       {isActive ? (
                                         <div>
-                                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "rgba(52, 211, 153, 0.12)", color: "#34d399", border: "1px solid rgba(52, 211, 153, 0.25)", borderRadius: "6px", padding: "2px 8px", fontSize: "11px", fontWeight: "800" }}>
-                                            <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#34d399", display: "inline-block" }} />
-                                            ACTIVE
-                                          </span>
-                                          <div style={{ fontSize: "11px", color: "#34d399", marginTop: "3px", fontWeight: "600" }}>
+                                          <CfStatusPill tone="success" label="ACTIVE" mono />
+                                          <div style={{ fontSize: "11px", color: CF.textSecondary, marginTop: "3px", fontFamily: CF.mono }}>
                                             {formatTimeRemaining(s.seconds_remaining)}
                                           </div>
                                         </div>
                                       ) : (
                                         <div>
-                                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: "#27272a", color: "#71717a", borderRadius: "6px", padding: "2px 8px", fontSize: "11px", fontWeight: "700" }}>
-                                            EXPIRED
-                                          </span>
-                                          <div style={{ fontSize: "11px", color: "#71717a", marginTop: "3px" }}>
+                                          <CfStatusPill tone="neutral" label="EXPIRED" mono />
+                                          <div style={{ fontSize: "11px", color: CF.textMuted, marginTop: "3px", fontFamily: CF.mono }}>
                                             {new Date(s.expires_at).toLocaleDateString()}
                                           </div>
                                         </div>
@@ -2179,50 +2201,38 @@ export default function AdminDashboard({ user, onLogout }) {
                                     </td>
                                     <td style={{ ...tdStyle, maxWidth: "220px" }}>
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                        <Music size={13} color="#f43f5e" style={{ flexShrink: 0 }} />
-                                        <span style={{ fontSize: "12px", color: "#f4f4f5", fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                        <Music size={12} color={CF.accent} style={{ flexShrink: 0 }} />
+                                        <span style={{ fontSize: "12px", color: CF.textPrimary, fontWeight: "500", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                           {s.sound_title || "Original Audio"}
                                         </span>
                                       </div>
                                     </td>
-                                    <td style={{ ...tdStyle, color: "#a1a1aa", fontSize: "12px" }}>
+                                    <td style={{ ...tdStyle, color: CF.textSecondary, fontSize: "12px", fontFamily: CF.mono }}>
                                       {s.duration || 0}s
                                     </td>
                                     <td style={tdStyle}>
-                                      <div style={{ fontWeight: "800", color: "#f4f4f5", fontSize: "13px" }}>
-                                        {(s.view_count || 0).toLocaleString()} views
+                                      <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px", fontFamily: CF.mono }}>
+                                        {(s.view_count || 0).toLocaleString()}
                                       </div>
                                       {s.views_24h > 0 && (
-                                        <div style={{ fontSize: "11px", color: "#34d399", fontWeight: "600" }}>
-                                          +{s.views_24h} today
+                                        <div style={{ fontSize: "11px", color: CF.success, fontFamily: CF.mono }}>
+                                          +{s.views_24h} 24h
                                         </div>
                                       )}
                                     </td>
-                                    <td style={{ ...tdStyle, color: "#a1a1aa", fontWeight: "600" }}>
-                                      {(s.unique_viewers || 0).toLocaleString()} users
+                                    <td style={{ ...tdStyle, color: CF.textSecondary, fontWeight: "500", fontFamily: CF.mono }}>
+                                      {(s.unique_viewers || 0).toLocaleString()}
                                     </td>
-                                    <td style={{ ...tdStyle, color: "#71717a", fontSize: "11px", whiteSpace: "nowrap" }}>
+                                    <td style={{ ...tdStyle, color: CF.textMuted, fontSize: "11px", whiteSpace: "nowrap", fontFamily: CF.mono }}>
                                       {new Date(s.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                                     </td>
                                     <td style={tdStyle}>
                                       <button
                                         onClick={() => handleOpenStoryViewers(s)}
-                                        style={{
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          gap: "6px",
-                                          background: "#27272a",
-                                          border: "1px solid rgba(255,255,255,0.08)",
-                                          color: "#f4f4f5",
-                                          padding: "5px 10px",
-                                          borderRadius: "6px",
-                                          fontSize: "11px",
-                                          fontWeight: "700",
-                                          cursor: "pointer"
-                                        }}
+                                        style={{ ...cfStyles.btnSecondary, padding: "5px 10px", fontSize: "11px" }}
                                         title="Inspect list of users who watched this story"
                                       >
-                                        <Eye size={13} color="#38bdf8" /> Viewers ({s.view_count || 0})
+                                        <Eye size={13} color={CF.accent} /> Viewers ({s.view_count || 0})
                                       </button>
                                     </td>
                                   </tr>
@@ -2248,21 +2258,20 @@ export default function AdminDashboard({ user, onLogout }) {
 
                   {/* SUBTAB 3: LIVE VIEWERS TELEMETRY FEED */}
                   {storySubTab === "feed" && (
-                    <div style={cardContainerStyle}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+                    <div style={tableContainerStyle}>
+                      <div style={cfStyles.panelHeader}>
                         <div>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <Activity size={18} color="#34d399" />
-                            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "800", color: "#f4f4f5" }}>
-                              Real-Time Platform Story Views Feed
+                            <Activity size={15} color={CF.accent} />
+                            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
+                              Story Views Event Stream
                             </h3>
                           </div>
-                          <p style={{ margin: "4px 0 0 0", fontSize: "12px", color: "#71717a" }}>
-                            Live stream of registered member watch events across all creator status reels.
+                          <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: CF.textMuted }}>
+                            Recent authenticated playback events across all creator status reels.
                           </p>
                         </div>
 
-                        {/* Horizontal Table Scroll Controls */}
                         {renderTableScrollControls("feed-story-table-container", 7)}
                       </div>
 
@@ -2272,22 +2281,22 @@ export default function AdminDashboard({ user, onLogout }) {
                         onWheel={handleTableWheel}
                         style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}
                       >
-                        <table style={{ ...tableStyle, minWidth: "1000px" }}>
+                        <table className="cf-table" style={{ ...tableStyle, minWidth: "1000px" }}>
                           <thead>
                             <tr>
                               <th style={thStyle}>Viewer Member</th>
                               <th style={thStyle}>Tier</th>
                               <th style={thStyle}>Story Creator</th>
-                              <th style={thStyle}>Soundtrack Anthem</th>
-                              <th style={thStyle}>Story State</th>
-                              <th style={thStyle}>Time Watched</th>
-                              <th style={thStyle}>Story Link</th>
+                              <th style={thStyle}>Audio Track</th>
+                              <th style={thStyle}>State</th>
+                              <th style={thStyle}>Timestamp</th>
+                              <th style={thStyle}>Preview</th>
                             </tr>
                           </thead>
                           <tbody>
                             {paginatedRecentViews.length === 0 ? (
                               <tr>
-                                <td colSpan={7} style={{ ...tdStyle, textAlign: "center", padding: "40px", color: "#71717a" }}>
+                                <td colSpan={7} style={{ ...tdStyle, textAlign: "center", padding: "36px", color: CF.textMuted }}>
                                   No live story view telemetry recorded yet.
                                 </td>
                               </tr>
@@ -2299,14 +2308,14 @@ export default function AdminDashboard({ user, onLogout }) {
                                     <img 
                                       src={rv.viewer_avatar_url || '/assets/default-avatar.png'} 
                                       alt="" 
-                                      style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover" }}
+                                      style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                       onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                     />
                                     <div>
-                                      <div style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>
+                                      <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>
                                         {rv.viewer_display_name || rv.viewer_username || "Registered User"}
                                       </div>
-                                      <div style={{ fontSize: "11px", color: "#71717a" }}>
+                                      <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                                         {rv.viewer_email || `@${rv.viewer_username}`}
                                       </div>
                                     </div>
@@ -2314,38 +2323,34 @@ export default function AdminDashboard({ user, onLogout }) {
                                 </td>
                                 <td style={tdStyle}>
                                   {rv.viewer_is_premium ? (
-                                    <span style={premiumBadge}>VIP Member</span>
+                                    <CfStatusPill tone="accent" label="VIP" />
                                   ) : (
                                     <span style={freeBadge}>Standard</span>
                                   )}
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ fontWeight: "700", color: "#f4f4f5" }}>
+                                  <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono, fontSize: "12px" }}>
                                     @{rv.creator_username}
                                   </span>
                                 </td>
                                 <td style={{ ...tdStyle, maxWidth: "200px" }}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                                    <Music size={12} color="#f43f5e" style={{ flexShrink: 0 }} />
-                                    <span style={{ fontSize: "12px", color: "#a1a1aa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    <Music size={12} color={CF.accent} style={{ flexShrink: 0 }} />
+                                    <span style={{ fontSize: "12px", color: CF.textSecondary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                       {rv.sound_title || "Audio"}
                                     </span>
                                   </div>
                                 </td>
                                 <td style={tdStyle}>
                                   {rv.is_currently_active ? (
-                                    <span style={{ background: "rgba(52, 211, 153, 0.12)", color: "#34d399", border: "1px solid rgba(52, 211, 153, 0.25)", borderRadius: "4px", padding: "1px 6px", fontSize: "10px", fontWeight: "800" }}>
-                                      ACTIVE
-                                    </span>
+                                    <CfStatusPill tone="success" label="ACTIVE" mono />
                                   ) : (
-                                    <span style={{ background: "#27272a", color: "#71717a", borderRadius: "4px", padding: "1px 6px", fontSize: "10px", fontWeight: "700" }}>
-                                      EXPIRED
-                                    </span>
+                                    <CfStatusPill tone="neutral" label="EXPIRED" mono />
                                   )}
                                 </td>
-                                <td style={{ ...tdStyle, color: "#f4f4f5", fontSize: "12px", whiteSpace: "nowrap" }}>
-                                  <div style={{ fontWeight: "600" }}>{formatRelativeTime(rv.viewed_at)}</div>
-                                  <div style={{ fontSize: "10px", color: "#71717a" }}>
+                                <td style={{ ...tdStyle, color: CF.textPrimary, fontSize: "12px", whiteSpace: "nowrap", fontFamily: CF.mono }}>
+                                  <div>{formatRelativeTime(rv.viewed_at)}</div>
+                                  <div style={{ fontSize: "10px", color: CF.textMuted }}>
                                     {new Date(rv.viewed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                                   </div>
                                 </td>
@@ -2357,10 +2362,10 @@ export default function AdminDashboard({ user, onLogout }) {
                                       username: rv.creator_username,
                                       display_name: rv.creator_display_name
                                     })}
-                                    style={{ ...iconBtnStyle, color: "#38bdf8" }}
+                                    style={iconBtnStyle}
                                     title="Preview Story Video"
                                   >
-                                    <Play size={13} fill="#38bdf8" />
+                                    <Play size={13} color={CF.accent} fill={CF.accent} />
                                   </button>
                                 </td>
                               </tr>
@@ -2388,17 +2393,17 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 MODERATION & REPORTS QUEUE TAB */}
               {activeTab === "moderation" && (
                 <div>
-                  <div style={{ ...cardContainerStyle, marginBottom: "20px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+                  <div style={{ ...cardContainerStyle, marginBottom: "16px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <ShieldAlert size={20} color="#f43f5e" />
-                          <h2 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
-                            Content Moderation & Incident Queue
+                          <ShieldAlert size={17} color={CF.accent} />
+                          <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
+                            Incident & Moderation Queue
                           </h2>
                         </div>
-                        <p style={{ margin: "4px 0 0 0", fontSize: "12px", color: "#71717a" }}>
-                          Review flagged community submissions, copyright claims, and inappropriate content reports.
+                        <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: CF.textMuted }}>
+                          Review flagged community submissions, copyright claims, and policy violations.
                         </p>
                       </div>
 
@@ -2415,17 +2420,7 @@ export default function AdminDashboard({ user, onLogout }) {
                             <button
                               key={f.id}
                               onClick={() => setReportStatusFilter(f.id)}
-                              style={{
-                                padding: "6px 12px",
-                                borderRadius: "8px",
-                                fontSize: "12px",
-                                fontWeight: isActive ? "700" : "500",
-                                border: isActive ? "1px solid #f43f5e" : "1px solid rgba(255, 255, 255, 0.08)",
-                                background: isActive ? "rgba(244, 63, 94, 0.12)" : "rgba(255, 255, 255, 0.03)",
-                                color: isActive ? "#f43f5e" : "#a1a1aa",
-                                cursor: "pointer",
-                                transition: "all 0.15s ease"
-                              }}
+                              style={{ ...cfSegmentBtnStyle(isActive), fontVariantNumeric: "tabular-nums" }}
                             >
                               {f.label} ({f.count || 0})
                             </button>
@@ -2436,27 +2431,27 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
 
                   {reportsLoading ? (
-                    <div style={centerFlex}><RefreshCw size={36} color="#f43f5e" style={{ animation: "spin 1s linear infinite" }} /></div>
+                    <div style={centerFlex}><RefreshCw size={28} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
                   ) : reportsList.length === 0 ? (
-                    <div style={{ ...cardContainerStyle, textAlign: "center", padding: "60px 20px" }}>
-                      <CheckCircle size={44} color="#34d399" style={{ margin: "0 auto 12px auto" }} />
-                      <h3 style={{ margin: "0 0 6px 0", color: "#f4f4f5", fontSize: "16px" }}>Clean Moderation Queue</h3>
-                      <p style={{ color: "#71717a", fontSize: "13px", margin: 0 }}>
-                        {reportStatusFilter === "pending" ? "All reported items have been reviewed and resolved." : "No reports found under this filter."}
+                    <div style={{ ...cardContainerStyle, textAlign: "center", padding: "52px 20px" }}>
+                      <CheckCircle size={32} color={CF.success} style={{ margin: "0 auto 10px auto" }} />
+                      <h3 style={{ margin: "0 0 4px 0", color: CF.textPrimary, fontSize: "15px", fontWeight: "600" }}>Queue Clear</h3>
+                      <p style={{ color: CF.textMuted, fontSize: "13px", margin: 0 }}>
+                        {reportStatusFilter === "pending" ? "All reported items have been reviewed and resolved." : "No reports match this status filter."}
                       </p>
                     </div>
                   ) : (
                     <div style={tableContainerStyle}>
                       <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                        <table style={{ ...tableStyle, minWidth: "1000px" }}>
+                        <table className="cf-table" style={{ ...tableStyle, minWidth: "1000px" }}>
                           <thead>
                             <tr>
                               <th style={thStyle}>Reported Item</th>
                               <th style={thStyle}>Uploader</th>
-                              <th style={thStyle}>Report Reason</th>
+                              <th style={thStyle}>Reason</th>
                               <th style={thStyle}>Reported By</th>
-                              <th style={thStyle}>Date Flagged</th>
-                              <th style={thStyle}>Resolution Actions</th>
+                              <th style={thStyle}>Flagged</th>
+                              <th style={thStyle}>Resolution</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -2464,7 +2459,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               <tr key={r.id} style={trStyle}>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                    <div style={{ width: "50px", height: "50px", borderRadius: "6px", background: "#27272a", overflow: "hidden", flexShrink: 0, position: "relative" }}>
+                                    <div style={{ width: "44px", height: "44px", borderRadius: "4px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, overflow: "hidden", flexShrink: 0, position: "relative" }}>
                                       {r.cloudflare_id && r.cloudflare_id !== "none" && !r.cloudflare_id.startsWith("r2:") ? (
                                         <img src={`https://videodelivery.net/${r.cloudflare_id.split('?')[0]}/thumbnails/thumbnail.jpg?time=1s&height=200`} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                                       ) : (
@@ -2472,14 +2467,14 @@ export default function AdminDashboard({ user, onLogout }) {
                                       )}
                                     </div>
                                     <div style={{ maxWidth: "260px" }}>
-                                      <div style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                      <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                         {r.caption || "Untitled clip"}
                                       </div>
-                                      <div style={{ display: "flex", gap: "6px", marginTop: "3px" }}>
-                                        <span style={{ fontSize: "10px", background: "rgba(255,255,255,0.06)", color: "#a1a1aa", padding: "1px 6px", borderRadius: "4px", textTransform: "capitalize" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "3px" }}>
+                                        <span style={cfCategoryBadgeStyle(r.category || "video")}>
                                           {r.category || "video"}
                                         </span>
-                                        <span style={{ fontSize: "10px", color: "#71717a" }}>
+                                        <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                                           {r.views || 0} views
                                         </span>
                                       </div>
@@ -2487,43 +2482,35 @@ export default function AdminDashboard({ user, onLogout }) {
                                   </div>
                                 </td>
                                 <td style={tdStyle}>
-                                  <div style={{ fontWeight: "600", color: "#f4f4f5", fontSize: "13px" }}>
+                                  <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>
                                     {r.uploader_display_name || r.uploader_username || "Unknown"}
                                   </div>
-                                  {r.uploader_username && <div style={{ fontSize: "11px", color: "#71717a" }}>@{r.uploader_username}</div>}
+                                  {r.uploader_username && <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{r.uploader_username}</div>}
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", padding: "2px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: "700" }}>
-                                    {r.reason || "Inappropriate Content"}
-                                  </span>
-                                  {r.details && <div style={{ fontSize: "11px", color: "#a1a1aa", marginTop: "4px" }}>{r.details}</div>}
+                                  <CfStatusPill tone="danger" label={r.reason || "Inappropriate Content"} />
+                                  {r.details && <div style={{ fontSize: "11px", color: CF.textSecondary, marginTop: "4px" }}>{r.details}</div>}
                                 </td>
                                 <td style={tdStyle}>
-                                  <div style={{ fontSize: "12px", color: "#f4f4f5" }}>{r.reporter_username || "Anonymous"}</div>
-                                  <div style={{ fontSize: "10px", color: "#71717a" }}>{r.reporter_email || "N/A"}</div>
+                                  <div style={{ fontSize: "12px", color: CF.textPrimary }}>{r.reporter_username || "Anonymous"}</div>
+                                  <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>{r.reporter_email || "N/A"}</div>
                                 </td>
-                                <td style={{ ...tdStyle, color: "#71717a", fontSize: "12px", whiteSpace: "nowrap" }}>
+                                <td style={{ ...tdStyle, color: CF.textMuted, fontSize: "12px", whiteSpace: "nowrap", fontFamily: CF.mono }}>
                                   {new Date(r.created_at).toLocaleDateString()}
                                 </td>
                                 <td style={tdStyle}>
                                   {r.status === "actioned_deleted" ? (
-                                    <span style={{ background: "rgba(16, 185, 129, 0.12)", color: "#10b981", border: "1px solid rgba(16, 185, 129, 0.25)", padding: "3px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: "700" }}>
-                                      Deleted
-                                    </span>
+                                    <CfStatusPill tone="success" label="Deleted" />
                                   ) : r.status === "actioned_banned" ? (
-                                    <span style={{ background: "rgba(244, 63, 94, 0.15)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.3)", padding: "3px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: "700" }}>
-                                      Banned
-                                    </span>
+                                    <CfStatusPill tone="danger" label="Banned" />
                                   ) : r.status === "dismissed" ? (
-                                    <span style={{ background: "rgba(255, 255, 255, 0.06)", color: "#71717a", border: "1px solid rgba(255, 255, 255, 0.1)", padding: "3px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: "600" }}>
-                                      Dismissed
-                                    </span>
+                                    <CfStatusPill tone="neutral" label="Dismissed" />
                                   ) : (
                                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                       <button
                                         disabled={actioningReportId === r.id}
                                         onClick={() => handleDismissReport(r.id)}
-                                        style={{ ...reportActionBtn, background: "rgba(255,255,255,0.06)", color: "#a1a1aa", borderColor: "rgba(255,255,255,0.12)" }}
+                                        style={{ ...reportActionBtn, background: CF.bgElevated, color: CF.textSecondary, borderColor: CF.borderStrong }}
                                         title="Ignore and dismiss this report"
                                       >
                                         Dismiss
@@ -2531,7 +2518,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                       <button
                                         disabled={actioningReportId === r.id}
                                         onClick={() => handleDeleteReportedVideo(r.id)}
-                                        style={{ ...reportActionBtn, background: "rgba(245, 158, 11, 0.12)", color: "#fbbf24", borderColor: "rgba(245, 158, 11, 0.25)" }}
+                                        style={{ ...reportActionBtn, background: CF.warningBg, color: CF.warning, borderColor: CF.warningBorder }}
                                         title="Remove video from catalog and purge R2"
                                       >
                                         Delete Video
@@ -2539,7 +2526,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                       <button
                                         disabled={actioningReportId === r.id}
                                         onClick={() => handleBanCreatorReport(r.id)}
-                                        style={{ ...reportActionBtn, background: "rgba(244, 63, 94, 0.15)", color: "#f43f5e", borderColor: "rgba(244, 63, 94, 0.3)" }}
+                                        style={{ ...reportActionBtn, background: CF.dangerBg, color: CF.danger, borderColor: CF.dangerBorder }}
                                         title="Ban creator account & delete video"
                                       >
                                         Ban Creator
@@ -2565,39 +2552,35 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 CREATORS TAB */}
               {activeTab === "creators" && (
                 <>
-                  <div style={{ ...gridStatsStyle, marginBottom: "24px" }}>
+                  <div style={{ ...gridStatsStyle, marginBottom: "20px" }}>
                     <StatCard 
                       title="Total Creators" 
                       value={creatorAnalytics.total} 
                       subtitle={`${creatorAnalytics.managed} Telegram + ${creatorAnalytics.total - creatorAnalytics.managed} Web`}
-                      icon={<Sparkles size={20} color="#38bdf8" />} 
-                      bg="rgba(56, 189, 248, 0.12)" 
+                      icon={<Sparkles size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
                       title="Verified Badges" 
                       value={creatorAnalytics.verified} 
                       subtitle={`${Math.round((creatorAnalytics.verified / (creatorAnalytics.total || 1)) * 100)}% verification rate`}
-                      icon={<CheckCircle size={20} color="#34d399" />} 
-                      bg="rgba(52, 211, 153, 0.12)" 
+                      icon={<CheckCircle size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
-                      title="Active VIP Subscribers" 
+                      title="Active VIP Fans" 
                       value={creatorAnalytics.totalSubs} 
-                      subtitle={`Recurring fan memberships`}
-                      icon={<Users size={20} color="#fbbf24" />} 
-                      bg="rgba(251, 191, 36, 0.12)" 
+                      subtitle="Recurring fan memberships"
+                      icon={<Users size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
                       title="Total Tips Volume" 
                       value={`$${Number(creatorAnalytics.totalTips).toLocaleString()}`} 
                       subtitle="Direct creator tips received"
-                      icon={<Heart size={20} color="#f43f5e" />} 
-                      bg="rgba(225, 29, 72, 0.12)" 
+                      icon={<Heart size={15} color={CF.textMuted} />} 
                     />
                   </div>
 
                   {/* Filter Toolbar */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {[
                         { id: "all", label: "All Creators" },
@@ -2612,78 +2595,50 @@ export default function AdminDashboard({ user, onLogout }) {
                           key={f.id}
                           type="button"
                           onClick={() => { setCreatorFilter(f.id); setCurrentPage(1); }}
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "8px",
-                            fontSize: "12px",
-                            fontWeight: "700",
-                            cursor: "pointer",
-                            border: "1px solid",
-                            borderColor: creatorFilter === f.id ? "rgba(244, 63, 94, 0.4)" : "rgba(255,255,255,0.08)",
-                            background: creatorFilter === f.id ? "rgba(244, 63, 94, 0.12)" : "#18181b",
-                            color: creatorFilter === f.id ? "#f43f5e" : "#a1a1aa"
-                          }}
+                          style={cfSegmentBtnStyle(creatorFilter === f.id)}
                         >
                           {f.label}
                         </button>
                       ))}
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                       <button
                         type="button"
                         onClick={handleSyncTelegramCreators}
                         disabled={syncingTelegram}
                         style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          padding: "6px 14px",
-                          borderRadius: "8px",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          background: "#27272a",
-                          color: "#38bdf8",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          cursor: syncingTelegram ? "not-allowed" : "pointer"
+                          ...cfStyles.btnSecondary,
+                          cursor: syncingTelegram ? "not-allowed" : "pointer",
+                          opacity: syncingTelegram ? 0.6 : 1
                         }}
                         title="Scan Telegram uploaders and sync into managed creators"
                       >
-                        <RefreshCw size={13} style={{ animation: syncingTelegram ? "spin 1s linear infinite" : "none" }} />
+                        <RefreshCw size={13} color={CF.accent} style={{ animation: syncingTelegram ? "spin 1s linear infinite" : "none" }} />
                         {syncingTelegram ? "Syncing..." : "Sync Telegram Channels"}
                       </button>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <select
-                          value={creatorCategoryFilter}
-                          onChange={(e) => { setCreatorCategoryFilter(e.target.value); setCurrentPage(1); }}
-                          style={{
-                            background: "#27272a",
-                            border: "1px solid rgba(255,255,255,0.08)",
-                            borderRadius: "8px",
-                            color: "#f4f4f5",
-                            padding: "6px 12px",
-                            fontSize: "12px",
-                            outline: "none"
-                          }}
-                        >
-                          <option value="all">All Categories</option>
-                          <option value="Creator">General Creator</option>
-                          <option value="Model">Model</option>
-                          <option value="Influencer">Influencer</option>
-                          <option value="Dancer">Dancer</option>
-                          <option value="Fitness">Fitness</option>
-                          <option value="Blogger">Blogger</option>
-                          <option value="Musician">Musician</option>
-                        </select>
-                      </div>
+                      <select
+                        value={creatorCategoryFilter}
+                        onChange={(e) => { setCreatorCategoryFilter(e.target.value); setCurrentPage(1); }}
+                        style={cfStyles.select}
+                      >
+                        <option value="all">All Categories</option>
+                        <option value="Creator">General Creator</option>
+                        <option value="Model">Model</option>
+                        <option value="Influencer">Influencer</option>
+                        <option value="Dancer">Dancer</option>
+                        <option value="Fitness">Fitness</option>
+                        <option value="Blogger">Blogger</option>
+                        <option value="Musician">Musician</option>
+                      </select>
                     </div>
                   </div>
 
                   {/* Creators Table */}
                   <div style={tableContainerStyle}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "1050px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "1050px" }}>
                         <thead>
                           <tr>
                             <th onClick={() => handleSort('display_name')} style={{ ...thStyle, cursor: "pointer" }}>
@@ -2707,7 +2662,7 @@ export default function AdminDashboard({ user, onLogout }) {
                             <th onClick={() => handleSort('posts_24h')} style={{ ...thStyle, cursor: "pointer" }}>
                               Vital Signs (24h) <SortIcon columnKey="posts_24h" />
                             </th>
-                            <th style={thStyle}>Verify Badge</th>
+                            <th style={thStyle}>Verification</th>
                             <th style={thStyle}>Status</th>
                             <th style={thStyle}>CRM & Actions</th>
                           </tr>
@@ -2715,7 +2670,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         <tbody>
                           {paginatedCreators.length === 0 ? (
                             <tr>
-                              <td colSpan={10} style={{ ...tdStyle, textAlign: "center", padding: "40px 16px", color: "#71717a" }}>
+                              <td colSpan={10} style={{ ...tdStyle, textAlign: "center", padding: "36px 16px", color: CF.textMuted }}>
                                 No creators matching this filter.
                               </td>
                             </tr>
@@ -2727,79 +2682,64 @@ export default function AdminDashboard({ user, onLogout }) {
                                     <img 
                                       src={c.avatar_url || '/assets/default-avatar.png'} 
                                       alt="" 
-                                      style={{ width: "36px", height: "36px", borderRadius: "50%", objectFit: "cover", border: "1px solid rgba(255,255,255,0.08)" }}
+                                      style={{ width: "32px", height: "32px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                       onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                     />
                                     <div>
                                       <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                                        <span style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>{c.display_name || c.username}</span>
+                                        <span style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>{c.display_name || c.username}</span>
                                         {c.is_verified && <TwitterVerifiedBadge size={13} />}
                                       </div>
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>
-                                        <span style={{ fontSize: "11px", color: "#71717a" }}>@{c.username}</span>
-                                        {c.is_managed ? (
-                                          <span style={{ background: "rgba(56, 189, 248, 0.12)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.25)", borderRadius: "4px", padding: "1px 5px", fontSize: "9px", fontWeight: "800" }}>
-                                            TELEGRAM
-                                          </span>
-                                        ) : (
-                                          <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "4px", padding: "1px 5px", fontSize: "9px", fontWeight: "800" }}>
-                                            WEB
-                                          </span>
-                                        )}
+                                        <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.username}</span>
+                                        <span style={{ ...cfBadgeStyle(c.is_managed ? "neutral" : "accent"), fontSize: "9px", padding: "1px 5px" }}>
+                                          {c.is_managed ? "TELEGRAM" : "WEB"}
+                                        </span>
                                       </div>
                                     </div>
                                   </div>
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ background: "#27272a", color: "#a1a1aa", borderRadius: "6px", padding: "3px 8px", fontSize: "11px", fontWeight: "700" }}>
+                                  <span style={cfBadgeStyle("neutral")}>
                                     {c.creator_category || "Creator"}
                                   </span>
                                 </td>
-                                <td style={{ ...tdStyle, fontWeight: "700" }}>
+                                <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono }}>
                                   {Number(c.subscription_price) > 0 ? (
-                                    <span style={{ color: "#f43f5e" }}>${Number(c.subscription_price).toLocaleString()}/mo</span>
+                                    <span style={{ color: CF.accent }}>${Number(c.subscription_price).toLocaleString()}/mo</span>
                                   ) : (
-                                    <span style={{ color: "#71717a" }}>Free</span>
+                                    <span style={{ color: CF.textMuted }}>Free</span>
                                   )}
                                 </td>
-                                <td style={{ ...tdStyle, fontWeight: "700", color: "#f4f4f5" }}>
+                                <td style={{ ...tdStyle, fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                                   {c.subscribers_count || 0}
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ fontWeight: "700", color: "#f4f4f5" }}>${(c.tips_total || 0).toLocaleString()}</span>
-                                  <span style={{ display: "block", fontSize: "10px", color: "#71717a" }}>{c.tips_count || 0} tips</span>
+                                  <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>${(c.tips_total || 0).toLocaleString()}</span>
+                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{c.tips_count || 0} tips</span>
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ fontWeight: "700", color: "#f4f4f5" }}>{c.posts_count || 0} posts</span>
-                                  <span style={{ display: "block", fontSize: "10px", color: "#71717a" }}>{(c.total_views || 0).toLocaleString()} views</span>
+                                  <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>{c.posts_count || 0} posts</span>
+                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{(c.total_views || 0).toLocaleString()} views</span>
                                 </td>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
                                       {Number(c.posts_24h || 0) >= 3 ? (
-                                        <span style={{ background: "rgba(52, 211, 153, 0.15)", color: "#34d399", border: "1px solid rgba(52, 211, 153, 0.3)", borderRadius: "4px", padding: "2px 6px", fontSize: "10px", fontWeight: "800", display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                          <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#34d399" }} />
-                                          {c.posts_24h}/5 POSTS
-                                        </span>
+                                        <CfStatusPill tone="success" label={`${c.posts_24h}/5`} mono />
                                       ) : Number(c.posts_24h || 0) >= 1 ? (
-                                        <span style={{ background: "rgba(251, 191, 36, 0.15)", color: "#fbbf24", border: "1px solid rgba(251, 191, 36, 0.3)", borderRadius: "4px", padding: "2px 6px", fontSize: "10px", fontWeight: "800", display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                          <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#fbbf24" }} />
-                                          {c.posts_24h}/5 POSTS
-                                        </span>
+                                        <CfStatusPill tone="warning" label={`${c.posts_24h}/5`} mono />
                                       ) : (
-                                        <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "4px", padding: "2px 6px", fontSize: "10px", fontWeight: "800", display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                          <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#f43f5e" }} />
-                                          0/5 POSTS
-                                        </span>
+                                        <CfStatusPill tone="danger" label="0/5" mono />
                                       )}
                                       {Number(c.active_stories_count || 0) > 0 && (
-                                        <span title={`${c.active_stories_count} active stories`} style={{ background: "rgba(225, 29, 72, 0.15)", color: "#f43f5e", border: "1px solid rgba(225, 29, 72, 0.3)", borderRadius: "4px", padding: "2px 5px", fontSize: "10px", fontWeight: "800", display: "inline-flex", alignItems: "center", gap: "2px" }}>
+                                        <span title={`${c.active_stories_count} active stories`} style={{ ...cfBadgeStyle("accent"), fontSize: "10px", padding: "2px 6px", fontFamily: CF.mono }}>
                                           <Zap size={10} />
                                           {c.active_stories_count}
                                         </span>
                                       )}
                                     </div>
-                                    <span style={{ fontSize: "10px", color: "#71717a" }}>
+                                    <span style={{ fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>
                                       Last: {formatTimeAgo(c.last_posted_at)}
                                     </span>
                                   </div>
@@ -2810,20 +2750,15 @@ export default function AdminDashboard({ user, onLogout }) {
                                     onClick={() => handleToggleVerify(c)}
                                     disabled={updatingCreatorId === c.id}
                                     style={{
-                                      background: c.is_verified ? "rgba(56, 189, 248, 0.12)" : "#27272a",
-                                      border: `1px solid ${c.is_verified ? "rgba(56, 189, 248, 0.3)" : "rgba(255,255,255,0.08)"}`,
-                                      borderRadius: "8px",
-                                      padding: "4px 8px",
-                                      color: c.is_verified ? "#38bdf8" : "#71717a",
+                                      ...cfStyles.btnSecondary,
+                                      padding: "4px 9px",
                                       fontSize: "11px",
-                                      fontWeight: "700",
-                                      cursor: "pointer",
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: "4px"
+                                      background: c.is_verified ? CF.accentBg : CF.bgElevated,
+                                      borderColor: c.is_verified ? CF.accentBorder : CF.borderStrong,
+                                      color: c.is_verified ? CF.accent : CF.textMuted
                                     }}
                                   >
-                                    {c.is_verified ? <TwitterVerifiedBadge size={12} /> : <CheckCircle size={12} color="#71717a" />}
+                                    {c.is_verified ? <TwitterVerifiedBadge size={12} /> : <CheckCircle size={12} color={CF.textMuted} />}
                                     <span>{c.is_verified ? "Verified" : "Unverified"}</span>
                                   </button>
                                 </td>
@@ -2833,17 +2768,12 @@ export default function AdminDashboard({ user, onLogout }) {
                                     onClick={() => handleToggleCreatorStatus(c)}
                                     disabled={updatingCreatorId === c.id}
                                     style={{
-                                      background: c.is_creator ? "rgba(52, 211, 153, 0.12)" : "rgba(244, 63, 94, 0.12)",
-                                      border: `1px solid ${c.is_creator ? "rgba(52, 211, 153, 0.3)" : "rgba(244, 63, 94, 0.3)"}`,
-                                      borderRadius: "8px",
-                                      padding: "4px 8px",
-                                      color: c.is_creator ? "#34d399" : "#f43f5e",
-                                      fontSize: "11px",
-                                      fontWeight: "700",
+                                      ...cfBadgeStyle(c.is_creator ? "success" : "danger"),
                                       cursor: "pointer"
                                     }}
                                   >
-                                    {c.is_creator ? "Active" : "Disabled"}
+                                    <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: c.is_creator ? CF.success : CF.danger }} />
+                                    <span>{c.is_creator ? "Active" : "Disabled"}</span>
                                   </button>
                                 </td>
                                 <td style={tdStyle}>
@@ -2852,22 +2782,19 @@ export default function AdminDashboard({ user, onLogout }) {
                                       type="button"
                                       onClick={() => handleOpenCreatorCrm(c)}
                                       style={{
-                                        ...iconBtnStyle,
-                                        width: "auto",
+                                        ...cfStyles.btnSecondary,
                                         padding: "4px 8px",
-                                        gap: "4px",
-                                        background: Number(c.notes_count || 0) > 0 ? "rgba(244, 63, 94, 0.15)" : "#27272a",
-                                        border: Number(c.notes_count || 0) > 0 ? "1px solid rgba(244, 63, 94, 0.3)" : "1px solid rgba(255,255,255,0.08)",
-                                        color: Number(c.notes_count || 0) > 0 ? "#f43f5e" : "#f4f4f5",
                                         fontSize: "11px",
-                                        fontWeight: "700"
+                                        background: Number(c.notes_count || 0) > 0 ? CF.accentBg : CF.bgElevated,
+                                        borderColor: Number(c.notes_count || 0) > 0 ? CF.accentBorder : CF.borderStrong,
+                                        color: Number(c.notes_count || 0) > 0 ? CF.accent : CF.textPrimary
                                       }}
                                       title="Open Creator CRM & Deal Dossier"
                                     >
-                                      <FileText size={13} />
+                                      <FileText size={12} />
                                       <span>CRM</span>
                                       {Number(c.notes_count || 0) > 0 && (
-                                        <span style={{ background: "#f43f5e", color: "#ffffff", borderRadius: "10px", padding: "0 5px", fontSize: "9px", fontWeight: "800" }}>
+                                        <span style={{ background: CF.accent, color: CF.accentTextOnFill, borderRadius: "4px", padding: "0 5px", fontSize: "9px", fontWeight: "700", fontFamily: CF.mono }}>
                                           {c.notes_count}
                                         </span>
                                       )}
@@ -2878,15 +2805,15 @@ export default function AdminDashboard({ user, onLogout }) {
                                       style={iconBtnStyle} 
                                       title="Edit Creator"
                                     >
-                                      <Edit3 size={15} />
+                                      <Edit3 size={14} />
                                     </button>
                                     <button 
                                       type="button"
                                       onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: c.username }))} 
-                                      style={{ ...iconBtnStyle, color: "#38bdf8" }} 
+                                      style={iconBtnStyle} 
                                       title="Preview Public Profile"
                                     >
-                                      <ExternalLink size={15} />
+                                      <ExternalLink size={14} />
                                     </button>
                                   </div>
                                 </td>
@@ -2911,28 +2838,20 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 VIDEOS TAB */}
               {activeTab === "videos" && (
                 <>
-                  <div style={{ ...gridStatsStyle, marginBottom: "24px" }}>
-                    <StatCard title="Total Video Library" value={(videosData.total || 0).toLocaleString()} subtitle="Indexed video records" icon={<PlayCircle size={20} color="#f43f5e" />} bg="rgba(225, 29, 72, 0.12)" />
-                    <StatCard title="Total Catalog Views" value={(videosData.total_views || overview.total_views || 0).toLocaleString()} subtitle="Aggregate platform plays" icon={<Eye size={20} color="#38bdf8" />} bg="rgba(56, 189, 248, 0.12)" />
-                    <StatCard title="Active 24h Stories" value={overview.active_stories || 0} subtitle={`${overview.active_story_creators || 0} creators publishing`} icon={<Activity size={20} color="#34d399" />} bg="rgba(52, 211, 153, 0.12)" />
-                    <StatCard title="Cloudflare R2 Ratio" value={`${Math.round(((storage.r2 || 0) / (overview.total_videos || 1)) * 100)}%`} subtitle={`${(storage.r2 || 0).toLocaleString()} clips in R2`} icon={<Database size={20} color="#fbbf24" />} bg="rgba(251, 191, 36, 0.12)" />
+                  <div style={{ ...gridStatsStyle, marginBottom: "20px" }}>
+                    <StatCard title="Catalog Clips" value={(videosData.total || 0).toLocaleString()} subtitle="Indexed video records" icon={<PlayCircle size={15} color={CF.textMuted} />} />
+                    <StatCard title="Aggregate Plays" value={(videosData.total_views || overview.total_views || 0).toLocaleString()} subtitle="Platform impressions" icon={<Eye size={15} color={CF.textMuted} />} />
+                    <StatCard title="Active 24h Stories" value={overview.active_stories || 0} subtitle={`${overview.active_story_creators || 0} creators live`} icon={<Activity size={15} color={CF.textMuted} />} />
+                    <StatCard title="Cloudflare R2 Ratio" value={`${Math.round(((storage.r2 || 0) / (overview.total_videos || 1)) * 100)}%`} subtitle={`${(storage.r2 || 0).toLocaleString()} clips in R2`} icon={<Database size={15} color={CF.accent} />} />
                   </div>
 
                   {/* Filter & Search Bar */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                     <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                       <select
                         value={videoCategoryFilter}
                         onChange={(e) => { setVideoCategoryFilter(e.target.value); setCurrentPage(1); }}
-                        style={{
-                          background: "#27272a",
-                          border: "1px solid rgba(255,255,255,0.08)",
-                          borderRadius: "8px",
-                          color: "#f4f4f5",
-                          padding: "6px 12px",
-                          fontSize: "12px",
-                          outline: "none"
-                        }}
+                        style={cfStyles.select}
                       >
                         <option value="all">All Categories ({videosData.total.toLocaleString()})</option>
                         {categories.map(c => (
@@ -2940,28 +2859,28 @@ export default function AdminDashboard({ user, onLogout }) {
                         ))}
                       </select>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", background: "#27272a", padding: "5px 10px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.08)" }}>
-                        <Search size={14} color="#71717a" />
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "6px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+                        <Search size={13} color={CF.textMuted} />
                         <input
                           type="text"
                           placeholder="Search captions..."
                           value={videoSearchTerm}
                           onChange={(e) => setVideoSearchTerm(e.target.value)}
                           onKeyDown={(e) => { if (e.key === 'Enter') { setCurrentPage(1); fetchData(); } }}
-                          style={{ background: "transparent", border: "none", color: "#f4f4f5", fontSize: "12px", outline: "none", width: "160px" }}
+                          style={{ background: "transparent", border: "none", color: CF.textPrimary, fontSize: "12px", outline: "none", width: "180px" }}
                         />
-                        {videoSearchTerm && <X size={12} color="#71717a" style={{ cursor: "pointer" }} onClick={() => { setVideoSearchTerm(""); setCurrentPage(1); }} />}
+                        {videoSearchTerm && <X size={12} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => { setVideoSearchTerm(""); setCurrentPage(1); }} />}
                       </div>
                     </div>
 
-                    <div style={{ fontSize: "12px", color: "#71717a" }}>
+                    <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
                       Showing {(videosData.videos || []).length} of {videosData.total.toLocaleString()} clips
                     </div>
                   </div>
 
                   <div style={tableContainerStyle}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "1050px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "1050px" }}>
                         <thead>
                           <tr>
                             <th style={thStyle}>Preview</th>
@@ -2976,20 +2895,20 @@ export default function AdminDashboard({ user, onLogout }) {
                           {(videosData.videos || []).map(v => (
                             <tr key={v.id} style={trStyle}>
                               <td style={tdStyle}>
-                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "44px", height: "44px", objectFit: "cover", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.08)" }} onError={(e) => { e.target.src = "/assets/default-avatar.png"; }} />
+                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "4px", border: `1px solid ${CF.borderStrong}` }} onError={(e) => { e.target.src = "/assets/default-avatar.png"; }} />
                               </td>
-                              <td style={{ ...tdStyle, fontWeight: "600", minWidth: "220px", maxWidth: "340px" }}>{v.caption || "Untitled"}</td>
-                              <td style={{ ...tdStyle, textTransform: "capitalize" }}>
-                                <span style={{ background: "#27272a", color: "#a1a1aa", borderRadius: "6px", padding: "2px 8px", fontSize: "11px", fontWeight: "700" }}>
+                              <td style={{ ...tdStyle, fontWeight: "500", minWidth: "220px", maxWidth: "340px" }}>{v.caption || "Untitled"}</td>
+                              <td style={tdStyle}>
+                                <span style={cfCategoryBadgeStyle(v.category)}>
                                   {v.category}
                                 </span>
                               </td>
-                              <td style={{ ...tdStyle, fontWeight: "700" }}>{(v.views || 0).toLocaleString()}</td>
-                              <td style={{ ...tdStyle, color: "#71717a", minWidth: "110px", fontSize: "12px" }}>{new Date(v.created_at).toLocaleDateString()}</td>
+                              <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono }}>{(v.views || 0).toLocaleString()}</td>
+                              <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "110px", fontSize: "12px", fontFamily: CF.mono }}>{new Date(v.created_at).toLocaleDateString()}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'video', data: v })} style={iconBtnStyle} title="Edit Caption/Category"><Edit3 size={15} /></button>
-                                  <button onClick={() => setDeleteWarning({ type: 'video', id: v.id, name: v.caption })} style={{ ...iconBtnStyle, color: "#f43f5e" }} title="Delete Clip"><Trash2 size={15} /></button>
+                                  <button onClick={() => setEditingItem({ type: 'video', data: v })} style={iconBtnStyle} title="Edit Caption/Category"><Edit3 size={14} /></button>
+                                  <button onClick={() => setDeleteWarning({ type: 'video', id: v.id, name: v.caption })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete Clip"><Trash2 size={14} /></button>
                                 </div>
                               </td>
                             </tr>
@@ -3012,16 +2931,16 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 USERS TAB */}
               {activeTab === "users" && (
                 <>
-                  <div style={{ ...gridStatsStyle, marginBottom: "24px" }}>
-                    <StatCard title="Total Registered" value={(usersData.total || 0).toLocaleString()} subtitle="Registered platform accounts" icon={<Users size={20} color="#38bdf8" />} bg="rgba(56, 189, 248, 0.12)" />
-                    <StatCard title="Premium VIP Tier" value={overview.premium_users || 0} subtitle={`${Math.round(((overview.premium_users || 0) / (usersData.total || 1)) * 100)}% conversion rate`} icon={<Star size={20} color="#fbbf24" />} bg="rgba(251, 191, 36, 0.12)" />
-                    <StatCard title="Active Subscriptions" value={financials.active_subscriptions || 0} subtitle="Direct creator fan passes" icon={<Sparkles size={20} color="#34d399" />} bg="rgba(52, 211, 153, 0.12)" />
-                    <StatCard title="Admin Accounts" value="1" subtitle="Privileged access" icon={<ShieldCheck size={20} color="#f43f5e" />} bg="rgba(225, 29, 72, 0.12)" />
+                  <div style={{ ...gridStatsStyle, marginBottom: "20px" }}>
+                    <StatCard title="Registered Accounts" value={(usersData.total || 0).toLocaleString()} subtitle="Total identity records" icon={<Users size={15} color={CF.textMuted} />} />
+                    <StatCard title="Premium VIP Tier" value={overview.premium_users || 0} subtitle={`${Math.round(((overview.premium_users || 0) / (usersData.total || 1)) * 100)}% conversion rate`} icon={<Star size={15} color={CF.accent} />} />
+                    <StatCard title="Active Subscriptions" value={financials.active_subscriptions || 0} subtitle="Direct creator fan passes" icon={<Sparkles size={15} color={CF.textMuted} />} />
+                    <StatCard title="Admin Accounts" value="1" subtitle="Privileged access" icon={<ShieldCheck size={15} color={CF.textMuted} />} />
                   </div>
 
                   <div style={tableContainerStyle}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "1050px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "1050px" }}>
                         <thead>
                           <tr>
                             <th onClick={() => handleSort('username')} style={{ ...thStyle, cursor: "pointer" }}>Username <SortIcon columnKey="username" /></th>
@@ -3035,15 +2954,17 @@ export default function AdminDashboard({ user, onLogout }) {
                         <tbody>
                           {(usersData.users || []).map(u => (
                             <tr key={u.id} style={trStyle}>
-                              <td style={{ ...tdStyle, fontWeight: "600" }}>{u.username}</td>
-                              <td style={{ ...tdStyle, color: "#a1a1aa" }}>{u.email}</td>
-                              <td style={tdStyle}>{u.is_premium ? <span style={premiumBadge}>Premium</span> : <span style={freeBadge}>Free</span>}</td>
-                              <td style={{ ...tdStyle, textTransform: "capitalize", color: u.role === 'admin' ? '#f43f5e' : '#a1a1aa' }}>{u.role}</td>
-                              <td style={{ ...tdStyle, color: "#71717a", minWidth: "110px", fontSize: "12px" }}>{new Date(u.created_at).toLocaleDateString()}</td>
+                              <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>{u.username}</td>
+                              <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono, fontSize: "12px" }}>{u.email}</td>
+                              <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
+                              <td style={tdStyle}>
+                                {u.role === 'admin' ? <CfStatusPill tone="danger" label="Admin" /> : <span style={{ color: CF.textSecondary, textTransform: "capitalize", fontSize: "12px" }}>{u.role}</span>}
+                              </td>
+                              <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "110px", fontSize: "12px", fontFamily: CF.mono }}>{new Date(u.created_at).toLocaleDateString()}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User Tier/Role"><Edit3 size={15} /></button>
-                                  <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: "#f43f5e" }} title="Delete Account"><Trash2 size={15} /></button>
+                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User Tier/Role"><Edit3 size={14} /></button>
+                                  <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete Account"><Trash2 size={14} /></button>
                                 </div>
                               </td>
                             </tr>
@@ -3066,40 +2987,36 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 TRANSACTIONS TAB */}
               {activeTab === "transactions" && (
                 <>
-                  <div style={{ ...gridStatsStyle, marginBottom: "24px" }}>
+                  <div style={{ ...gridStatsStyle, marginBottom: "20px" }}>
                     <StatCard 
                       title="Approved USD Crypto" 
                       value={`$${(financials.approved_usd || 0).toFixed(2)}`} 
                       subtitle={`${financials.approved_usd_count || 0} completed orders`} 
-                      icon={<TrendingUp size={20} color="#34d399" />} 
-                      bg="rgba(52, 211, 153, 0.12)" 
+                      icon={<TrendingUp size={15} color={CF.success} />} 
                     />
                     <StatCard 
                       title="Pending USD Crypto" 
                       value={`$${(financials.pending_crypto_usd || 0).toLocaleString()}`} 
-                      subtitle={`${financials.pending_crypto_count || 0} orders awaiting block confirmation`} 
-                      icon={<Clock size={20} color="#fbbf24" />} 
-                      bg="rgba(251, 191, 36, 0.12)" 
+                      subtitle={`${financials.pending_crypto_count || 0} awaiting block confirmation`} 
+                      icon={<Clock size={15} color={CF.warning} />} 
                     />
                     <StatCard 
                       title="Approved NGN Bank" 
                       value={`₦${(financials.approved_ngn || 0).toLocaleString()}`} 
-                      subtitle={`${financials.approved_ngn_count || 0} approved bank transfers`} 
-                      icon={<CreditCard size={20} color="#38bdf8" />} 
-                      bg="rgba(56, 189, 248, 0.12)" 
+                      subtitle={`${financials.approved_ngn_count || 0} settled bank transfers`} 
+                      icon={<CreditCard size={15} color={CF.accent} />} 
                     />
                     <StatCard 
                       title="Pending NGN Bank" 
                       value={`₦${(financials.pending_bank_ngn || 0).toLocaleString()}`} 
-                      subtitle={`${financials.pending_bank_count || 0} transfers awaiting bank proof`} 
-                      icon={<Clock size={20} color="#f43f5e" />} 
-                      bg="rgba(225, 29, 72, 0.12)" 
+                      subtitle={`${financials.pending_bank_count || 0} transfers awaiting proof`} 
+                      icon={<Clock size={15} color={CF.textMuted} />} 
                     />
                   </div>
 
                   {/* Currency & Status Filter */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
-                    <div style={{ display: "flex", gap: "6px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {[
                         { id: "all", label: "All Currencies" },
                         { id: "USD", label: "USD Crypto (< ₦1k)" },
@@ -3108,24 +3025,14 @@ export default function AdminDashboard({ user, onLogout }) {
                         <button
                           key={c.id}
                           onClick={() => { setTxCurrencyFilter(c.id); setCurrentPage(1); }}
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "8px",
-                            fontSize: "12px",
-                            fontWeight: "700",
-                            cursor: "pointer",
-                            border: "1px solid",
-                            borderColor: txCurrencyFilter === c.id ? "rgba(244, 63, 94, 0.4)" : "rgba(255,255,255,0.08)",
-                            background: txCurrencyFilter === c.id ? "rgba(244, 63, 94, 0.12)" : "#18181b",
-                            color: txCurrencyFilter === c.id ? "#f43f5e" : "#a1a1aa"
-                          }}
+                          style={cfSegmentBtnStyle(txCurrencyFilter === c.id)}
                         >
                           {c.label}
                         </button>
                       ))}
                     </div>
 
-                    <div style={{ display: "flex", gap: "6px" }}>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {[
                         { id: "all", label: "All Statuses" },
                         { id: "APPROVED", label: "Approved Only" },
@@ -3134,17 +3041,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         <button
                           key={s.id}
                           onClick={() => { setTxStatusFilter(s.id); setCurrentPage(1); }}
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "8px",
-                            fontSize: "12px",
-                            fontWeight: "700",
-                            cursor: "pointer",
-                            border: "1px solid",
-                            borderColor: txStatusFilter === s.id ? "rgba(52, 211, 153, 0.4)" : "rgba(255,255,255,0.08)",
-                            background: txStatusFilter === s.id ? "rgba(52, 211, 153, 0.12)" : "#18181b",
-                            color: txStatusFilter === s.id ? "#34d399" : "#a1a1aa"
-                          }}
+                          style={cfSegmentBtnStyle(txStatusFilter === s.id)}
                         >
                           {s.label}
                         </button>
@@ -3154,7 +3051,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
                   <div style={tableContainerStyle}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-                      <table style={{ ...tableStyle, minWidth: "1050px" }}>
+                      <table className="cf-table" style={{ ...tableStyle, minWidth: "1050px" }}>
                         <thead>
                           <tr>
                             <th onClick={() => handleSort('username')} style={{ ...thStyle, cursor: "pointer" }}>User <SortIcon columnKey="username" /></th>
@@ -3169,26 +3066,26 @@ export default function AdminDashboard({ user, onLogout }) {
                             const isNgn = Number(tx.amount) >= 1000;
                             return (
                               <tr key={tx.id} style={trStyle}>
-                                <td style={{ ...tdStyle, fontWeight: "600" }}>{tx.username || tx.email || "Unknown User"}</td>
-                                <td style={{ ...tdStyle, fontWeight: "700", minWidth: "140px" }}>
+                                <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>{tx.username || tx.email || "Unknown User"}</td>
+                                <td style={{ ...tdStyle, fontWeight: "600", minWidth: "140px", fontFamily: CF.mono }}>
                                   {isNgn ? `₦${Number(tx.amount).toLocaleString()}` : `$${Number(tx.amount).toFixed(2)}`}
                                   {tx.crypto_currency && (
-                                    <div style={{ fontSize: "11px", color: "#71717a", fontWeight: "400" }}>
+                                    <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "400" }}>
                                       {tx.crypto_amount} {tx.crypto_currency?.toUpperCase()}
                                     </div>
                                   )}
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ background: "#27272a", color: "#a1a1aa", borderRadius: "6px", padding: "2px 8px", fontSize: "11px", fontWeight: "700" }}>
+                                  <span style={{ ...cfBadgeStyle("neutral"), fontFamily: CF.mono }}>
                                     {isNgn ? "BANK TRANSFER" : `${(tx.crypto_currency || 'CRYPTO').toUpperCase()}`}
                                   </span>
                                 </td>
                                 <td style={tdStyle}>
-                                  {tx.status === 'APPROVED' && <span style={approvedBadge}>Approved</span>}
-                                  {tx.status === 'WAITING' && <span style={waitingBadge}>Awaiting</span>}
-                                  {(tx.status === 'FAILED' || tx.status === 'PENDING') && <span style={pendingBadgeStyle}>Pending</span>}
+                                  {tx.status === 'APPROVED' && <CfStatusPill tone="success" label="Approved" />}
+                                  {tx.status === 'WAITING' && <CfStatusPill tone="warning" label="Awaiting" />}
+                                  {(tx.status === 'FAILED' || tx.status === 'PENDING') && <CfStatusPill tone="neutral" label="Pending" />}
                                 </td>
-                                <td style={{ ...tdStyle, color: "#71717a", minWidth: "150px", fontSize: "12px" }}>
+                                <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "150px", fontSize: "12px", fontFamily: CF.mono }}>
                                   {new Date(tx.created_at).toLocaleString()}
                                 </td>
                               </tr>
@@ -3220,89 +3117,91 @@ export default function AdminDashboard({ user, onLogout }) {
             <div style={modalHeaderStyle}>
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <Users size={18} color="#f43f5e" />
-                  <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
-                    {viewersModalData.type === 'story' ? `Story Viewers Log (#${viewersModalData.item.id})` : `All Story Viewers (@${viewersModalData.item.creator_username || viewersModalData.item.username})`}
+                  <Users size={16} color={CF.accent} />
+                  <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
+                    {viewersModalData.type === 'story' ? `Story Viewers (#${viewersModalData.item.id})` : `Story Viewers (@${viewersModalData.item.creator_username || viewersModalData.item.username})`}
                   </h2>
                 </div>
                 {viewersModalData.type === 'story' && viewersModalData.item.sound_title && (
-                  <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "3px", display: "flex", alignItems: "center", gap: "5px" }}>
-                    <Music size={12} color="#f43f5e" /> {viewersModalData.item.sound_title}
+                  <div style={{ fontSize: "12px", color: CF.textSecondary, marginTop: "3px", display: "flex", alignItems: "center", gap: "5px" }}>
+                    <Music size={12} color={CF.accent} /> {viewersModalData.item.sound_title}
                   </div>
                 )}
               </div>
-              <X size={20} cursor="pointer" onClick={() => setViewersModalData(null)} color="#71717a" />
+              <button type="button" onClick={() => setViewersModalData(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                <X size={15} />
+              </button>
             </div>
 
             {/* Quick Metrics Bar */}
-            <div style={{ display: "flex", gap: "12px", background: "#27272a", borderRadius: "8px", padding: "10px 14px", marginBottom: "14px" }}>
+            <div style={{ display: "flex", gap: "20px", background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, borderRadius: "6px", padding: "10px 14px", marginBottom: "12px" }}>
               <div>
-                <div style={{ fontSize: "10px", color: "#71717a", textTransform: "uppercase", fontWeight: "700" }}>Total Views</div>
-                <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
+                <div style={{ fontSize: "10px", color: CF.textMuted, textTransform: "uppercase", fontWeight: "600", letterSpacing: "0.05em" }}>Total Views</div>
+                <div style={{ fontSize: "15px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                   {(viewersModalData.viewers || []).length}
                 </div>
               </div>
               <div>
-                <div style={{ fontSize: "10px", color: "#71717a", textTransform: "uppercase", fontWeight: "700" }}>Unique Viewers</div>
-                <div style={{ fontSize: "16px", fontWeight: "800", color: "#34d399" }}>
+                <div style={{ fontSize: "10px", color: CF.textMuted, textTransform: "uppercase", fontWeight: "600", letterSpacing: "0.05em" }}>Unique Viewers</div>
+                <div style={{ fontSize: "15px", fontWeight: "600", color: CF.success, fontFamily: CF.mono }}>
                   {new Set((viewersModalData.viewers || []).map(v => v.user_id)).size} users
                 </div>
               </div>
               {viewersModalData.type === 'story' && viewersModalData.item.expires_at && (
                 <div>
-                  <div style={{ fontSize: "10px", color: "#71717a", textTransform: "uppercase", fontWeight: "700" }}>Status</div>
-                  <div style={{ fontSize: "12px", fontWeight: "700", marginTop: "2px", color: viewersModalData.item.is_currently_active ? "#34d399" : "#71717a" }}>
-                    {viewersModalData.item.is_currently_active ? "● ACTIVE LIVE" : "● EXPIRED"}
+                  <div style={{ fontSize: "10px", color: CF.textMuted, textTransform: "uppercase", fontWeight: "600", letterSpacing: "0.05em" }}>Status</div>
+                  <div style={{ marginTop: "2px" }}>
+                    <CfStatusPill tone={viewersModalData.item.is_currently_active ? "success" : "neutral"} label={viewersModalData.item.is_currently_active ? "ACTIVE" : "EXPIRED"} mono />
                   </div>
                 </div>
               )}
             </div>
 
             {/* Filter Search */}
-            <div style={{ marginBottom: "14px", display: "flex", alignItems: "center", gap: "8px", background: "#27272a", padding: "7px 12px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.08)" }}>
-              <Search size={14} color="#71717a" />
+            <div style={{ marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, padding: "7px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+              <Search size={13} color={CF.textMuted} />
               <input
                 type="text"
                 placeholder="Search viewers by name, @handle or email..."
                 value={viewerSearchFilter}
                 onChange={(e) => setViewerSearchFilter(e.target.value)}
-                style={{ background: "transparent", border: "none", color: "#f4f4f5", outline: "none", width: "100%", fontSize: "12px" }}
+                style={{ background: "transparent", border: "none", color: CF.textPrimary, outline: "none", width: "100%", fontSize: "12px" }}
               />
-              {viewerSearchFilter && <X size={12} color="#71717a" style={{ cursor: "pointer" }} onClick={() => setViewerSearchFilter("")} />}
+              {viewerSearchFilter && <X size={12} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => setViewerSearchFilter("")} />}
             </div>
 
             {/* Viewers List */}
             <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
               {viewersModalData.loading ? (
-                <div style={{ padding: "40px", textAlign: "center" }}><RefreshCw size={28} color="#f43f5e" style={{ animation: "spin 1s linear infinite" }} /></div>
+                <div style={{ padding: "36px", textAlign: "center" }}><RefreshCw size={24} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
               ) : filteredModalViewers.length === 0 ? (
-                <div style={{ textAlign: "center", padding: "40px 20px", color: "#71717a", fontSize: "13px" }}>
+                <div style={{ textAlign: "center", padding: "36px 20px", color: CF.textMuted, fontSize: "13px" }}>
                   {viewerSearchFilter ? "No matching viewers found." : "No views recorded yet for this story."}
                 </div>
               ) : (
                 paginatedModalViewers.map(v => (
-                  <div 
+                  <div
                     key={v.view_id}
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      background: "#27272a",
-                      borderRadius: "8px",
-                      padding: "10px 12px",
-                      border: "1px solid rgba(255,255,255,0.04)"
+                      background: CF.bgElevated,
+                      borderRadius: "6px",
+                      padding: "9px 12px",
+                      border: `1px solid ${CF.borderSubtle}`
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                      <img 
-                        src={v.avatar_url || '/assets/default-avatar.png'} 
-                        alt="" 
-                        style={{ width: "34px", height: "34px", borderRadius: "50%", objectFit: "cover" }}
+                      <img
+                        src={v.avatar_url || '/assets/default-avatar.png'}
+                        alt=""
+                        style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                         onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                       />
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <span style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>
+                          <span style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>
                             {v.display_name || v.username || "Anonymous"}
                           </span>
                           {v.is_premium ? (
@@ -3311,22 +3210,22 @@ export default function AdminDashboard({ user, onLogout }) {
                             <span style={{ ...freeBadge, fontSize: "9px", padding: "1px 5px" }}>FREE</span>
                           )}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#71717a" }}>
+                        <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                           {v.email || `@${v.username}`}
                         </div>
                         {v.sound_title && (
-                          <div style={{ fontSize: "10px", color: "#a1a1aa", marginTop: "2px" }}>
-                            Story: {v.sound_title}
+                          <div style={{ fontSize: "10px", color: CF.textSecondary, marginTop: "2px" }}>
+                            Track: {v.sound_title}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    <div style={{ textAlign: "right" }}>
-                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#f4f4f5" }}>
+                    <div style={{ textAlign: "right", fontFamily: CF.mono }}>
+                      <div style={{ fontSize: "11px", fontWeight: "600", color: CF.textPrimary }}>
                         {formatRelativeTime(v.viewed_at)}
                       </div>
-                      <div style={{ fontSize: "10px", color: "#71717a", marginTop: "1px" }}>
+                      <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "1px" }}>
                         {new Date(v.viewed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
@@ -3337,9 +3236,9 @@ export default function AdminDashboard({ user, onLogout }) {
 
             {/* Modal Pagination */}
             {filteredModalViewers.length > viewersModalLimit && (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "12px", marginTop: "10px" }}>
-                <span style={{ fontSize: "11px", color: "#71717a" }}>
-                  Showing {Math.min((viewersModalPage - 1) * viewersModalLimit + 1, filteredModalViewers.length)} - {Math.min(viewersModalPage * viewersModalLimit, filteredModalViewers.length)} of {filteredModalViewers.length} viewers
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: `1px solid ${CF.borderSubtle}`, paddingTop: "12px", marginTop: "10px" }}>
+                <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
+                  Showing {Math.min((viewersModalPage - 1) * viewersModalLimit + 1, filteredModalViewers.length)}–{Math.min(viewersModalPage * viewersModalLimit, filteredModalViewers.length)} of {filteredModalViewers.length}
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                   <button
@@ -3350,7 +3249,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   >
                     <ChevronLeft size={13} />
                   </button>
-                  <span style={{ fontSize: "11px", color: "#f4f4f5", fontWeight: "700", padding: "0 4px" }}>
+                  <span style={{ fontSize: "11px", color: CF.textPrimary, fontWeight: "600", fontFamily: CF.mono, padding: "0 4px" }}>
                     {viewersModalPage} / {totalModalViewersPages}
                   </span>
                   <button
@@ -3371,28 +3270,30 @@ export default function AdminDashboard({ user, onLogout }) {
       {/* STORY VIDEO PLAYER PREVIEW MODAL */}
       {storyPreviewModal && (
         <div style={modalOverlayStyle}>
-          <div style={{ ...modalBoxStyle, maxWidth: "400px", padding: "16px", background: "#09090b" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+          <div style={{ ...modalBoxStyle, maxWidth: "400px", padding: "16px", background: CF.bgSurface }}>
+            <div style={{ ...modalHeaderStyle, marginBottom: "12px", paddingBottom: "10px" }}>
               <div>
-                <div style={{ fontWeight: "800", color: "#f4f4f5", fontSize: "14px" }}>
+                <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "14px", fontFamily: CF.mono }}>
                   @{storyPreviewModal.username} Story Reel
                 </div>
                 {storyPreviewModal.sound_title && (
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", display: "flex", alignItems: "center", gap: "4px" }}>
-                    <Music size={11} color="#f43f5e" /> {storyPreviewModal.sound_title}
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, display: "flex", alignItems: "center", gap: "4px", marginTop: "2px" }}>
+                    <Music size={11} color={CF.accent} /> {storyPreviewModal.sound_title}
                   </div>
                 )}
               </div>
-              <X size={20} cursor="pointer" onClick={() => setStoryPreviewModal(null)} color="#71717a" />
+              <button type="button" onClick={() => setStoryPreviewModal(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                <X size={15} />
+              </button>
             </div>
 
-            <div style={{ width: "100%", maxHeight: "72vh", borderRadius: "10px", overflow: "hidden", background: "#000", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <video 
-                src={storyPreviewModal.video_url} 
-                controls 
+            <div style={{ width: "100%", maxHeight: "72vh", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}`, overflow: "hidden", background: "#000", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <video
+                src={storyPreviewModal.video_url}
+                controls
                 controlsList="nodownload noplaybackrate"
                 disablePictureInPicture
-                autoPlay 
+                autoPlay
                 playsInline
                 onContextMenu={(e) => e.preventDefault()}
                 style={{ width: "100%", maxHeight: "72vh", objectFit: "contain" }}
@@ -3407,21 +3308,23 @@ export default function AdminDashboard({ user, onLogout }) {
         <div style={modalOverlayStyle}>
           <form onSubmit={handleSaveEdit} style={modalBoxStyle}>
             <div style={modalHeaderStyle}>
-              <h2 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
+              <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
                 Edit {editingItem.type === 'video' ? 'Video Metadata' : 'User Privileges'}
               </h2>
-              <X size={20} cursor="pointer" onClick={() => setEditingItem(null)} color="#71717a"/>
+              <button type="button" onClick={() => setEditingItem(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                <X size={15} />
+              </button>
             </div>
 
             {editingItem.type === 'video' ? (
               <>
                 <div style={inputGroupStyle}>
                   <label style={labelStyle}>Caption</label>
-                  <textarea 
-                    rows={4} 
-                    value={editingItem.data.caption || ""} 
-                    onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, caption: e.target.value}})} 
-                    style={{ ...formInputStyle, minHeight: "90px", resize: "vertical", fontFamily: "inherit", lineHeight: "1.5" }} 
+                  <textarea
+                    rows={4}
+                    value={editingItem.data.caption || ""}
+                    onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, caption: e.target.value}})}
+                    style={{ ...formInputStyle, minHeight: "90px", resize: "vertical", fontFamily: "inherit", lineHeight: "1.5" }}
                     placeholder="Enter video caption, hashtags, and mentions..."
                   />
                 </div>
@@ -3471,39 +3374,41 @@ export default function AdminDashboard({ user, onLogout }) {
           <form onSubmit={handleSaveCreatorEdit} style={{ ...modalBoxStyle, maxHeight: "90vh", overflowY: "auto" }}>
             <div style={modalHeaderStyle}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <Sparkles size={18} color="#f43f5e" />
-                <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
+                <Sparkles size={15} color={CF.accent} />
+                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
                   Edit Creator @{editingCreator.username}
                 </h2>
               </div>
-              <X size={20} cursor="pointer" onClick={() => setEditingCreator(null)} color="#71717a"/>
+              <button type="button" onClick={() => setEditingCreator(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                <X size={15} />
+              </button>
             </div>
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Display Name</label>
-              <input 
-                type="text" 
-                value={editingCreator.display_name || ""} 
-                onChange={e => setEditingCreator({ ...editingCreator, display_name: e.target.value })} 
-                style={formInputStyle} 
+              <input
+                type="text"
+                value={editingCreator.display_name || ""}
+                onChange={e => setEditingCreator({ ...editingCreator, display_name: e.target.value })}
+                style={formInputStyle}
               />
             </div>
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Username (@handle)</label>
-              <input 
-                type="text" 
-                value={editingCreator.username || ""} 
-                onChange={e => setEditingCreator({ ...editingCreator, username: e.target.value })} 
-                style={formInputStyle} 
+              <input
+                type="text"
+                value={editingCreator.username || ""}
+                onChange={e => setEditingCreator({ ...editingCreator, username: e.target.value })}
+                style={formInputStyle}
               />
             </div>
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Creator Origin</label>
-              <select 
-                value={editingCreator.is_managed ? "true" : "false"} 
-                onChange={e => setEditingCreator({ ...editingCreator, is_managed: e.target.value === "true" })} 
+              <select
+                value={editingCreator.is_managed ? "true" : "false"}
+                onChange={e => setEditingCreator({ ...editingCreator, is_managed: e.target.value === "true" })}
                 style={formInputStyle}
               >
                 <option value="true">Telegram Funnel / Managed Creator</option>
@@ -3519,37 +3424,33 @@ export default function AdminDashboard({ user, onLogout }) {
                   disabled={syncingSingleCreator}
                   onClick={handleFetchTelegramProfile}
                   style={{
-                    background: "#27272a",
-                    border: "1px solid rgba(56, 189, 248, 0.3)",
-                    color: "#38bdf8",
-                    borderRadius: "6px",
+                    ...cfStyles.btnSecondary,
                     padding: "3px 8px",
                     fontSize: "11px",
-                    fontWeight: "600",
-                    cursor: syncingSingleCreator ? "not-allowed" : "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "4px"
+                    color: CF.accent,
+                    borderColor: CF.accentBorder,
+                    background: CF.accentBg,
+                    cursor: syncingSingleCreator ? "not-allowed" : "pointer"
                   }}
                 >
                   <RefreshCw size={11} className={syncingSingleCreator ? "animate-spin" : ""} />
                   {syncingSingleCreator ? "Fetching..." : "Fetch Telegram Profile"}
                 </button>
               </div>
-              <input 
-                type="text" 
-                value={editingCreator.source_channel || ""} 
-                onChange={e => setEditingCreator({ ...editingCreator, source_channel: e.target.value })} 
+              <input
+                type="text"
+                value={editingCreator.source_channel || ""}
+                onChange={e => setEditingCreator({ ...editingCreator, source_channel: e.target.value })}
                 placeholder="@channel_name or https://t.me/channel_name"
-                style={formInputStyle} 
+                style={formInputStyle}
               />
             </div>
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Category</label>
-              <select 
-                value={editingCreator.creator_category || "Creator"} 
-                onChange={e => setEditingCreator({ ...editingCreator, creator_category: e.target.value })} 
+              <select
+                value={editingCreator.creator_category || "Creator"}
+                onChange={e => setEditingCreator({ ...editingCreator, creator_category: e.target.value })}
                 style={formInputStyle}
               >
                 <option value="Creator">General Creator</option>
@@ -3564,21 +3465,21 @@ export default function AdminDashboard({ user, onLogout }) {
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Monthly Subscription Price ($ USD)</label>
-              <input 
-                type="number" 
+              <input
+                type="number"
                 min={0}
                 step={1}
-                value={editingCreator.subscription_price || 0} 
-                onChange={e => setEditingCreator({ ...editingCreator, subscription_price: e.target.value })} 
-                style={formInputStyle} 
+                value={editingCreator.subscription_price || 0}
+                onChange={e => setEditingCreator({ ...editingCreator, subscription_price: e.target.value })}
+                style={formInputStyle}
               />
             </div>
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Official Verified Badge</label>
-              <select 
-                value={editingCreator.is_verified ? "true" : "false"} 
-                onChange={e => setEditingCreator({ ...editingCreator, is_verified: e.target.value === "true" })} 
+              <select
+                value={editingCreator.is_verified ? "true" : "false"}
+                onChange={e => setEditingCreator({ ...editingCreator, is_verified: e.target.value === "true" })}
                 style={formInputStyle}
               >
                 <option value="true">Verified Checkmark</option>
@@ -3588,11 +3489,11 @@ export default function AdminDashboard({ user, onLogout }) {
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Bio / Description</label>
-              <textarea 
-                rows={3} 
-                value={editingCreator.creator_bio || ""} 
-                onChange={e => setEditingCreator({ ...editingCreator, creator_bio: e.target.value })} 
-                style={{ ...formInputStyle, resize: "none" }} 
+              <textarea
+                rows={3}
+                value={editingCreator.creator_bio || ""}
+                onChange={e => setEditingCreator({ ...editingCreator, creator_bio: e.target.value })}
+                style={{ ...formInputStyle, resize: "none" }}
               />
             </div>
 
@@ -3606,213 +3507,178 @@ export default function AdminDashboard({ user, onLogout }) {
         <div style={modalOverlayStyle}>
           <div style={{ ...modalBoxStyle, maxWidth: "680px", maxHeight: "90vh", display: "flex", flexDirection: "column", overflow: "hidden", padding: "0" }}>
             {/* Header */}
-            <div style={{ ...modalHeaderStyle, padding: "20px 24px", borderBottom: "1px solid rgba(255,255,255,0.08)", margin: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                <img 
-                  src={selectedCrmCreator.avatar_url || '/assets/default-avatar.png'} 
-                  alt="" 
-                  style={{ width: "46px", height: "46px", borderRadius: "50%", objectFit: "cover", border: "1.5px solid rgba(255,255,255,0.12)" }}
+            <div style={{ ...modalHeaderStyle, padding: "18px 22px", borderBottom: `1px solid ${CF.borderSubtle}`, margin: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                <img
+                  src={selectedCrmCreator.avatar_url || '/assets/default-avatar.png'}
+                  alt=""
+                  style={{ width: "42px", height: "42px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                   onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                 />
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <h2 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
+                    <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
                       {selectedCrmCreator.display_name || selectedCrmCreator.username}
                     </h2>
                     {selectedCrmCreator.is_verified && <TwitterVerifiedBadge size={14} />}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "12px", color: "#a1a1aa" }}>@{selectedCrmCreator.username}</span>
-                    <span style={{ background: "#27272a", color: "#a1a1aa", borderRadius: "4px", padding: "1px 6px", fontSize: "10px", fontWeight: "700" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "12px", color: CF.textSecondary, fontFamily: CF.mono }}>@{selectedCrmCreator.username}</span>
+                    <span style={cfBadgeStyle("neutral")}>
                       {selectedCrmCreator.creator_category || "Creator"}
                     </span>
-                    {selectedCrmCreator.is_managed ? (
-                      <span style={{ background: "rgba(56, 189, 248, 0.12)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.25)", borderRadius: "4px", padding: "1px 6px", fontSize: "10px", fontWeight: "800" }}>
-                        TELEGRAM MANAGED
-                      </span>
-                    ) : (
-                      <span style={{ background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e", border: "1px solid rgba(244, 63, 94, 0.25)", borderRadius: "4px", padding: "1px 6px", fontSize: "10px", fontWeight: "800" }}>
-                        WEB CREATOR
-                      </span>
-                    )}
+                    <span style={cfBadgeStyle(selectedCrmCreator.is_managed ? "neutral" : "accent")}>
+                      {selectedCrmCreator.is_managed ? "TELEGRAM MANAGED" : "WEB CREATOR"}
+                    </span>
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 {selectedCrmCreator.source_channel && (
-                  <a 
+                  <a
                     href={selectedCrmCreator.source_channel.startsWith("http") ? selectedCrmCreator.source_channel : `https://t.me/${selectedCrmCreator.source_channel.replace(/^@/, '')}`}
                     target="_blank"
                     rel="noreferrer"
-                    style={{
-                      background: "rgba(56, 189, 248, 0.12)",
-                      border: "1px solid rgba(56, 189, 248, 0.3)",
-                      color: "#38bdf8",
-                      borderRadius: "8px",
-                      padding: "6px 10px",
-                      fontSize: "11px",
-                      fontWeight: "700",
-                      textDecoration: "none",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px"
-                    }}
+                    style={{ ...cfStyles.btnSecondary, textDecoration: "none", padding: "6px 10px", fontSize: "11px" }}
                     title="Open Source Telegram Channel"
                   >
-                    <Send size={12} />
+                    <Send size={12} color={CF.accent} />
                     <span>Telegram</span>
                   </a>
                 )}
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: selectedCrmCreator.username }))}
-                  style={{
-                    background: "#27272a",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    color: "#f4f4f5",
-                    borderRadius: "8px",
-                    padding: "6px 10px",
-                    fontSize: "11px",
-                    fontWeight: "700",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px"
-                  }}
+                  style={{ ...cfStyles.btnSecondary, padding: "6px 10px", fontSize: "11px" }}
                   title="View Public Profile"
                 >
                   <ExternalLink size={12} />
                   <span>Profile</span>
                 </button>
-                <X size={20} cursor="pointer" onClick={() => setSelectedCrmCreator(null)} color="#71717a" />
+                <button type="button" onClick={() => setSelectedCrmCreator(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                  <X size={15} />
+                </button>
               </div>
             </div>
 
             {/* Modal Scrollable Body */}
-            <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px" }}>
+            <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px" }}>
               {/* Vital Signs Grid */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "12px", marginBottom: "22px" }}>
-                <div style={{ background: "#27272a", padding: "12px 14px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>24h Output</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", marginBottom: "20px" }}>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>24h Output</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ 
-                      fontSize: "18px", 
-                      fontWeight: "800", 
-                      color: Number(selectedCrmCreator.posts_24h || 0) >= 3 ? "#34d399" : Number(selectedCrmCreator.posts_24h || 0) >= 1 ? "#fbbf24" : "#f43f5e" 
+                    <span style={{
+                      fontSize: "18px",
+                      fontWeight: "600",
+                      fontFamily: CF.mono,
+                      color: Number(selectedCrmCreator.posts_24h || 0) >= 3 ? CF.success : Number(selectedCrmCreator.posts_24h || 0) >= 1 ? CF.warning : CF.danger
                     }}>
                       {selectedCrmCreator.posts_24h || 0}/5
                     </span>
-                    <span style={{ fontSize: "11px", color: "#71717a" }}>posts</span>
+                    <span style={{ fontSize: "11px", color: CF.textMuted }}>posts</span>
                   </div>
-                  <div style={{ fontSize: "10px", color: "#71717a", marginTop: "2px" }}>
+                  <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px", fontFamily: CF.mono }}>
                     Last: {formatTimeAgo(selectedCrmCreator.last_posted_at)}
                   </div>
                 </div>
 
-                <div style={{ background: "#27272a", padding: "12px 14px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>Active Stories</div>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Active Stories</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "18px", fontWeight: "800", color: "#f43f5e" }}>
+                    <span style={{ fontSize: "18px", fontWeight: "600", color: CF.accent, fontFamily: CF.mono }}>
                       {selectedCrmCreator.active_stories_count || 0}
                     </span>
-                    <span style={{ fontSize: "11px", color: "#71717a" }}>reels live</span>
+                    <span style={{ fontSize: "11px", color: CF.textMuted }}>reels live</span>
                   </div>
-                  <div style={{ fontSize: "10px", color: "#71717a", marginTop: "2px" }}>
-                    24h rolling expires
+                  <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px" }}>
+                    24h rolling window
                   </div>
                 </div>
 
-                <div style={{ background: "#27272a", padding: "12px 14px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>VIP Members</div>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>VIP Members</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "18px", fontWeight: "800", color: "#fbbf24" }}>
+                    <span style={{ fontSize: "18px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
                       {selectedCrmCreator.subscribers_count || 0}
                     </span>
-                    <span style={{ fontSize: "11px", color: "#71717a" }}>fans</span>
+                    <span style={{ fontSize: "11px", color: CF.textMuted }}>fans</span>
                   </div>
-                  <div style={{ fontSize: "10px", color: "#71717a", marginTop: "2px" }}>
+                  <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px", fontFamily: CF.mono }}>
                     {Number(selectedCrmCreator.subscription_price || 0) > 0 ? `$${Number(selectedCrmCreator.subscription_price)}/mo` : "Free membership"}
                   </div>
                 </div>
 
-                <div style={{ background: "#27272a", padding: "12px 14px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                  <div style={{ fontSize: "11px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>Tips & Catalog</div>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Tips & Catalog</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "18px", fontWeight: "800", color: "#34d399" }}>
+                    <span style={{ fontSize: "18px", fontWeight: "600", color: CF.success, fontFamily: CF.mono }}>
                       ${(selectedCrmCreator.tips_total || 0).toLocaleString()}
                     </span>
                   </div>
-                  <div style={{ fontSize: "10px", color: "#71717a", marginTop: "2px" }}>
-                    {selectedCrmCreator.posts_count || 0} videos • {(selectedCrmCreator.total_views || 0).toLocaleString()} views
+                  <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px", fontFamily: CF.mono }}>
+                    {selectedCrmCreator.posts_count || 0} vids • {(selectedCrmCreator.total_views || 0).toLocaleString()} views
                   </div>
                 </div>
               </div>
 
               {/* Private Notes & Deal Dossier */}
-              <div style={{ marginBottom: "16px" }}>
+              <div style={{ marginBottom: "14px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
-                  <FileText size={16} color="#f43f5e" />
-                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "800", color: "#f4f4f5" }}>
-                    Confidential Notes & Pipeline Log
+                  <FileText size={15} color={CF.accent} />
+                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
+                    Confidential Dossier & Pipeline Log
                   </h3>
                 </div>
-                <p style={{ margin: "0 0 14px 0", fontSize: "12px", color: "#71717a" }}>
-                  Internal staff dossier. Keep track of negotiated deals, Telegram contact info, payout agreements, or VIP requests.
+                <p style={{ margin: "0 0 12px 0", fontSize: "12px", color: CF.textMuted }}>
+                  Internal staff notes for negotiated terms, payout agreements, and VIP requests.
                 </p>
 
                 {/* Add Note Form */}
-                <form onSubmit={handleAddCreatorNote} style={{ background: "#27272a", padding: "14px", borderRadius: "12px", border: "1px solid rgba(255,255,255,0.06)", marginBottom: "20px" }}>
+                <form onSubmit={handleAddCreatorNote} style={{ background: CF.bgElevated, padding: "14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}`, marginBottom: "16px" }}>
                   {/* Tag Pills */}
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "10px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "11px", fontWeight: "700", color: "#71717a", display: "inline-flex", alignItems: "center", gap: "3px", marginRight: "4px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: "600", color: CF.textMuted, display: "inline-flex", alignItems: "center", gap: "3px", marginRight: "4px" }}>
                       <Tag size={11} /> Tag:
                     </span>
                     {[
-                      { id: "general", label: "#general", color: "#a1a1aa" },
-                      { id: "deal", label: "#deal", color: "#fbbf24" },
-                      { id: "payout", label: "#payout", color: "#34d399" },
-                      { id: "contact", label: "#contact", color: "#38bdf8" },
-                      { id: "reminder", label: "#reminder", color: "#f43f5e" }
-                    ].map(t => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setNewNoteTag(t.id)}
-                        style={{
-                          background: newNoteTag === t.id ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.03)",
-                          border: newNoteTag === t.id ? `1.5px solid ${t.color}` : "1px solid rgba(255,255,255,0.06)",
-                          color: newNoteTag === t.id ? t.color : "#71717a",
-                          borderRadius: "6px",
-                          padding: "3px 8px",
-                          fontSize: "11px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
+                      { id: "general", label: "#general", tone: "neutral" },
+                      { id: "deal", label: "#deal", tone: "warning" },
+                      { id: "payout", label: "#payout", tone: "success" },
+                      { id: "contact", label: "#contact", tone: "accent" },
+                      { id: "reminder", label: "#reminder", tone: "danger" }
+                    ].map(t => {
+                      const active = newNoteTag === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setNewNoteTag(t.id)}
+                          style={{
+                            ...cfBadgeStyle(active ? t.tone : "neutral"),
+                            borderColor: active ? (t.tone === "neutral" ? CF.textSecondary : undefined) : CF.borderSubtle,
+                            color: active ? CF.textPrimary : CF.textMuted,
+                            cursor: "pointer"
+                          }}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <textarea 
+                  <textarea
                     rows={3}
                     value={newNoteText}
                     onChange={(e) => setNewNoteText(e.target.value)}
                     placeholder="Write a private note, agreement, reminder, or payout update..."
                     style={{
-                      width: "100%",
-                      background: "#18181b",
-                      border: "1px solid rgba(255,255,255,0.08)",
-                      borderRadius: "8px",
-                      padding: "10px 12px",
-                      color: "#f4f4f5",
-                      fontSize: "12px",
-                      fontFamily: "inherit",
+                      ...formInputStyle,
+                      background: CF.bgCanvas,
                       resize: "none",
-                      outline: "none",
-                      marginBottom: "10px",
-                      boxSizing: "border-box"
+                      fontFamily: "inherit",
+                      marginBottom: "10px"
                     }}
                   />
 
@@ -3821,18 +3687,9 @@ export default function AdminDashboard({ user, onLogout }) {
                       type="submit"
                       disabled={addingNote || !newNoteText.trim()}
                       style={{
-                        background: "#f43f5e",
-                        border: "none",
-                        color: "#ffffff",
-                        borderRadius: "8px",
-                        padding: "7px 16px",
-                        fontSize: "12px",
-                        fontWeight: "700",
+                        ...cfStyles.btnPrimary,
                         cursor: addingNote || !newNoteText.trim() ? "not-allowed" : "pointer",
-                        opacity: addingNote || !newNoteText.trim() ? 0.6 : 1,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px"
+                        opacity: addingNote || !newNoteText.trim() ? 0.55 : 1
                       }}
                     >
                       {addingNote ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
@@ -3843,60 +3700,44 @@ export default function AdminDashboard({ user, onLogout }) {
 
                 {/* Notes Feed Timeline */}
                 <div>
-                  <div style={{ fontSize: "12px", fontWeight: "700", color: "#a1a1aa", marginBottom: "10px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={{ fontSize: "12px", fontWeight: "600", color: CF.textSecondary, marginBottom: "10px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span>Dossier History ({crmNotes.length})</span>
-                    {crmNotesLoading && <span style={{ fontSize: "11px", color: "#71717a" }}>Refreshing...</span>}
+                    {crmNotesLoading && <span style={{ fontSize: "11px", color: CF.textMuted }}>Refreshing...</span>}
                   </div>
 
                   {crmNotesLoading && crmNotes.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: "30px 0", color: "#71717a", fontSize: "12px" }}>
-                      <Loader2 size={20} className="animate-spin" style={{ margin: "0 auto 8px auto", display: "block" }} />
+                    <div style={{ textAlign: "center", padding: "28px 0", color: CF.textMuted, fontSize: "12px" }}>
+                      <Loader2 size={18} className="animate-spin" style={{ margin: "0 auto 8px auto", display: "block" }} />
                       Loading creator dossier...
                     </div>
                   ) : crmNotes.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: "30px 0", background: "#27272a", borderRadius: "10px", border: "1px dashed rgba(255,255,255,0.08)", color: "#71717a", fontSize: "12px" }}>
-                      <MessageSquare size={24} style={{ margin: "0 auto 8px auto", opacity: 0.5, display: "block" }} />
+                    <div style={{ textAlign: "center", padding: "28px 0", background: CF.bgElevated, borderRadius: "6px", border: `1px dashed ${CF.borderStrong}`, color: CF.textMuted, fontSize: "12px" }}>
+                      <MessageSquare size={22} style={{ margin: "0 auto 8px auto", opacity: 0.5, display: "block" }} />
                       No private notes yet. Record terms, Telegram details, or reminders above.
                     </div>
                   ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "10px", maxHeight: "260px", overflowY: "auto", paddingRight: "4px" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "260px", overflowY: "auto", paddingRight: "4px" }}>
                       {crmNotes.map(n => {
-                        const tagColors = {
-                          deal: { bg: "rgba(251, 191, 36, 0.12)", text: "#fbbf24", border: "rgba(251, 191, 36, 0.3)" },
-                          payout: { bg: "rgba(52, 211, 153, 0.12)", text: "#34d399", border: "rgba(52, 211, 153, 0.3)" },
-                          contact: { bg: "rgba(56, 189, 248, 0.12)", text: "#38bdf8", border: "rgba(56, 189, 248, 0.3)" },
-                          reminder: { bg: "rgba(244, 63, 94, 0.12)", text: "#f43f5e", border: "rgba(244, 63, 94, 0.3)" },
-                          general: { bg: "rgba(255, 255, 255, 0.08)", text: "#a1a1aa", border: "rgba(255, 255, 255, 0.1)" }
-                        }[n.tag || "general"] || { bg: "rgba(255, 255, 255, 0.08)", text: "#a1a1aa", border: "rgba(255, 255, 255, 0.1)" };
+                        const toneMap = { deal: "warning", payout: "success", contact: "accent", reminder: "danger", general: "neutral" };
+                        const tagTone = toneMap[n.tag || "general"] || "neutral";
 
                         return (
-                          <div 
+                          <div
                             key={n.id}
                             style={{
-                              background: "#27272a",
-                              border: "1px solid rgba(255,255,255,0.06)",
-                              borderRadius: "10px",
-                              padding: "12px 14px"
+                              background: CF.bgElevated,
+                              border: `1px solid ${CF.borderSubtle}`,
+                              borderRadius: "6px",
+                              padding: "11px 13px"
                             }}
                           >
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                <span style={{
-                                  background: tagColors.bg,
-                                  color: tagColors.text,
-                                  border: `1px solid ${tagColors.border}`,
-                                  borderRadius: "4px",
-                                  padding: "1px 6px",
-                                  fontSize: "10px",
-                                  fontWeight: "800",
-                                  textTransform: "uppercase"
-                                }}>
-                                  #{n.tag || "general"}
-                                </span>
-                                <span style={{ fontSize: "11px", fontWeight: "700", color: "#f4f4f5" }}>
+                                <CfStatusPill tone={tagTone} label={`#${n.tag || "general"}`} mono />
+                                <span style={{ fontSize: "11px", fontWeight: "600", color: CF.textPrimary }}>
                                   {n.admin_username || "Admin"}
                                 </span>
-                                <span style={{ fontSize: "10px", color: "#71717a" }}>
+                                <span style={{ fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>
                                   {formatTimeAgo(n.created_at)}
                                 </span>
                               </div>
@@ -3908,7 +3749,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                 style={{
                                   background: "transparent",
                                   border: "none",
-                                  color: "#71717a",
+                                  color: CF.textMuted,
                                   cursor: deletingNoteId === n.id ? "not-allowed" : "pointer",
                                   padding: "2px 4px",
                                   display: "flex",
@@ -3920,7 +3761,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               </button>
                             </div>
 
-                            <div style={{ fontSize: "12px", color: "#f4f4f5", lineHeight: "1.5", whiteSpace: "pre-wrap" }}>
+                            <div style={{ fontSize: "12px", color: CF.textPrimary, lineHeight: "1.5", whiteSpace: "pre-wrap" }}>
                               {n.note_text}
                             </div>
                           </div>
@@ -3938,17 +3779,19 @@ export default function AdminDashboard({ user, onLogout }) {
       {/* Delete Confirmation Modal */}
       {deleteWarning && (
         <div style={modalOverlayStyle}>
-          <div style={{ ...modalBoxStyle, textAlign: "center", maxWidth: "340px" }}>
-            <AlertTriangle size={40} color="#f43f5e" style={{ margin: "0 auto 12px auto" }} />
-            <h2 style={{ margin: "0 0 8px 0", color: "#f4f4f5", fontSize: "16px", fontWeight: "800" }}>Confirm Deletion</h2>
-            <p style={{ color: "#a1a1aa", fontSize: "13px", marginBottom: "20px" }}>
-              Permanently delete <strong>"{deleteWarning.name}"</strong>? This action cannot be reversed.
+          <div style={{ ...modalBoxStyle, textAlign: "center", maxWidth: "360px" }}>
+            <div style={{ width: "42px", height: "42px", borderRadius: "8px", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 12px auto" }}>
+              <AlertTriangle size={20} color={CF.danger} />
+            </div>
+            <h2 style={{ margin: "0 0 6px 0", color: CF.textPrimary, fontSize: "15px", fontWeight: "600" }}>Confirm Deletion</h2>
+            <p style={{ color: CF.textSecondary, fontSize: "13px", marginBottom: "18px" }}>
+              Permanently delete <strong style={{ color: CF.textPrimary }}>"{deleteWarning.name}"</strong>? This action cannot be reversed.
             </p>
-            <div style={{ display: "flex", gap: "10px" }}>
-              <button onClick={() => setDeleteWarning(null)} style={{ flex: 1, padding: "10px", background: "#27272a", border: "none", color: "#f4f4f5", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button onClick={() => setDeleteWarning(null)} style={{ ...cfStyles.btnSecondary, flex: 1, padding: "9px 12px" }}>
                 Cancel
               </button>
-              <button onClick={handleDelete} style={{ flex: 1, padding: "10px", background: "#f43f5e", border: "none", color: "#d4d4d8", borderRadius: "8px", cursor: "pointer", fontWeight: "700", fontSize: "13px" }}>
+              <button onClick={handleDelete} style={{ ...cfStyles.btnDanger, flex: 1, padding: "9px 12px" }}>
                 Delete
               </button>
             </div>
@@ -3968,19 +3811,19 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
 
   if (!data || data.length === 0) {
     return (
-      <div style={{ height: "200px", display: "flex", alignItems: "center", justifyContent: "center", color: "#71717a", fontSize: "13px" }}>
+      <div style={{ height: "200px", display: "flex", alignItems: "center", justifyContent: "center", color: CF.textMuted, fontSize: "13px" }}>
         No historical telemetry available for this timeframe.
       </div>
     );
   }
 
-  // Metric configuration
+  // Restrained Cloudflare Analytics metric palette
   const config = {
-    signups: { label: "User Registrations", color: "#f43f5e", fillGradient: "signupsGrad" },
-    uploads: { label: "Catalog Video Uploads", color: "#38bdf8", fillGradient: "uploadsGrad" },
-    stories: { label: "24h Stories Published", color: "#34d399", fillGradient: "storiesGrad" },
-    revenue: { label: "USD Crypto Revenue", color: "#fbbf24", fillGradient: "revenueGrad" }
-  }[metric] || { label: "Metric", color: "#f43f5e", fillGradient: "signupsGrad" };
+    signups: { label: "User Registrations", color: CF.accent, fillGradient: "signupsGrad" },
+    uploads: { label: "Catalog Video Uploads", color: "#e5e7eb", fillGradient: "uploadsGrad" },
+    stories: { label: "24h Stories Published", color: "#94a3b8", fillGradient: "storiesGrad" },
+    revenue: { label: "USD Crypto Revenue", color: CF.success, fillGradient: "revenueGrad" }
+  }[metric] || { label: "Metric", color: CF.accent, fillGradient: "signupsGrad" };
 
   const values = data.map(d => {
     if (metric === "revenue") return Number(d.usd_rev || 0);
@@ -4009,7 +3852,6 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
     return { x, y, value: values[i], date: d.label || d.date, rawDate: d.date };
   });
 
-  // Construct smooth SVG path
   let pathD = `M ${points[0].x} ${points[0].y}`;
   for (let i = 0; i < points.length - 1; i++) {
     const p0 = points[i];
@@ -4023,7 +3865,6 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
 
   const areaD = `${pathD} L ${points[points.length - 1].x} ${paddingTop + chartH} L ${points[0].x} ${paddingTop + chartH} Z`;
 
-  // Mouse move handler for crosshair
   const handleMouseMove = (e) => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
@@ -4045,23 +3886,23 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
   return (
     <div>
       {/* Mini KPI summary bar */}
-      <div style={{ display: "flex", gap: "24px", marginBottom: "16px", flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: "28px", marginBottom: "14px", flexWrap: "wrap" }}>
         <div>
-          <span style={{ fontSize: "11px", color: "#71717a", textTransform: "uppercase", letterSpacing: "0.5px" }}>Range Aggregate:</span>
-          <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
+          <span style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "600" }}>Range Total</span>
+          <div style={{ fontSize: "16px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono, marginTop: "2px" }}>
             {metric === "revenue" ? `$${total.toFixed(2)}` : total.toLocaleString()}
           </div>
         </div>
         <div>
-          <span style={{ fontSize: "11px", color: "#71717a", textTransform: "uppercase", letterSpacing: "0.5px" }}>Daily Velocity:</span>
-          <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
-            {metric === "revenue" ? `$${avg}/day` : `${avg}/day`}
+          <span style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "600" }}>Daily Average</span>
+          <div style={{ fontSize: "16px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono, marginTop: "2px" }}>
+            {metric === "revenue" ? `$${avg}/d` : `${avg}/d`}
           </div>
         </div>
         <div>
-          <span style={{ fontSize: "11px", color: "#71717a", textTransform: "uppercase", letterSpacing: "0.5px" }}>Peak Day:</span>
-          <div style={{ fontSize: "16px", fontWeight: "800", color: config.color }}>
-            {metric === "revenue" ? `$${peakVal.toFixed(2)}` : peakVal.toLocaleString()} <span style={{ fontSize: "12px", color: "#71717a", fontWeight: "500" }}>({peakDate})</span>
+          <span style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", letterSpacing: "0.05em", fontWeight: "600" }}>Peak Velocity</span>
+          <div style={{ fontSize: "16px", fontWeight: "600", color: config.color, fontFamily: CF.mono, marginTop: "2px" }}>
+            {metric === "revenue" ? `$${peakVal.toFixed(2)}` : peakVal.toLocaleString()} <span style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500" }}>({peakDate})</span>
           </div>
         </div>
       </div>
@@ -4076,7 +3917,7 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
         <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ width: "100%", height: "100%", overflow: "visible" }}>
           <defs>
             <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={config.color} stopOpacity="0.25" />
+              <stop offset="0%" stopColor={config.color} stopOpacity="0.18" />
               <stop offset="100%" stopColor={config.color} stopOpacity="0.01" />
             </linearGradient>
           </defs>
@@ -4086,8 +3927,8 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
             const y = paddingTop + chartH * (1 - ratio);
             return (
               <g key={i}>
-                <line x1={paddingX} y1={y} x2={width - paddingX} y2={y} stroke="rgba(255,255,255,0.06)" strokeDasharray="3 3" />
-                <text x={paddingX - 8} y={y + 3} fill="#71717a" fontSize="10" textAnchor="end" fontFamily="sans-serif">
+                <line x1={paddingX} y1={y} x2={width - paddingX} y2={y} stroke={CF.borderSubtle} strokeDasharray="3 3" />
+                <text x={paddingX - 8} y={y + 3} fill={CF.textMuted} fontSize="10" textAnchor="end" fontFamily={CF.mono}>
                   {metric === "revenue" ? `$${Math.round(maxVal * ratio)}` : Math.round(maxVal * ratio)}
                 </text>
               </g>
@@ -4098,11 +3939,11 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
           <path d={areaD} fill="url(#chartGradient)" />
 
           {/* Line Stroke */}
-          <path d={pathD} fill="none" stroke={config.color} strokeWidth="2.5" strokeLinecap="round" />
+          <path d={pathD} fill="none" stroke={config.color} strokeWidth="2" strokeLinecap="round" />
 
           {/* X-axis date labels */}
           {points.filter((_, i) => i % Math.ceil(points.length / 6) === 0 || i === points.length - 1).map((p, i) => (
-            <text key={i} x={p.x} y={height - 8} fill="#71717a" fontSize="10" textAnchor="middle" fontFamily="sans-serif">
+            <text key={i} x={p.x} y={height - 8} fill={CF.textMuted} fontSize="10" textAnchor="middle" fontFamily={CF.mono}>
               {p.date}
             </text>
           ))}
@@ -4110,9 +3951,8 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
           {/* Hover Crosshair & Dot */}
           {hoveredPoint && (
             <g>
-              <line x1={hoveredPoint.x} y1={paddingTop} x2={hoveredPoint.x} y2={paddingTop + chartH} stroke="rgba(255,255,255,0.25)" strokeDasharray="2 2" />
-              <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="5" fill={config.color} stroke="#09090b" strokeWidth="2" />
-              <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="9" fill={config.color} opacity="0.3" />
+              <line x1={hoveredPoint.x} y1={paddingTop} x2={hoveredPoint.x} y2={paddingTop + chartH} stroke={CF.borderStrong} strokeDasharray="2 2" />
+              <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="4.5" fill={config.color} stroke={CF.bgCanvas} strokeWidth="2" />
             </g>
           )}
         </svg>
@@ -4125,18 +3965,18 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
               left: `${(hoveredPoint.x / width) * 100}%`,
               top: `${Math.max(10, ((hoveredPoint.y - 45) / height) * 100)}%`,
               transform: "translate(-50%, -50%)",
-              background: "#18181b",
-              border: "1px solid rgba(255,255,255,0.12)",
-              borderRadius: "8px",
+              background: CF.bgSurface,
+              border: `1px solid ${CF.borderStrong}`,
+              borderRadius: "6px",
               padding: "6px 10px",
               pointerEvents: "none",
-              boxShadow: "0 4px 20px rgba(0,0,0,0.6)",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.65)",
               whiteSpace: "nowrap",
               zIndex: 10
             }}
           >
-            <div style={{ fontSize: "10px", color: "#71717a", fontWeight: "600" }}>{hoveredPoint.date}</div>
-            <div style={{ fontSize: "13px", fontWeight: "800", color: config.color, marginTop: "1px" }}>
+            <div style={{ fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{hoveredPoint.date}</div>
+            <div style={{ fontSize: "13px", fontWeight: "600", color: config.color, fontFamily: CF.mono, marginTop: "1px" }}>
               {metric === "revenue" ? `$${hoveredPoint.value.toFixed(2)}` : hoveredPoint.value.toLocaleString()} {config.label.split(" ")[0]}
             </div>
           </div>
@@ -4150,14 +3990,15 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
 // Proportional Category Distribution Bar
 // -------------------------------------------------------------
 function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCategory, selectedCategory }) {
-  const palette = ["#f43f5e", "#38bdf8", "#fbbf24", "#34d399", "#818cf8", "#a78bfa", "#f472b6", "#94a3b8"];
+  const palette = [CF.accent, "#e5e7eb", "#9ca3af", "#6b7280", "#4b5563", "#d1d5db", "#52525b", "#3f3f46"];
 
   return (
     <div>
-      <div style={{ display: "flex", height: "12px", borderRadius: "6px", overflow: "hidden", background: "#27272a", gap: "1px" }}>
+      <div style={{ display: "flex", height: "8px", borderRadius: "4px", overflow: "hidden", background: CF.bgCanvas, gap: "1px", border: `1px solid ${CF.borderSubtle}` }}>
         {categories.map((c, i) => {
           const pct = Math.max(0.5, ((c.count || 0) / totalVideos) * 100);
-          const color = palette[i % palette.length];
+          const key = String(c.category || "").toLowerCase();
+          const color = CF_CATEGORY_COLORS[key] || palette[i % palette.length];
           const isSelected = selectedCategory?.category === c.category;
           return (
             <div
@@ -4166,9 +4007,9 @@ function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCat
               style={{
                 width: `${pct}%`,
                 background: color,
-                opacity: selectedCategory ? (isSelected ? 1 : 0.35) : 0.85,
+                opacity: selectedCategory ? (isSelected ? 1 : 0.3) : 0.9,
                 cursor: "pointer",
-                transition: "opacity 0.2s"
+                transition: "opacity 0.15s"
               }}
               title={`${c.category}: ${c.count.toLocaleString()} videos (${pct.toFixed(1)}%)`}
             />
@@ -4177,16 +4018,16 @@ function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCat
       </div>
 
       {selectedCategory && (
-        <div style={{ marginTop: "10px", background: "#27272a", borderRadius: "8px", padding: "8px 12px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ marginTop: "10px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, borderRadius: "6px", padding: "8px 12px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
-            <span style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5", textTransform: "capitalize" }}>
+            <span style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, textTransform: "capitalize" }}>
               {selectedCategory.category}
             </span>
-            <span style={{ fontSize: "11px", color: "#a1a1aa", marginLeft: "8px" }}>
+            <span style={{ fontSize: "11px", color: CF.textSecondary, marginLeft: "8px", fontFamily: CF.mono }}>
               {selectedCategory.count.toLocaleString()} videos ({(((selectedCategory.count || 0) / totalVideos) * 100).toFixed(1)}%) • {(selectedCategory.views || 0).toLocaleString()} views
             </span>
           </div>
-          <button onClick={() => onSelectCategory(null)} style={{ border: "none", background: "transparent", color: "#71717a", cursor: "pointer", padding: "2px" }}>
+          <button onClick={() => onSelectCategory(null)} style={{ border: "none", background: "transparent", color: CF.textMuted, cursor: "pointer", padding: "2px" }}>
             <X size={14} />
           </button>
         </div>
@@ -4221,50 +4062,73 @@ function formatRelativeTime(dateString) {
 }
 
 // -------------------------------------------------------------
-// Sub-Components & Rows
+// Sub-Components & Rows (Cloudflare Enterprise Style)
 // -------------------------------------------------------------
-const SidebarBtn = ({ active, onClick, icon, label, count, badge }) => (
+const navGroupLabelStyle = {
+  fontSize: "10px",
+  fontWeight: "600",
+  color: CF.textMuted,
+  textTransform: "uppercase",
+  letterSpacing: "0.08em",
+  padding: "0 10px 6px 10px",
+  userSelect: "none"
+};
+
+const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "accent" }) => (
   <button 
+    className="cf-nav-item"
     onClick={onClick} 
     style={{ 
       display: "flex", 
       alignItems: "center", 
       justifyContent: "space-between",
       width: "100%", 
-      padding: "10px 14px", 
-      borderRadius: "8px", 
-      border: "none", 
+      padding: "8px 10px", 
+      borderRadius: "6px", 
+      border: "none",
+      borderLeft: active ? `3px solid ${CF.accent}` : "3px solid transparent",
       cursor: "pointer", 
-      fontSize: "14px", 
-      fontWeight: "600", 
-      transition: "all 0.15s ease", 
-      background: active ? "rgba(244, 63, 94, 0.12)" : "transparent", 
-      color: active ? "#f43f5e" : "#a1a1aa" 
+      fontSize: "13px", 
+      fontWeight: active ? "600" : "500", 
+      transition: "all 0.12s ease", 
+      background: active ? CF.bgElevated : "transparent", 
+      color: active ? CF.textPrimary : CF.textSecondary 
     }}
   >
-    <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-      {icon} <span>{label}</span>
+    <div style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
+      <span style={{ color: active ? CF.accent : CF.textMuted, display: "flex", flexShrink: 0 }}>{icon}</span>
+      <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
     </div>
     {badge ? (
-      <span style={{ background: "#f43f5e", color: "#d4d4d8", fontSize: "10px", fontWeight: "800", padding: "1px 6px", borderRadius: "10px" }}>
+      <span style={{
+        background: badgeTone === "danger" ? CF.dangerBg : badgeTone === "success" ? CF.successBg : CF.accentBg,
+        border: `1px solid ${badgeTone === "danger" ? CF.dangerBorder : badgeTone === "success" ? CF.successBorder : CF.accentBorder}`,
+        color: badgeTone === "danger" ? CF.danger : badgeTone === "success" ? CF.success : CF.accent,
+        fontSize: "10px",
+        fontWeight: "600",
+        fontFamily: CF.mono,
+        padding: "1px 6px",
+        borderRadius: "4px",
+        whiteSpace: "nowrap"
+      }}>
         {badge}
       </span>
     ) : count !== undefined ? (
-      <span style={{ color: "#71717a", fontSize: "11px" }}>
+      <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>
         {Number(count).toLocaleString()}
       </span>
     ) : null}
   </button>
 );
 
-const StatCard = ({ title, value, subtitle, icon, bg }) => (
-  <div style={{ background: "#18181b", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", padding: "20px", display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
-    <div>
-      <div style={{ color: "#71717a", fontSize: "12px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "6px" }}>{title}</div>
-      <div style={{ color: "#f4f4f5", fontSize: "26px", fontWeight: "800", letterSpacing: "-0.5px" }}>{value}</div>
-      {subtitle && <div style={{ color: "#a1a1aa", fontSize: "12px", marginTop: "4px" }}>{subtitle}</div>}
+const StatCard = ({ title, value, subtitle, icon }) => (
+  <div style={{ background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, borderRadius: "6px", padding: "16px 18px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+      <div style={{ color: CF.textSecondary, fontSize: "11px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.05em" }}>{title}</div>
+      {icon && <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>}
     </div>
-    <div style={{ background: bg, padding: "10px", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>
+    <div style={{ color: CF.textPrimary, fontSize: "24px", fontWeight: "600", letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{value}</div>
+    {subtitle && <div style={{ color: CF.textMuted, fontSize: "12px", fontVariantNumeric: "tabular-nums" }}>{subtitle}</div>}
   </div>
 );
 
@@ -4272,68 +4136,68 @@ const StorageRow = ({ name, count, total, color }) => {
   const pct = Math.max(1, ((count / total) * 100).toFixed(1));
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "3px" }}>
-        <span style={{ color: "#f4f4f5", fontWeight: "600" }}>{name}</span>
-        <span style={{ color: "#71717a" }}>{count.toLocaleString()} ({pct}%)</span>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "4px" }}>
+        <span style={{ color: CF.textPrimary, fontWeight: "500" }}>{name}</span>
+        <span style={{ color: CF.textMuted, fontFamily: CF.mono }}>{count.toLocaleString()} ({pct}%)</span>
       </div>
-      <div style={{ height: "6px", background: "#27272a", borderRadius: "3px", overflow: "hidden" }}>
-        <div style={{ width: `${pct}%`, height: "100%", background: color, borderRadius: "3px" }} />
+      <div style={{ height: "5px", background: CF.bgCanvas, border: `1px solid ${CF.borderSubtle}`, borderRadius: "3px", overflow: "hidden" }}>
+        <div style={{ width: `${pct}%`, height: "100%", background: color, borderRadius: "2px" }} />
       </div>
     </div>
   );
 };
 
 const EngagementCard = ({ title, count, icon }) => (
-  <div style={{ background: "#27272a", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "8px", padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+  <div style={{ background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, borderRadius: "6px", padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
     <div>
-      <div style={{ fontSize: "11px", color: "#71717a" }}>{title}</div>
-      <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5", marginTop: "2px" }}>{count.toLocaleString()}</div>
+      <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500" }}>{title}</div>
+      <div style={{ fontSize: "15px", fontWeight: "600", color: CF.textPrimary, marginTop: "2px", fontFamily: CF.mono, fontVariantNumeric: "tabular-nums" }}>{count.toLocaleString()}</div>
     </div>
     {icon}
   </div>
 );
 
 // -------------------------------------------------------------
-// Executive Calm Dark Styles
+// Enterprise Cloudflare Dark Styles
 // -------------------------------------------------------------
-const dashboardContainerStyle = { display: "flex", height: "100%", maxHeight: "100%", width: "100vw", background: "#09090b", color: "#f4f4f5", position: "fixed", zIndex: 999999, top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden", fontFamily: "system-ui, -apple-system, sans-serif" };
-const sidebarStyle = { width: "260px", height: "100%", background: "#09090b", borderRight: "1px solid rgba(255,255,255,0.06)", padding: "24px 18px", display: "flex", flexDirection: "column", justifyContent: "space-between", flexShrink: 0, overflowY: "auto" };
-const logoStyle = { margin: 0, fontSize: "18px", fontWeight: "900", letterSpacing: "-0.5px", color: "#f4f4f5" };
+const dashboardContainerStyle = { display: "flex", height: "100%", maxHeight: "100%", width: "100vw", background: CF.bgCanvas, color: CF.textPrimary, position: "fixed", zIndex: 999999, top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden", fontFamily: CF.sans };
+const sidebarStyle = { width: "248px", height: "100%", background: CF.bgSurface, borderRight: `1px solid ${CF.borderSubtle}`, padding: "18px 14px", display: "flex", flexDirection: "column", justifyContent: "space-between", flexShrink: 0, overflowY: "auto" };
+const logoStyle = { margin: 0, fontSize: "14px", fontWeight: "600", letterSpacing: "-0.01em", color: CF.textPrimary };
 const mainContentStyle = { flex: 1, display: "flex", flexDirection: "column", height: "100%", maxHeight: "100%", minHeight: 0, minWidth: 0, width: "100%", position: "relative", overflow: "hidden" };
-const topBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "18px 30px", borderBottom: "1px solid rgba(255,255,255,0.06)", background: "#09090b", minWidth: 0, flexShrink: 0 };
-const contentAreaStyle = { flex: 1, height: "100%", minHeight: 0, minWidth: 0, width: "100%", overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y", padding: "30px", background: "#09090b" };
-const gridStatsStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "16px" };
-const cardContainerStyle = { background: "#18181b", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", padding: "22px" };
-const tableContainerStyle = { background: "#18181b", border: "1px solid rgba(255,255,255,0.06)", borderRadius: "14px", overflow: "hidden", position: "relative" };
-const tableNavBtnStyle = { background: "#27272a", border: "1px solid rgba(255,255,255,0.08)", color: "#f4f4f5", padding: "5px 8px", borderRadius: "6px", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", transition: "all 0.15s ease" };
-const tableStyle = { width: "100%", borderCollapse: "collapse" };
-const thStyle = { textAlign: "left", padding: "14px 18px", color: "#71717a", fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", borderBottom: "1px solid rgba(255,255,255,0.06)", userSelect: "none", whiteSpace: "nowrap" };
-const trStyle = { borderBottom: "1px solid rgba(255,255,255,0.04)" };
-const tdStyle = { padding: "12px 18px", fontSize: "13px", color: "#f4f4f5" };
-const badgeStyle = { padding: "2px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: "700" };
-const premiumBadge = { ...badgeStyle, background: "rgba(244, 63, 94, 0.12)", color: "#f43f5e" };
-const freeBadge = { ...badgeStyle, background: "#27272a", color: "#a1a1aa" };
-const approvedBadge = { ...badgeStyle, background: "rgba(52, 211, 153, 0.12)", color: "#34d399" };
-const waitingBadge = { ...badgeStyle, background: "rgba(251, 191, 36, 0.12)", color: "#fbbf24" };
-const pendingBadgeStyle = { ...badgeStyle, background: "#27272a", color: "#a1a1aa" };
-const iconBtnStyle = { background: "#27272a", border: "none", color: "#f4f4f5", padding: "6px", borderRadius: "6px", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" };
-const reportActionBtn = { border: "1px solid", borderRadius: "6px", padding: "4px 8px", fontSize: "11px", fontWeight: "700", cursor: "pointer" };
-const searchBarStyle = { display: "flex", alignItems: "center", gap: "8px", background: "#18181b", border: "1px solid rgba(255,255,255,0.08)", padding: "7px 12px", borderRadius: "8px", width: "300px" };
-const searchInputStyle = { background: "transparent", border: "none", color: "#f4f4f5", outline: "none", width: "100%", fontSize: "13px" };
-const logoutBtnStyle = { display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", background: "#18181b", color: "#a1a1aa", border: "1px solid rgba(255,255,255,0.06)", padding: "10px", borderRadius: "8px", fontWeight: "600", fontSize: "13px", cursor: "pointer", width: "100%" };
-const refreshBtnStyle = { display: "flex", alignItems: "center", gap: "6px", background: "#18181b", border: "1px solid rgba(255,255,255,0.08)", color: "#f4f4f5", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "600" };
-const uploadBtnStyle = { display: "flex", alignItems: "center", gap: "6px", background: "#f43f5e", color: "#d4d4d8", border: "none", padding: "8px 14px", borderRadius: "8px", cursor: "pointer", fontSize: "13px", fontWeight: "700" };
-const centerFlex = { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "300px" };
-const errorScreenStyle = { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100dvh", width: "100vw", background: "#09090b", color: "#f43f5e", position: "absolute", zIndex: 999999, top: 0, left: 0 };
-const goBackBtnStyle = { background: "#f4f4f5", color: "#09090b", padding: "10px 24px", borderRadius: "8px", border: "none", fontWeight: "700", cursor: "pointer", fontSize: "14px" };
-const modalOverlayStyle = { position: "fixed", inset: 0, background: "rgba(0,0,0,0.85)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 999999 };
-const modalBoxStyle = { background: "#18181b", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "14px", padding: "22px", width: "100%", maxWidth: "420px", margin: "0 15px", boxShadow: "0 10px 40px rgba(0,0,0,0.9)" };
-const modalHeaderStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px" };
-const inputGroupStyle = { display: "flex", flexDirection: "column", gap: "5px", marginBottom: "14px" };
-const labelStyle = { fontSize: "11px", color: "#a1a1aa", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px" };
-const formInputStyle = { background: "#27272a", border: "1px solid rgba(255,255,255,0.08)", padding: "10px", borderRadius: "8px", color: "#f4f4f5", fontSize: "13px", outline: "none" };
-const saveBtnStyle = { width: "100%", background: "#f43f5e", color: "#d4d4d8", border: "none", padding: "11px", borderRadius: "8px", fontWeight: "700", fontSize: "14px", cursor: "pointer", marginTop: "8px" };
-const paginationStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 18px", background: "#18181b", borderTop: "1px solid rgba(255,255,255,0.06)" };
-const pageBtnStyle = { background: "#27272a", border: "none", color: "#f4f4f5", padding: "5px 14px", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" };
-const pageBtnDisabledStyle = { ...pageBtnStyle, opacity: 0.3, cursor: "not-allowed" };
-const pageTextStyle = { fontSize: "12px", color: "#71717a", fontWeight: "600" };
+const topBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 24px", borderBottom: `1px solid ${CF.borderSubtle}`, background: CF.bgSurface, minWidth: 0, flexShrink: 0, gap: "12px" };
+const contentAreaStyle = { flex: 1, height: "100%", minHeight: 0, minWidth: 0, width: "100%", overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y", padding: "24px", background: CF.bgCanvas };
+const gridStatsStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" };
+const cardContainerStyle = cfStyles.card;
+const tableContainerStyle = cfStyles.tableContainer;
+const tableNavBtnStyle = { ...cfStyles.iconBtn, width: "28px", height: "28px" };
+const tableStyle = cfStyles.table;
+const thStyle = cfStyles.th;
+const trStyle = cfStyles.tr;
+const tdStyle = cfStyles.td;
+const badgeStyle = cfStyles.pillBase;
+const premiumBadge = cfBadgeStyle("accent");
+const freeBadge = cfBadgeStyle("neutral");
+const approvedBadge = cfBadgeStyle("success");
+const waitingBadge = cfBadgeStyle("warning");
+const pendingBadgeStyle = cfBadgeStyle("neutral");
+const iconBtnStyle = cfStyles.iconBtn;
+const reportActionBtn = { border: "1px solid", borderRadius: "6px", padding: "5px 9px", fontSize: "11px", fontWeight: "600", cursor: "pointer" };
+const searchBarStyle = { display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, padding: "6px 10px", borderRadius: "6px", width: "260px", marginLeft: "auto" };
+const searchInputStyle = { background: "transparent", border: "none", color: CF.textPrimary, outline: "none", width: "100%", fontSize: "12px" };
+const logoutBtnStyle = { ...cfStyles.btnSecondary, width: "100%" };
+const refreshBtnStyle = cfStyles.btnSecondary;
+const uploadBtnStyle = cfStyles.btnPrimary;
+const centerFlex = { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "260px" };
+const errorScreenStyle = { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100dvh", width: "100vw", background: CF.bgCanvas, color: CF.textPrimary, position: "absolute", zIndex: 999999, top: 0, left: 0 };
+const goBackBtnStyle = cfStyles.btnPrimary;
+const modalOverlayStyle = cfStyles.modalOverlay;
+const modalBoxStyle = cfStyles.modalBox;
+const modalHeaderStyle = cfStyles.modalHeader;
+const inputGroupStyle = { display: "flex", flexDirection: "column", gap: "6px", marginBottom: "14px" };
+const labelStyle = { fontSize: "11px", color: CF.textSecondary, fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.05em" };
+const formInputStyle = cfStyles.input;
+const saveBtnStyle = { ...cfStyles.btnPrimary, width: "100%", padding: "10px 14px", marginTop: "6px" };
+const paginationStyle = cfStyles.paginationBar;
+const pageBtnStyle = cfStyles.pageBtn;
+const pageBtnDisabledStyle = cfStyles.pageBtnDisabled;
+const pageTextStyle = { fontSize: "12px", color: CF.textMuted, fontWeight: "500" };

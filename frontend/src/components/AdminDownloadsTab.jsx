@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
+import { CF, cfStyles, cfBadgeStyle, CfStatusPill, cfCategoryBadgeStyle } from "./adminTheme";
 
 export default function AdminDownloadsTab({ overviewStats }) {
   const [downloads, setDownloads] = useState([]);
@@ -146,136 +147,108 @@ export default function AdminDownloadsTab({ overviewStats }) {
   const categories = ["all", "baddies", "premium", "knacks", "hotties", "amateurs", "college", "shots"];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-      
-      {/* 🟢 1. Header Section */}
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      {/* Header Section */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "16px" }}>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div style={{ width: "36px", height: "36px", borderRadius: "10px", background: "rgba(225, 29, 72, 0.15)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <Download size={20} color="#f43f5e" />
-            </div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: "19px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.5px" }}>
-                Video Download Intelligence & Audit Center
-              </h2>
-              <p style={{ margin: "2px 0 0 0", fontSize: "13px", color: "#a1a1aa" }}>
-                Comprehensive tracking of who downloaded what video, exact timestamps, geo-location, IP addresses, and client device signatures.
-              </p>
-            </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <div style={{ width: "32px", height: "32px", borderRadius: "6px", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <Download size={16} color={CF.accent} />
+          </div>
+          <div>
+            <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
+              Download Intelligence & Audit Log
+            </h2>
+            <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: CF.textMuted }}>
+              Track authenticated downloads, watermarked R2 drops, geo-location metadata, and client signatures.
+            </p>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <button 
-            onClick={fetchDownloads} 
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <button
+            onClick={fetchDownloads}
             disabled={loading}
             style={actionBtnStyle}
             title="Refresh logs"
           >
-            <RefreshCw size={14} className={loading ? "spin-animation" : ""} />
+            <RefreshCw size={13} className={loading ? "spin-animation" : ""} />
             <span>Refresh</span>
           </button>
 
-          <button 
-            onClick={handleExportCSV} 
-            style={{ ...actionBtnStyle, background: "rgba(56, 189, 248, 0.12)", color: "#38bdf8", borderColor: "rgba(56, 189, 248, 0.25)" }}
+          <button
+            onClick={handleExportCSV}
+            style={{ ...cfStyles.btnPrimary, padding: "7px 12px" }}
             title="Export filtered records to CSV"
           >
-            <FileDown size={14} />
+            <FileDown size={13} />
             <span>Export CSV</span>
           </button>
         </div>
       </div>
 
-      {/* 🟢 2. KPI Summary Cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px" }}>
+      {/* KPI Summary Cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
         <div style={kpiCardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div>
-              <span style={kpiLabelStyle}>Total Platform Downloads</span>
-              <div style={kpiValueStyle}>{(stats?.total_downloads || 0).toLocaleString()}</div>
-            </div>
-            <div style={{ ...kpiIconBoxStyle, background: "rgba(244, 63, 94, 0.14)" }}>
-              <Download size={20} color="#f43f5e" />
-            </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={kpiLabelStyle}>Total Downloads</span>
+            <Download size={15} color={CF.textMuted} />
           </div>
-          <div style={kpiSubtextStyle}>
-            All-time completed & initiated video drops
-          </div>
+          <div style={kpiValueStyle}>{(stats?.total_downloads || 0).toLocaleString()}</div>
+          <div style={kpiSubtextStyle}>All-time completed & initiated drops</div>
         </div>
 
         <div style={kpiCardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div>
-              <span style={kpiLabelStyle}>Past 24 Hours</span>
-              <div style={{ ...kpiValueStyle, color: "#34d399" }}>
-                +{(stats?.today_downloads || 0).toLocaleString()}
-              </div>
-            </div>
-            <div style={{ ...kpiIconBoxStyle, background: "rgba(52, 211, 153, 0.14)" }}>
-              <TrendingUp size={20} color="#34d399" />
-            </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={kpiLabelStyle}>Past 24 Hours</span>
+            <TrendingUp size={15} color={CF.accent} />
           </div>
-          <div style={kpiSubtextStyle}>
-            Active downloads in the last 24h cycle
+          <div style={{ ...kpiValueStyle, color: CF.accent }}>
+            +{(stats?.today_downloads || 0).toLocaleString()}
           </div>
+          <div style={kpiSubtextStyle}>Active downloads in the last 24h cycle</div>
         </div>
 
         <div style={kpiCardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div>
-              <span style={kpiLabelStyle}>Unique Downloader Users</span>
-              <div style={kpiValueStyle}>{(stats?.unique_users || 0).toLocaleString()}</div>
-            </div>
-            <div style={{ ...kpiIconBoxStyle, background: "rgba(168, 85, 247, 0.14)" }}>
-              <Users size={20} color="#a855f7" />
-            </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={kpiLabelStyle}>Unique Members</span>
+            <Users size={15} color={CF.textMuted} />
           </div>
-          <div style={kpiSubtextStyle}>
-            Verified registered members who downloaded
-          </div>
+          <div style={kpiValueStyle}>{(stats?.unique_users || 0).toLocaleString()}</div>
+          <div style={kpiSubtextStyle}>Verified accounts with download activity</div>
         </div>
 
         <div style={kpiCardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div>
-              <span style={kpiLabelStyle}>7-Day Velocity</span>
-              <div style={kpiValueStyle}>{(stats?.week_downloads || 0).toLocaleString()}</div>
-            </div>
-            <div style={{ ...kpiIconBoxStyle, background: "rgba(251, 191, 36, 0.14)" }}>
-              <Clock size={20} color="#fbbf24" />
-            </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={kpiLabelStyle}>7-Day Velocity</span>
+            <Clock size={15} color={CF.textMuted} />
           </div>
-          <div style={kpiSubtextStyle}>
-            Downloads across catalog in past 7 days
-          </div>
+          <div style={kpiValueStyle}>{(stats?.week_downloads || 0).toLocaleString()}</div>
+          <div style={kpiSubtextStyle}>Downloads across catalog in past 7 days</div>
         </div>
       </div>
 
-      {/* 🟢 3. Analytics Insight Widgets (Top Videos & Geographic Breakdown) */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "20px" }}>
-        
+      {/* Analytics Insight Widgets */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "16px" }}>
         {/* Widget A: Top Downloaded Videos */}
         <div style={cardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <Video size={18} color="#f43f5e" />
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
-                Top Downloaded Videos Leaderboard
+              <Video size={15} color={CF.accent} />
+              <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
+                Top Downloaded Videos
               </h3>
             </div>
-            <span style={{ fontSize: "12px", color: "#71717a" }}>Most Saved Offline</span>
+            <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>MOST SAVED</span>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {(!stats?.top_videos || stats.top_videos.length === 0) ? (
-              <div style={{ padding: "20px", textAlign: "center", color: "#71717a", fontSize: "13px" }}>
+              <div style={{ padding: "20px", textAlign: "center", color: CF.textMuted, fontSize: "13px" }}>
                 No video download records available yet.
               </div>
             ) : (
               stats.top_videos.map((vid, idx) => (
-                <div 
+                <div
                   key={vid.video_id || idx}
                   onClick={() => setSearchTerm(String(vid.video_message_id || vid.video_id))}
                   style={topVideoRowStyle}
@@ -283,24 +256,21 @@ export default function AdminDownloadsTab({ overviewStats }) {
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1, minWidth: 0 }}>
                     <div style={rankBadgeStyle}>#{idx + 1}</div>
-                    
-                    {/* Thumbnail */}
                     <div style={thumbBoxStyle}>
-                      <Video size={16} color="#71717a" />
+                      <Video size={14} color={CF.textMuted} />
                     </div>
-
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5" }}>
-                          ID #{vid.video_message_id || vid.video_id}
+                        <span style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
+                          #{vid.video_message_id || vid.video_id}
                         </span>
                         {vid.video_category && (
-                          <span style={getCategoryBadge(vid.video_category)}>
+                          <span style={cfCategoryBadgeStyle(vid.video_category)}>
                             {vid.video_category}
                           </span>
                         )}
                       </div>
-                      <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#a1a1aa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: CF.textSecondary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {vid.video_caption || "Untitled drop"}
                       </p>
                     </div>
@@ -308,7 +278,7 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
                   <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                     <div style={downloadCountBadgeStyle}>
-                      <Download size={12} color="#f43f5e" />
+                      <Download size={11} color={CF.accent} />
                       <span>{Number(vid.download_count).toLocaleString()}</span>
                     </div>
                   </div>
@@ -320,18 +290,18 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
         {/* Widget B: Geographic & Device Signatures */}
         <div style={cardStyle}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <Globe size={18} color="#38bdf8" />
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+              <Globe size={15} color={CF.textSecondary} />
+              <h3 style={{ margin: 0, fontSize: "14px", fontWeight: "600", color: CF.textPrimary }}>
                 Geographic & Device Signatures
               </h3>
             </div>
-            <span style={{ fontSize: "12px", color: "#71717a" }}>Client Telemetry</span>
+            <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>TELEMETRY</span>
           </div>
 
           {/* Device Badges */}
-          <div style={{ display: "flex", gap: "8px", marginBottom: "16px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "14px", flexWrap: "wrap" }}>
             {(stats?.device_breakdown || []).map(dev => {
               const total = stats?.total_downloads || 1;
               const pct = ((dev.count / total) * 100).toFixed(0);
@@ -341,11 +311,11 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
               return (
                 <div key={dev.device_type} style={devicePillStyle}>
-                  <Icon size={14} color="#a1a1aa" />
-                  <span style={{ textTransform: "capitalize", color: "#f4f4f5", fontWeight: "600", fontSize: "12px" }}>
+                  <Icon size={13} color={CF.textMuted} />
+                  <span style={{ textTransform: "capitalize", color: CF.textPrimary, fontWeight: "600", fontSize: "12px" }}>
                     {dev.device_type}
                   </span>
-                  <span style={{ color: "#71717a", fontSize: "11px" }}>
+                  <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>
                     {dev.count} ({pct}%)
                   </span>
                 </div>
@@ -354,9 +324,9 @@ export default function AdminDownloadsTab({ overviewStats }) {
           </div>
 
           {/* Countries list */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "9px" }}>
             {(!stats?.top_countries || stats.top_countries.length === 0) ? (
-              <div style={{ padding: "20px", textAlign: "center", color: "#71717a", fontSize: "13px" }}>
+              <div style={{ padding: "20px", textAlign: "center", color: CF.textMuted, fontSize: "13px" }}>
                 No location signatures captured yet.
               </div>
             ) : (
@@ -367,12 +337,12 @@ export default function AdminDownloadsTab({ overviewStats }) {
                 return (
                   <div key={c.country_code} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px" }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: "6px", color: "#f4f4f5", fontWeight: "600" }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: "6px", color: CF.textPrimary, fontWeight: "500" }}>
                         <span>{getFlagEmoji(c.country_code)}</span>
                         <span>{c.country_name || c.country_code}</span>
                       </span>
-                      <span style={{ color: "#a1a1aa", fontVariantNumeric: "tabular-nums" }}>
-                        {c.count} downloads ({pct}%)
+                      <span style={{ color: CF.textSecondary, fontFamily: CF.mono, fontVariantNumeric: "tabular-nums" }}>
+                        {c.count} ({pct}%)
                       </span>
                     </div>
 
@@ -385,15 +355,13 @@ export default function AdminDownloadsTab({ overviewStats }) {
             )}
           </div>
         </div>
-
       </div>
 
-      {/* 🟢 4. Filters & Search Control Bar */}
+      {/* Filters & Search Control Bar */}
       <div style={filterContainerStyle}>
-        {/* Search */}
         <div style={searchBoxStyle}>
-          <Search size={16} color="#71717a" />
-          <input 
+          <Search size={14} color={CF.textMuted} />
+          <input
             type="text"
             placeholder="Search by username, email, video ID, caption, country, or IP..."
             value={searchTerm}
@@ -401,15 +369,14 @@ export default function AdminDownloadsTab({ overviewStats }) {
             style={inputStyle}
           />
           {searchTerm && (
-            <X size={15} color="#71717a" style={{ cursor: "pointer" }} onClick={() => setSearchTerm("")} />
+            <X size={13} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => setSearchTerm("")} />
           )}
         </div>
 
-        {/* Category Filter */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={filterLabelStyle}>Category:</span>
-          <select 
-            value={categoryFilter} 
+          <select
+            value={categoryFilter}
             onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }}
             style={selectStyle}
           >
@@ -421,11 +388,10 @@ export default function AdminDownloadsTab({ overviewStats }) {
           </select>
         </div>
 
-        {/* Timeframe Filter */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={filterLabelStyle}>Timeframe:</span>
-          <select 
-            value={timeframeFilter} 
+          <select
+            value={timeframeFilter}
             onChange={(e) => { setTimeframeFilter(e.target.value); setPage(1); }}
             style={selectStyle}
           >
@@ -436,11 +402,10 @@ export default function AdminDownloadsTab({ overviewStats }) {
           </select>
         </div>
 
-        {/* Device Filter */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={filterLabelStyle}>Device:</span>
-          <select 
-            value={deviceFilter} 
+          <select
+            value={deviceFilter}
             onChange={(e) => { setDeviceFilter(e.target.value); setPage(1); }}
             style={selectStyle}
           >
@@ -452,33 +417,33 @@ export default function AdminDownloadsTab({ overviewStats }) {
         </div>
       </div>
 
-      {/* 🟢 5. Comprehensive Audit Table */}
+      {/* Comprehensive Audit Table */}
       <div style={tableCardStyle}>
         <div style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
-          <table style={tableStyle}>
+          <table className="cf-table" style={tableStyle}>
             <thead>
               <tr>
-                <th style={thStyle}>Downloader (WHO)</th>
-                <th style={thStyle}>Video Dropped (WHAT)</th>
-                <th style={thStyle}>Location (WHERE)</th>
-                <th style={thStyle}>Device & Client (HOW)</th>
-                <th style={thStyle}>Timestamp (WHEN)</th>
+                <th style={thStyle}>Downloader</th>
+                <th style={thStyle}>Video Dropped</th>
+                <th style={thStyle}>Location / IP</th>
+                <th style={thStyle}>Client Device</th>
+                <th style={thStyle}>Timestamp</th>
                 <th style={{ ...thStyle, textAlign: "right" }}>Inspect</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} style={{ padding: "40px", textAlign: "center", color: "#a1a1aa" }}>
+                  <td colSpan={6} style={{ padding: "36px", textAlign: "center", color: CF.textSecondary }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
-                      <RefreshCw size={18} className="spin-animation" color="#f43f5e" />
-                      <span>Loading download intelligence...</span>
+                      <RefreshCw size={16} className="spin-animation" color={CF.accent} />
+                      <span>Loading download telemetry...</span>
                     </div>
                   </td>
                 </tr>
               ) : downloads.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ padding: "40px", textAlign: "center", color: "#71717a" }}>
+                  <td colSpan={6} style={{ padding: "36px", textAlign: "center", color: CF.textMuted }}>
                     No download audit records found matching your filters.
                   </td>
                 </tr>
@@ -491,29 +456,28 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
                   return (
                     <tr key={d.id} style={trStyle}>
-                      
                       {/* 1. Downloader Info */}
                       <td style={tdStyle}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                          <img 
-                            src={d.user_avatar || "/assets/default-avatar.png"} 
+                          <img
+                            src={d.user_avatar || "/assets/default-avatar.png"}
                             alt={d.username}
-                            style={{ width: "34px", height: "34px", borderRadius: "50%", objectFit: "cover", background: "#27272a" }}
+                            style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}` }}
                             onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                           />
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                              <span style={{ fontWeight: "700", color: "#f4f4f5", fontSize: "13px" }}>
+                              <span style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>
                                 {d.username}
                               </span>
                               {d.user_role === "admin" && (
-                                <span style={adminRoleBadge}>Admin</span>
+                                <CfStatusPill tone="danger" label="Admin" />
                               )}
                               {d.user_is_premium && (
-                                <span style={vipRoleBadge}>VIP</span>
+                                <CfStatusPill tone="accent" label="VIP" />
                               )}
                             </div>
-                            <span style={{ fontSize: "11px", color: "#71717a", display: "block" }}>
+                            <span style={{ fontSize: "11px", color: CF.textMuted, display: "block", fontFamily: CF.mono }}>
                               {d.user_email || `User #${d.user_id}`}
                             </span>
                           </div>
@@ -525,27 +489,25 @@ export default function AdminDownloadsTab({ overviewStats }) {
                         <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", maxWidth: "280px" }}>
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                              <span style={{ fontWeight: "700", color: "#38bdf8", fontSize: "12px" }}>
+                              <span style={{ fontWeight: "600", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}>
                                 #{d.video_message_id || d.video_id}
                               </span>
                               {d.video_category && (
-                                <span style={getCategoryBadge(d.video_category)}>
+                                <span style={cfCategoryBadgeStyle(d.video_category)}>
                                   {d.video_category}
                                 </span>
                               )}
                               {d.is_watermarked && (
-                                <span style={watermarkBadgeStyle} title="Watermarked with naijahomemade.com">
-                                  Watermarked
-                                </span>
+                                <CfStatusPill tone="success" label="Watermarked" />
                               )}
                             </div>
 
-                            <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: "#e4e4e7", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: CF.textSecondary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                               {d.video_caption || "Untitled drop"}
                             </p>
 
                             {d.uploader_username && (
-                              <span style={{ fontSize: "11px", color: "#71717a" }}>
+                              <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                                 Creator: @{d.uploader_username}
                               </span>
                             )}
@@ -558,21 +520,21 @@ export default function AdminDownloadsTab({ overviewStats }) {
                         <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                             <span style={{ fontSize: "14px" }}>{flag}</span>
-                            <span style={{ fontSize: "12px", fontWeight: "600", color: "#f4f4f5" }}>
+                            <span style={{ fontSize: "12px", fontWeight: "500", color: CF.textPrimary }}>
                               {d.country_name || d.country_code || "Unknown"}
                             </span>
                             {d.city && (
-                              <span style={{ fontSize: "11px", color: "#a1a1aa" }}>• {d.city}</span>
+                              <span style={{ fontSize: "11px", color: CF.textMuted }}>• {d.city}</span>
                             )}
                           </div>
 
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{ fontSize: "11px", color: "#71717a", fontFamily: "monospace" }}>
+                            <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                               {d.ip_address}
                             </span>
-                            <button 
-                              onClick={() => handleCopy(d.ip_address, d.id)} 
-                              style={{ background: "transparent", border: "none", cursor: "pointer", padding: "1px", color: copiedIp === d.id ? "#34d399" : "#71717a" }}
+                            <button
+                              onClick={() => handleCopy(d.ip_address, d.id)}
+                              style={{ background: "transparent", border: "none", cursor: "pointer", padding: "1px", color: copiedIp === d.id ? CF.success : CF.textMuted }}
                               title="Copy IP Address"
                             >
                               {copiedIp === d.id ? <Check size={11} /> : <Copy size={11} />}
@@ -584,15 +546,15 @@ export default function AdminDownloadsTab({ overviewStats }) {
                       {/* 4. Client & Device Signature */}
                       <td style={tdStyle}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <div style={{ width: "28px", height: "28px", borderRadius: "6px", background: "#27272a", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                            <DeviceIcon size={14} color="#f43f5e" />
+                          <div style={{ width: "26px", height: "26px", borderRadius: "6px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                            <DeviceIcon size={13} color={CF.textMuted} />
                           </div>
 
                           <div style={{ display: "flex", flexDirection: "column" }}>
-                            <span style={{ fontSize: "12px", fontWeight: "600", color: "#f4f4f5", textTransform: "capitalize" }}>
+                            <span style={{ fontSize: "12px", fontWeight: "500", color: CF.textPrimary, textTransform: "capitalize" }}>
                               {d.device_type} • {d.os}
                             </span>
-                            <span style={{ fontSize: "11px", color: "#71717a" }}>
+                            <span style={{ fontSize: "11px", color: CF.textMuted }}>
                               {d.browser}
                             </span>
                           </div>
@@ -601,11 +563,11 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
                       {/* 5. Timestamp */}
                       <td style={tdStyle}>
-                        <div style={{ display: "flex", flexDirection: "column" }}>
-                          <span style={{ fontSize: "12px", fontWeight: "600", color: "#f4f4f5" }}>
+                        <div style={{ display: "flex", flexDirection: "column", fontFamily: CF.mono }}>
+                          <span style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary }}>
                             {timeAgo(d.downloaded_at)}
                           </span>
-                          <span style={{ fontSize: "11px", color: "#71717a" }}>
+                          <span style={{ fontSize: "11px", color: CF.textMuted }}>
                             {new Date(d.downloaded_at).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                           </span>
                         </div>
@@ -613,16 +575,15 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
                       {/* 6. Inspect Action */}
                       <td style={{ ...tdStyle, textAlign: "right" }}>
-                        <button 
-                          onClick={() => setSelectedItem(d)} 
+                        <button
+                          onClick={() => setSelectedItem(d)}
                           style={inspectBtnStyle}
-                          title="View complete download payload & user-agent inspection"
+                          title="Inspect telemetry & user-agent payload"
                         >
                           <Eye size={13} />
                           <span>Inspect</span>
                         </button>
                       </td>
-
                     </tr>
                   );
                 })
@@ -633,65 +594,65 @@ export default function AdminDownloadsTab({ overviewStats }) {
 
         {/* Pagination Bar */}
         <div style={paginationBarStyle}>
-          <div style={{ fontSize: "12px", color: "#a1a1aa" }}>
-            Showing {downloads.length > 0 ? (pagination.page - 1) * pagination.limit + 1 : 0} - {Math.min(pagination.total, pagination.page * pagination.limit)} of {pagination.total.toLocaleString()} downloads
+          <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
+            Showing {downloads.length > 0 ? (pagination.page - 1) * pagination.limit + 1 : 0}–{Math.min(pagination.total, pagination.page * pagination.limit)} of {pagination.total.toLocaleString()} downloads
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <button 
-              onClick={() => setPage(1)} 
+          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+            <button
+              onClick={() => setPage(1)}
               disabled={pagination.page <= 1}
               style={pageBtnStyle}
             >
-              <ChevronsLeft size={14} />
+              <ChevronsLeft size={13} />
             </button>
-            <button 
-              onClick={() => setPage(p => Math.max(1, p - 1))} 
+            <button
+              onClick={() => setPage(p => Math.max(1, p - 1))}
               disabled={pagination.page <= 1}
               style={pageBtnStyle}
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={13} />
             </button>
-            
-            <span style={{ fontSize: "12px", color: "#f4f4f5", padding: "0 8px" }}>
-              Page {pagination.page} of {pagination.totalPages}
+
+            <span style={{ fontSize: "12px", color: CF.textPrimary, fontFamily: CF.mono, padding: "0 8px" }}>
+              {pagination.page} / {pagination.totalPages}
             </span>
 
-            <button 
-              onClick={() => setPage(p => Math.min(pagination.totalPages, p + 1))} 
+            <button
+              onClick={() => setPage(p => Math.min(pagination.totalPages, p + 1))}
               disabled={pagination.page >= pagination.totalPages}
               style={pageBtnStyle}
             >
-              <ChevronRight size={14} />
+              <ChevronRight size={13} />
             </button>
-            <button 
-              onClick={() => setPage(pagination.totalPages)} 
+            <button
+              onClick={() => setPage(pagination.totalPages)}
               disabled={pagination.page >= pagination.totalPages}
               style={pageBtnStyle}
             >
-              <ChevronsRight size={14} />
+              <ChevronsRight size={13} />
             </button>
           </div>
         </div>
       </div>
 
-      {/* 🟢 6. Inspection Modal (Deep telemetry inspector) */}
+      {/* Inspection Modal */}
       {selectedItem && (
         <div style={modalOverlayStyle} onClick={() => setSelectedItem(null)}>
           <div style={modalContentStyle} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px" }}>
+            <div style={{ ...cfStyles.modalHeader, marginBottom: "16px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <ShieldCheck size={18} color="#f43f5e" />
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
-                  Download Signature Inspection #{selectedItem.id}
+                <ShieldCheck size={16} color={CF.accent} />
+                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
+                  Download Signature #{selectedItem.id}
                 </h3>
               </div>
               <button onClick={() => setSelectedItem(null)} style={closeBtnStyle}>
-                <X size={16} />
+                <X size={15} />
               </button>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "14px", maxHeight: "70vh", overflowY: "auto" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px", maxHeight: "70vh", overflowY: "auto" }}>
               
               {/* Downloader Details */}
               <div style={modalSectionStyle}>
@@ -791,67 +752,40 @@ export default function AdminDownloadsTab({ overviewStats }) {
   );
 }
 
-// 🟢 Styles
-const cardStyle = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "14px",
-  padding: "20px"
-};
+// Enterprise Cloudflare Dark Styles
+const cardStyle = cfStyles.card;
 
-const actionBtnStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
-  padding: "8px 14px",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#f4f4f5",
-  borderRadius: "8px",
-  fontSize: "12px",
-  fontWeight: "700",
-  cursor: "pointer",
-  transition: "all 0.15s ease"
-};
+const actionBtnStyle = cfStyles.btnSecondary;
 
 const kpiCardStyle = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "14px",
-  padding: "18px 20px",
+  background: CF.bgSurface,
+  border: `1px solid ${CF.borderSubtle}`,
+  borderRadius: "6px",
+  padding: "16px 18px",
   display: "flex",
   flexDirection: "column",
-  gap: "8px"
+  gap: "6px"
 };
 
 const kpiLabelStyle = {
-  fontSize: "12px",
+  fontSize: "11px",
   fontWeight: "600",
-  color: "#a1a1aa",
+  color: CF.textSecondary,
   textTransform: "uppercase",
-  letterSpacing: "0.5px"
+  letterSpacing: "0.05em"
 };
 
 const kpiValueStyle = {
-  fontSize: "26px",
-  fontWeight: "800",
-  color: "#f4f4f5",
-  letterSpacing: "-0.5px",
-  marginTop: "4px"
-};
-
-const kpiIconBoxStyle = {
-  width: "38px",
-  height: "38px",
-  borderRadius: "10px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center"
+  fontSize: "24px",
+  fontWeight: "600",
+  color: CF.textPrimary,
+  letterSpacing: "-0.02em",
+  fontVariantNumeric: "tabular-nums"
 };
 
 const kpiSubtextStyle = {
-  fontSize: "11px",
-  color: "#71717a"
+  fontSize: "12px",
+  color: CF.textMuted
 };
 
 const topVideoRowStyle = {
@@ -859,25 +793,27 @@ const topVideoRowStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "8px 10px",
-  borderRadius: "8px",
-  background: "rgba(255, 255, 255, 0.02)",
-  border: "1px solid rgba(255, 255, 255, 0.04)",
+  borderRadius: "6px",
+  background: CF.bgElevated,
+  border: `1px solid ${CF.borderSubtle}`,
   cursor: "pointer",
-  transition: "background 0.15s ease"
+  transition: "border-color 0.12s ease"
 };
 
 const rankBadgeStyle = {
   fontSize: "11px",
-  fontWeight: "800",
-  color: "#71717a",
-  width: "20px"
+  fontWeight: "600",
+  fontFamily: CF.mono,
+  color: CF.textMuted,
+  width: "22px"
 };
 
 const thumbBoxStyle = {
-  width: "36px",
-  height: "36px",
-  borderRadius: "6px",
-  background: "#27272a",
+  width: "32px",
+  height: "32px",
+  borderRadius: "4px",
+  background: CF.bgCanvas,
+  border: `1px solid ${CF.borderStrong}`,
   display: "flex",
   alignItems: "center",
   justifyContent: "center"
@@ -887,36 +823,38 @@ const downloadCountBadgeStyle = {
   display: "flex",
   alignItems: "center",
   gap: "4px",
-  background: "rgba(244, 63, 94, 0.12)",
-  border: "1px solid rgba(244, 63, 94, 0.25)",
-  color: "#f43f5e",
+  background: CF.accentBg,
+  border: `1px solid ${CF.accentBorder}`,
+  color: CF.accent,
   padding: "3px 8px",
-  borderRadius: "6px",
+  borderRadius: "4px",
   fontSize: "11px",
-  fontWeight: "800"
+  fontWeight: "600",
+  fontFamily: CF.mono
 };
 
 const devicePillStyle = {
   display: "flex",
   alignItems: "center",
   gap: "6px",
-  background: "#27272a",
+  background: CF.bgElevated,
   padding: "5px 10px",
   borderRadius: "6px",
-  border: "1px solid rgba(255, 255, 255, 0.06)"
+  border: `1px solid ${CF.borderSubtle}`
 };
 
 const progressTrackStyle = {
-  height: "4px",
+  height: "5px",
   width: "100%",
-  background: "rgba(255, 255, 255, 0.08)",
-  borderRadius: "2px",
+  background: CF.bgCanvas,
+  border: `1px solid ${CF.borderSubtle}`,
+  borderRadius: "3px",
   overflow: "hidden"
 };
 
 const progressFillStyle = {
   height: "100%",
-  background: "linear-gradient(90deg, #38bdf8, #f43f5e)",
+  background: CF.accent,
   borderRadius: "2px",
   transition: "width 0.3s ease"
 };
@@ -926,9 +864,9 @@ const filterContainerStyle = {
   alignItems: "center",
   gap: "12px",
   flexWrap: "wrap",
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "12px",
+  background: CF.bgSurface,
+  border: `1px solid ${CF.borderSubtle}`,
+  borderRadius: "6px",
   padding: "12px 16px"
 };
 
@@ -936,10 +874,10 @@ const searchBoxStyle = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "8px",
-  padding: "6px 12px",
+  background: CF.bgElevated,
+  border: `1px solid ${CF.borderStrong}`,
+  borderRadius: "6px",
+  padding: "6px 10px",
   flex: 1,
   minWidth: "240px"
 };
@@ -948,190 +886,46 @@ const inputStyle = {
   background: "transparent",
   border: "none",
   outline: "none",
-  color: "#f4f4f5",
-  fontSize: "13px",
+  color: CF.textPrimary,
+  fontSize: "12px",
   width: "100%"
 };
 
 const filterLabelStyle = {
   fontSize: "12px",
-  color: "#a1a1aa",
-  fontWeight: "600"
+  color: CF.textSecondary,
+  fontWeight: "500"
 };
 
-const selectStyle = {
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#f4f4f5",
-  padding: "6px 10px",
-  borderRadius: "6px",
-  fontSize: "12px",
-  outline: "none",
-  cursor: "pointer"
-};
-
-const tableCardStyle = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "14px",
-  overflow: "hidden"
-};
-
-const tableStyle = {
-  width: "100%",
-  borderCollapse: "collapse",
-  minWidth: "900px"
-};
-
-const thStyle = {
-  textAlign: "left",
-  padding: "12px 16px",
-  color: "#71717a",
-  fontSize: "11px",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  whiteSpace: "nowrap"
-};
-
-const trStyle = {
-  borderBottom: "1px solid rgba(255, 255, 255, 0.04)",
-  transition: "background 0.15s ease"
-};
-
-const tdStyle = {
-  padding: "12px 16px",
-  fontSize: "13px",
-  color: "#f4f4f5",
-  verticalAlign: "middle"
-};
+const selectStyle = cfStyles.select;
+const tableCardStyle = cfStyles.tableContainer;
+const tableStyle = { ...cfStyles.table, minWidth: "900px" };
+const thStyle = cfStyles.th;
+const trStyle = cfStyles.tr;
+const tdStyle = cfStyles.td;
 
 const inspectBtnStyle = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: "4px",
-  padding: "4px 8px",
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "6px",
-  color: "#38bdf8",
-  fontSize: "11px",
-  fontWeight: "700",
-  cursor: "pointer",
-  transition: "all 0.15s ease"
+  ...cfStyles.btnSecondary,
+  padding: "4px 9px",
+  fontSize: "11px"
 };
 
-const paginationBarStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center",
-  padding: "12px 18px",
-  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-  flexWrap: "wrap",
-  gap: "12px"
-};
+const paginationBarStyle = cfStyles.paginationBar;
+const pageBtnStyle = cfStyles.pageBtn;
 
-const pageBtnStyle = {
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#f4f4f5",
-  padding: "5px 8px",
-  borderRadius: "6px",
-  cursor: "pointer",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center"
-};
-
-const adminRoleBadge = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "#f43f5e",
-  background: "rgba(244, 63, 94, 0.12)",
-  padding: "1px 5px",
-  borderRadius: "4px"
-};
-
-const vipRoleBadge = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "#fbbf24",
-  background: "rgba(251, 191, 36, 0.12)",
-  padding: "1px 5px",
-  borderRadius: "4px"
-};
-
-const watermarkBadgeStyle = {
-  fontSize: "10px",
-  fontWeight: "700",
-  color: "#34d399",
-  background: "rgba(52, 211, 153, 0.12)",
-  border: "1px solid rgba(52, 211, 153, 0.25)",
-  padding: "1px 5px",
-  borderRadius: "4px"
-};
-
-function getCategoryBadge(cat) {
-  const c = String(cat).toLowerCase();
-  const colors = {
-    premium: { color: "#f43f5e", bg: "rgba(244, 63, 94, 0.12)" },
-    baddies: { color: "#a855f7", bg: "rgba(168, 85, 247, 0.12)" },
-    knacks: { color: "#38bdf8", bg: "rgba(56, 189, 248, 0.12)" },
-    hotties: { color: "#fb923c", bg: "rgba(251, 146, 60, 0.12)" },
-    amateurs: { color: "#34d399", bg: "rgba(52, 211, 153, 0.12)" }
-  };
-  const theme = colors[c] || { color: "#a1a1aa", bg: "#27272a" };
-  return {
-    fontSize: "10px",
-    fontWeight: "800",
-    textTransform: "uppercase",
-    color: theme.color,
-    background: theme.bg,
-    padding: "1px 5px",
-    borderRadius: "4px"
-  };
-}
-
-// Modal styles
-const modalOverlayStyle = {
-  position: "fixed",
-  inset: 0,
-  backgroundColor: "rgba(0, 0, 0, 0.8)",
-  backdropFilter: "blur(8px)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  zIndex: 1000000,
-  padding: "16px"
-};
+const modalOverlayStyle = { ...cfStyles.modalOverlay, zIndex: 1000000 };
 
 const modalContentStyle = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  borderRadius: "16px",
-  padding: "24px",
-  width: "100%",
-  maxWidth: "600px",
-  boxShadow: "0 20px 40px rgba(0, 0, 0, 0.8)"
+  ...cfStyles.modalBox,
+  maxWidth: "600px"
 };
 
-const closeBtnStyle = {
-  background: "#27272a",
-  border: "none",
-  color: "#a1a1aa",
-  borderRadius: "6px",
-  width: "28px",
-  height: "28px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  cursor: "pointer"
-};
+const closeBtnStyle = cfStyles.iconBtn;
 
 const modalSectionStyle = {
-  background: "rgba(255, 255, 255, 0.02)",
-  border: "1px solid rgba(255, 255, 255, 0.05)",
-  borderRadius: "10px",
+  background: CF.bgElevated,
+  border: `1px solid ${CF.borderSubtle}`,
+  borderRadius: "6px",
   padding: "12px 14px",
   display: "flex",
   flexDirection: "column",
@@ -1140,10 +934,10 @@ const modalSectionStyle = {
 
 const modalSectionTitleStyle = {
   fontSize: "11px",
-  fontWeight: "800",
-  color: "#71717a",
+  fontWeight: "600",
+  color: CF.textMuted,
   textTransform: "uppercase",
-  letterSpacing: "0.5px",
+  letterSpacing: "0.05em",
   marginBottom: "4px"
 };
 
@@ -1156,12 +950,12 @@ const modalRowStyle = {
 };
 
 const modalFieldLabelStyle = {
-  color: "#a1a1aa",
+  color: CF.textSecondary,
   fontWeight: "500"
 };
 
 const modalFieldValueStyle = {
-  color: "#f4f4f5",
+  color: CF.textPrimary,
   fontWeight: "600",
   textAlign: "right"
 };
@@ -1169,12 +963,12 @@ const modalFieldValueStyle = {
 const uaBoxStyle = {
   marginTop: "4px",
   padding: "8px 10px",
-  background: "#09090b",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
+  background: CF.bgCanvas,
+  border: `1px solid ${CF.borderSubtle}`,
   borderRadius: "6px",
   fontSize: "11px",
-  color: "#a1a1aa",
-  fontFamily: "monospace",
+  color: CF.textSecondary,
+  fontFamily: CF.mono,
   wordBreak: "break-all",
   lineHeight: 1.4
 };

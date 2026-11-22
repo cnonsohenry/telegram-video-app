@@ -8,6 +8,7 @@ import {
 // 🟢 IMPORT YOUR CENTRAL CONFIG & UTILITIES
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
+import { CF, cfStyles, cfSegmentBtnStyle } from "./adminTheme";
 
 // Preset Creators & Channels aligned with forwarder tasks
 const PRESET_CREATORS = [
@@ -54,49 +55,47 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
         style={{
           width: "100%",
           boxSizing: "border-box",
-          background: "#1c1c1f",
-          border: isOpen ? "1px solid var(--primary-color, #e11d48)" : "1px solid #333338",
-          borderRadius: "12px",
-          padding: "10px 14px",
+          background: CF.bgElevated,
+          border: isOpen ? `1px solid ${CF.accent}` : `1px solid ${CF.borderStrong}`,
+          borderRadius: "6px",
+          padding: "9px 12px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
-          color: "#d4d4d8",
-          transition: "all 0.2s ease",
+          color: CF.textPrimary,
+          transition: "border-color 0.15s ease",
           textAlign: "left",
           outline: "none"
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, overflow: "hidden" }}>
           <div style={{
-            width: "32px",
-            height: "32px",
-            borderRadius: "50%",
-            background: selectedKey === "custom" 
-              ? "rgba(255, 165, 0, 0.2)" 
-              : "linear-gradient(135deg, rgba(225,29,72,0.4), rgba(255,255,255,0.05))",
-            border: selectedKey === "custom" ? "1px solid #ffa500" : "1px solid rgba(255,255,255,0.15)",
+            width: "30px",
+            height: "30px",
+            borderRadius: "6px",
+            background: selectedKey === "custom" ? CF.accentBg : CF.bgSurface,
+            border: selectedKey === "custom" ? `1px solid ${CF.accentBorder}` : `1px solid ${CF.borderStrong}`,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             flexShrink: 0,
-            fontSize: "14px"
+            fontSize: "13px"
           }}>
             {selectedKey === "custom" ? "⚙️" : (selectedCreator?.displayName?.charAt(0) || "👤")}
           </div>
           <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <span style={{ fontSize: "14px", fontWeight: "700", color: "#d4d4d8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "13px", fontWeight: "600", color: CF.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {selectedKey === "custom" ? "Custom Creator / Channel" : (selectedCreator?.displayName || "Select Creator")}
             </span>
-            <span style={{ fontSize: "11px", color: selectedKey === "custom" ? "#ffa500" : "#888", whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "11px", color: selectedKey === "custom" ? CF.accent : CF.textMuted, whiteSpace: "nowrap", fontFamily: CF.mono }}>
               {selectedKey === "custom" ? "Manual Attribution Override" : `@${selectedCreator?.username || "unassigned"}`}
             </span>
           </div>
         </div>
         <ChevronDown 
-          size={18} 
-          color="#aaa" 
+          size={16} 
+          color={CF.textMuted} 
           style={{ 
             transition: "transform 0.2s ease",
             transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
@@ -113,18 +112,17 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
           left: 0,
           right: 0,
           zIndex: 1000,
-          background: "#18181b",
-          border: "1px solid #33333a",
-          borderRadius: "14px",
-          boxShadow: "0 16px 36px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.05)",
-          backdropFilter: "blur(20px)",
+          background: CF.bgSurface,
+          border: `1px solid ${CF.borderStrong}`,
+          borderRadius: "8px",
+          boxShadow: "0 16px 36px rgba(0,0,0,0.8)",
           overflow: "hidden",
           animation: "dropdownFadeIn 0.15s ease-out"
         }}>
           {creators.length > 5 && (
-            <div style={{ padding: "8px 10px", borderBottom: "1px solid #28282c" }}>
+            <div style={{ padding: "8px 10px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
               <div style={{ position: "relative" }}>
-                <Search size={14} color="#777" style={{ position: "absolute", left: "10px", top: "9px" }} />
+                <Search size={13} color={CF.textMuted} style={{ position: "absolute", left: "10px", top: "9px" }} />
                 <input
                   type="text"
                   placeholder="Search creators..."
@@ -134,12 +132,12 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    background: "#222226",
-                    border: "1px solid #333338",
-                    borderRadius: "8px",
+                    background: CF.bgElevated,
+                    border: `1px solid ${CF.borderStrong}`,
+                    borderRadius: "6px",
                     padding: "6px 10px 6px 30px",
                     fontSize: "12px",
-                    color: "#d4d4d8",
+                    color: CF.textPrimary,
                     outline: "none"
                   }}
                 />
@@ -163,46 +161,46 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
                     alignItems: "center",
                     justifyContent: "space-between",
                     padding: "8px 10px",
-                    borderRadius: "8px",
+                    borderRadius: "6px",
                     cursor: "pointer",
-                    background: isSelected ? "rgba(225, 29, 72, 0.15)" : "transparent",
-                    color: isSelected ? "#d4d4d8" : "#a1a1aa",
-                    transition: "background 0.15s"
+                    background: isSelected ? CF.accentBg : "transparent",
+                    color: isSelected ? CF.textPrimary : CF.textSecondary,
+                    transition: "background 0.12s"
                   }}
-                  onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = "#242428"; }}
+                  onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = CF.bgHover; }}
                   onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.background = "transparent"; }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
                     <div style={{
-                      width: "28px",
-                      height: "28px",
-                      borderRadius: "50%",
-                      background: isSelected ? "var(--primary-color, #e11d48)" : "#2a2a2e",
-                      color: "#d4d4d8",
+                      width: "26px",
+                      height: "26px",
+                      borderRadius: "6px",
+                      background: isSelected ? CF.accent : CF.bgElevated,
+                      color: isSelected ? CF.accentTextOnFill : CF.textPrimary,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      fontSize: "12px",
+                      fontSize: "11px",
                       fontWeight: "700",
                       flexShrink: 0
                     }}>
                       {c.displayName?.charAt(0) || "👤"}
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-                      <span style={{ fontSize: "13px", fontWeight: isSelected ? "700" : "500", color: "#d4d4d8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ fontSize: "13px", fontWeight: isSelected ? "600" : "500", color: CF.textPrimary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {c.displayName}
                       </span>
-                      <span style={{ fontSize: "11px", color: isSelected ? "rgba(255,255,255,0.8)" : "#777" }}>
+                      <span style={{ fontSize: "11px", color: isSelected ? CF.accent : CF.textMuted, fontFamily: CF.mono }}>
                         @{c.username}
                       </span>
                     </div>
                   </div>
-                  {isSelected && <Check size={16} color="var(--primary-color, #e11d48)" style={{ flexShrink: 0, marginLeft: "8px" }} />}
+                  {isSelected && <Check size={15} color={CF.accent} style={{ flexShrink: 0, marginLeft: "8px" }} />}
                 </div>
               );
             })}
 
-            <div style={{ height: "1px", background: "#28282c", margin: "4px 0" }} />
+            <div style={{ height: "1px", background: CF.borderSubtle, margin: "4px 0" }} />
 
             <div
               onClick={() => {
@@ -215,39 +213,40 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
                 alignItems: "center",
                 justifyContent: "space-between",
                 padding: "8px 10px",
-                borderRadius: "8px",
+                borderRadius: "6px",
                 cursor: "pointer",
-                background: selectedKey === "custom" ? "rgba(255, 165, 0, 0.15)" : "transparent",
-                color: selectedKey === "custom" ? "#ffa500" : "#aaa",
-                transition: "background 0.15s"
+                background: selectedKey === "custom" ? CF.accentBg : "transparent",
+                color: selectedKey === "custom" ? CF.accent : CF.textSecondary,
+                transition: "background 0.12s"
               }}
-              onMouseEnter={(e) => { if (selectedKey !== "custom") e.currentTarget.style.background = "#242428"; }}
+              onMouseEnter={(e) => { if (selectedKey !== "custom") e.currentTarget.style.background = CF.bgHover; }}
               onMouseLeave={(e) => { if (selectedKey !== "custom") e.currentTarget.style.background = "transparent"; }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                 <div style={{
-                  width: "28px",
-                  height: "28px",
-                  borderRadius: "50%",
-                  background: "#2a2a2e",
+                  width: "26px",
+                  height: "26px",
+                  borderRadius: "6px",
+                  background: CF.bgElevated,
+                  border: `1px solid ${CF.borderStrong}`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   fontSize: "12px",
-                  color: "#ffa500"
+                  color: CF.accent
                 }}>
                   <Plus size={14} />
                 </div>
                 <div style={{ display: "flex", flexDirection: "column" }}>
-                  <span style={{ fontSize: "13px", fontWeight: "600", color: "#ffa500" }}>
+                  <span style={{ fontSize: "13px", fontWeight: "600", color: CF.accent }}>
                     Custom Creator / Channel...
                   </span>
-                  <span style={{ fontSize: "11px", color: "#777" }}>
+                  <span style={{ fontSize: "11px", color: CF.textMuted }}>
                     Enter manual handle & Telegram ID
                   </span>
                 </div>
               </div>
-              {selectedKey === "custom" && <Check size={16} color="#ffa500" />}
+              {selectedKey === "custom" && <Check size={15} color={CF.accent} />}
             </div>
           </div>
         </div>
@@ -286,40 +285,40 @@ function TelegramDestDropdown({ destinations, selectedDestId, onSelect }) {
         style={{
           width: "100%",
           boxSizing: "border-box",
-          background: "#1c1c1f",
-          border: isOpen ? "1px solid #0088cc" : "1px solid #333338",
-          borderRadius: "12px",
-          padding: "10px 14px",
+          background: CF.bgElevated,
+          border: isOpen ? `1px solid ${CF.accent}` : `1px solid ${CF.borderStrong}`,
+          borderRadius: "6px",
+          padding: "9px 12px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
-          color: "#d4d4d8",
-          transition: "border-color 0.2s",
+          color: CF.textPrimary,
+          transition: "border-color 0.15s",
           outline: "none"
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
           <div style={{
-            width: "28px",
-            height: "28px",
-            borderRadius: "50%",
-            background: "rgba(0, 136, 204, 0.2)",
-            border: "1px solid rgba(0, 136, 204, 0.4)",
+            width: "26px",
+            height: "26px",
+            borderRadius: "6px",
+            background: CF.accentBg,
+            border: `1px solid ${CF.accentBorder}`,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            color: "#0088cc"
+            color: CF.accent
           }}>
-            <Send size={14} />
+            <Send size={13} />
           </div>
-          <span style={{ fontSize: "13px", fontWeight: "700", color: "#d4d4d8" }}>
+          <span style={{ fontSize: "13px", fontWeight: "600", color: CF.textPrimary }}>
             {selectedDest?.label || "Select Destination Channel"}
           </span>
         </div>
         <ChevronDown 
-          size={18} 
-          color="#aaa" 
+          size={16} 
+          color={CF.textMuted} 
           style={{ 
             transition: "transform 0.2s ease",
             transform: isOpen ? "rotate(180deg)" : "rotate(0deg)"
@@ -334,11 +333,10 @@ function TelegramDestDropdown({ destinations, selectedDestId, onSelect }) {
           left: 0,
           right: 0,
           zIndex: 1000,
-          background: "#18181b",
-          border: "1px solid #33333a",
-          borderRadius: "14px",
-          boxShadow: "0 16px 36px rgba(0,0,0,0.85)",
-          backdropFilter: "blur(20px)",
+          background: CF.bgSurface,
+          border: `1px solid ${CF.borderStrong}`,
+          borderRadius: "8px",
+          boxShadow: "0 16px 36px rgba(0,0,0,0.8)",
           padding: "6px",
           maxHeight: "220px",
           overflowY: "auto",
@@ -357,20 +355,20 @@ function TelegramDestDropdown({ destinations, selectedDestId, onSelect }) {
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  padding: "9px 12px",
-                  borderRadius: "8px",
+                  padding: "8px 10px",
+                  borderRadius: "6px",
                   cursor: "pointer",
-                  background: isSelected ? "rgba(0, 136, 204, 0.2)" : "transparent",
-                  color: isSelected ? "#d4d4d8" : "#a1a1aa",
-                  transition: "background 0.15s"
+                  background: isSelected ? CF.accentBg : "transparent",
+                  color: isSelected ? CF.textPrimary : CF.textSecondary,
+                  transition: "background 0.12s"
                 }}
-                onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = "#242428"; }}
+                onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = CF.bgHover; }}
                 onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.background = "transparent"; }}
               >
-                <span style={{ fontSize: "13px", fontWeight: isSelected ? "700" : "500" }}>
+                <span style={{ fontSize: "13px", fontWeight: isSelected ? "600" : "500" }}>
                   {d.label}
                 </span>
-                {isSelected && <Check size={16} color="#0088cc" />}
+                {isSelected && <Check size={15} color={CF.accent} />}
               </div>
             );
           })}
@@ -385,10 +383,8 @@ function RoutingPipelineControl({ pipelineRoute, setPipelineRoute, telegramDest,
     <>
       <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <label style={{ fontSize: "12px", fontWeight: "700", color: "#888", textTransform: "uppercase" }}>
-            Routing Pipeline
-          </label>
-          <span style={{ fontSize: "11px", color: pipelineRoute === "direct" ? "var(--primary-color, #e11d48)" : "#0088cc", fontWeight: "600" }}>
+          <label style={labelStyle}>Routing Pipeline</label>
+          <span style={{ fontSize: "11px", color: CF.accent, fontWeight: "600", fontFamily: CF.mono }}>
             {pipelineRoute === "direct" ? "Direct Cloudflare" : "Bot Forwarder"}
           </span>
         </div>
@@ -396,28 +392,21 @@ function RoutingPipelineControl({ pipelineRoute, setPipelineRoute, telegramDest,
           display: "grid",
           gridTemplateColumns: "1fr 1fr",
           gap: "6px",
-          background: "#161618",
-          border: "1px solid #2c2c30",
-          borderRadius: "10px",
+          background: CF.bgSurface,
+          border: `1px solid ${CF.borderSubtle}`,
+          borderRadius: "6px",
           padding: "4px"
         }}>
           <button
             type="button"
             onClick={() => setPipelineRoute("direct")}
             style={{
-              padding: "10px 8px",
-              borderRadius: "8px",
-              border: "none",
-              background: pipelineRoute === "direct" ? "var(--primary-color, #e11d48)" : "transparent",
-              color: pipelineRoute === "direct" ? "#d4d4d8" : "#888",
-              fontSize: "12px",
-              fontWeight: "700",
-              cursor: "pointer",
+              ...cfSegmentBtnStyle(pipelineRoute === "direct"),
+              padding: "9px 8px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              gap: "6px",
-              transition: "all 0.15s ease"
+              gap: "6px"
             }}
           >
             <Zap size={14} />
@@ -427,19 +416,12 @@ function RoutingPipelineControl({ pipelineRoute, setPipelineRoute, telegramDest,
             type="button"
             onClick={() => setPipelineRoute("telethon")}
             style={{
-              padding: "10px 8px",
-              borderRadius: "8px",
-              border: "none",
-              background: pipelineRoute === "telethon" ? "#0088cc" : "transparent",
-              color: pipelineRoute === "telethon" ? "#d4d4d8" : "#888",
-              fontSize: "12px",
-              fontWeight: "700",
-              cursor: "pointer",
+              ...cfSegmentBtnStyle(pipelineRoute === "telethon"),
+              padding: "9px 8px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              gap: "6px",
-              transition: "all 0.15s ease"
+              gap: "6px"
             }}
           >
             <Bot size={14} />
@@ -450,9 +432,7 @@ function RoutingPipelineControl({ pipelineRoute, setPipelineRoute, telegramDest,
 
       {pipelineRoute === "telethon" && (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label style={{ fontSize: "12px", fontWeight: "700", color: "#888", textTransform: "uppercase" }}>
-            Telegram Destination
-          </label>
+          <label style={labelStyle}>Telegram Destination</label>
           <TelegramDestDropdown 
             destinations={APP_CONFIG.telegramDestinations}
             selectedDestId={telegramDest}
@@ -1137,60 +1117,54 @@ export default function AdminUpload({ onClose }) {
 
   return (
     <div style={fullscreenContainerStyle}>
-      {/* Instagram-style Top Navigation Bar */}
+      {/* Top Navigation Bar (Enterprise Cloudflare Console Header) */}
       <div style={topNavStyle}>
         <button onClick={onClose} style={navBackBtnStyle} aria-label="Back">
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+          <ArrowLeft size={20} strokeWidth={2.2} color={CF.textPrimary} />
         </button>
 
-        <span style={topNavTitleStyle}>
-          Admin Upload
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <span style={{ color: CF.textMuted, fontSize: "12px", fontWeight: "500" }}>Media Ingest</span>
+          <span style={{ color: CF.borderStrong }}>/</span>
+          <span style={topNavTitleStyle}>Upload Studio</span>
+        </div>
 
         <div style={{ width: "48px" }} />
       </div>
 
       <div style={scrollAreaStyle}>
         <div style={innerContentStyle}>
-          {/* 🟢 5-Way Tabs Container */}
+          {/* 5-Way Upload Mode Switcher */}
           <div style={tabsContainerStyle}>
-            <button 
-              onClick={() => setUploadMode("local")} 
-              style={{ ...tabStyle, padding: "8px 2px", background: uploadMode === "local" ? "#333" : "transparent", color: uploadMode === "local" ? "#d4d4d8" : "#888" }}
-            >
-              Local
-            </button>
-            <button 
-              onClick={() => setUploadMode("twitter")} 
-              style={{ ...tabStyle, padding: "8px 2px", background: uploadMode === "twitter" ? "#1DA1F220" : "transparent", color: uploadMode === "twitter" ? "#1DA1F2" : "#888" }}
-            >
-              Twitter
-            </button>
-            <button 
-              onClick={() => setUploadMode("instagram")} 
-              style={{ ...tabStyle, padding: "8px 2px", background: uploadMode === "instagram" ? "#E1306C20" : "transparent", color: uploadMode === "instagram" ? "#E1306C" : "#888" }}
-            >
-              Instagram
-            </button>
-            <button 
-              onClick={() => setUploadMode("tiktok")} 
-              style={{ ...tabStyle, padding: "8px 2px", background: uploadMode === "tiktok" ? "#ff005020" : "transparent", color: uploadMode === "tiktok" ? "#ff0050" : "#888" }}
-            >
-              TikTok
-            </button>
-            <button 
-              onClick={() => setUploadMode("telegram")} 
-              style={{ ...tabStyle, padding: "8px 2px", background: uploadMode === "telegram" ? "#0088cc20" : "transparent", color: uploadMode === "telegram" ? "#0088cc" : "#888" }}
-            >
-              Telegram
-            </button>
+            {[
+              { id: "local", label: "Local" },
+              { id: "twitter", label: "X / Twitter" },
+              { id: "instagram", label: "Instagram" },
+              { id: "tiktok", label: "TikTok" },
+              { id: "telegram", label: "Telegram" }
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setUploadMode(tab.id)}
+                style={{
+                  ...tabStyle,
+                  background: uploadMode === tab.id ? CF.accentBg : "transparent",
+                  border: `1px solid ${uploadMode === tab.id ? CF.accentBorder : "transparent"}`,
+                  color: uploadMode === tab.id ? CF.accent : CF.textSecondary,
+                  fontWeight: uploadMode === tab.id ? "600" : "500"
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
-        {/* 🟢 SHARED INPUTS */}
+        {/* SHARED INPUTS */}
         <div style={formStyle}>
           <div style={inputGroupStyle}>
             <label style={labelStyle}>Assign Creator / Channel</label>
-            <CreatorDropdown 
+            <CreatorDropdown
               creators={creatorsList}
               selectedKey={selectedCreatorKey}
               onSelect={handleCreatorChange}
@@ -1199,22 +1173,22 @@ export default function AdminUpload({ onClose }) {
 
           {isCustomCreator && (
             <div style={{
-              background: "#1c1c1e",
-              border: "1px solid #3a3a3c",
-              borderRadius: "10px",
+              background: CF.bgSurface,
+              border: `1px solid ${CF.borderStrong}`,
+              borderRadius: "6px",
               padding: "14px",
               display: "flex",
               flexDirection: "column",
               gap: "12px"
             }}>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#ffa500" }}>
-                ⚙️ Custom Creator / Channel Attribution
+              <div style={{ fontSize: "12px", fontWeight: "600", color: CF.accent, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                Custom Creator Attribution
               </div>
               <div style={inputGroupStyle}>
                 <label style={{ ...labelStyle, fontSize: "11px" }}>Creator Username / Handle</label>
-                <input 
-                  type="text" 
-                  value={creatorUsername} 
+                <input
+                  type="text"
+                  value={creatorUsername}
                   onChange={(e) => setCreatorUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
                   placeholder="e.g. naijahomemade or channel_name"
                   style={inputStyle}
@@ -1223,9 +1197,9 @@ export default function AdminUpload({ onClose }) {
               </div>
               <div style={inputGroupStyle}>
                 <label style={{ ...labelStyle, fontSize: "11px" }}>Display Name</label>
-                <input 
-                  type="text" 
-                  value={creatorDisplayName} 
+                <input
+                  type="text"
+                  value={creatorDisplayName}
                   onChange={(e) => setCreatorDisplayName(e.target.value)}
                   placeholder="e.g. Naija Homemade Series"
                   style={inputStyle}
@@ -1234,9 +1208,9 @@ export default function AdminUpload({ onClose }) {
               </div>
               <div style={inputGroupStyle}>
                 <label style={{ ...labelStyle, fontSize: "11px" }}>Telegram Channel ID / Uploader ID</label>
-                <input 
-                  type="text" 
-                  value={uploaderId} 
+                <input
+                  type="text"
+                  value={uploaderId}
                   onChange={(e) => setUploaderId(e.target.value)}
                   placeholder="e.g. 458 or -1003754790625"
                   style={inputStyle}
@@ -1248,7 +1222,7 @@ export default function AdminUpload({ onClose }) {
           <div style={inputGroupStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <label style={labelStyle}>Category</label>
-              <span style={{ fontSize: "11px", color: category === "premium" ? "#ffd700" : "var(--primary-color, #e11d48)", fontWeight: "700", textTransform: "uppercase" }}>
+              <span style={{ fontSize: "11px", color: CF.accent, fontWeight: "600", fontFamily: CF.mono, textTransform: "uppercase" }}>
                 Active: {category}
               </span>
             </div>
@@ -1266,31 +1240,25 @@ export default function AdminUpload({ onClose }) {
                   }))
               ].map(cat => {
                 const isSelected = category === cat.id;
-                const isVip = cat.isVip;
                 return (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => handleCategoryChange(cat.id)}
                     style={{
-                      padding: "10px 6px",
-                      borderRadius: "10px",
-                      border: isSelected
-                        ? (isVip ? "1.5px solid #ffd700" : "1.5px solid var(--primary-color, #e11d48)")
-                        : "1px solid #333338",
-                      background: isSelected
-                        ? (isVip ? "rgba(255, 215, 0, 0.16)" : "rgba(225, 29, 72, 0.18)")
-                        : "#1c1c1f",
-                      color: isSelected ? (isVip ? "#ffd700" : "#d4d4d8") : "#999",
+                      padding: "9px 6px",
+                      borderRadius: "6px",
+                      border: isSelected ? `1px solid ${CF.accentBorder}` : `1px solid ${CF.borderStrong}`,
+                      background: isSelected ? CF.accentBg : CF.bgElevated,
+                      color: isSelected ? CF.accent : CF.textSecondary,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       gap: "6px",
                       fontSize: "12px",
-                      fontWeight: isSelected ? "700" : "600",
+                      fontWeight: isSelected ? "600" : "500",
                       cursor: "pointer",
-                      transition: "all 0.15s ease",
-                      boxShadow: isSelected ? (isVip ? "0 0 10px rgba(255, 215, 0, 0.25)" : "0 0 10px rgba(225, 29, 72, 0.25)") : "none"
+                      transition: "all 0.12s ease"
                     }}
                   >
                     <span>{cat.icon}</span>
@@ -1304,7 +1272,7 @@ export default function AdminUpload({ onClose }) {
           <div style={inputGroupStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <label style={labelStyle}>Storage Destination</label>
-              <span style={{ fontSize: "11px", color: "#888" }}>
+              <span style={{ fontSize: "11px", color: CF.textMuted }}>
                 {uploadTarget === "r2" ? "Zero egress fees" : "Instant fast streaming"}
               </span>
             </div>
@@ -1312,53 +1280,39 @@ export default function AdminUpload({ onClose }) {
               display: "grid",
               gridTemplateColumns: "1fr 1fr",
               gap: "6px",
-              background: "#161618",
-              border: "1px solid #2c2c30",
-              borderRadius: "10px",
+              background: CF.bgSurface,
+              border: `1px solid ${CF.borderSubtle}`,
+              borderRadius: "6px",
               padding: "4px"
             }}>
               <button
                 type="button"
                 onClick={() => setUploadTarget("r2")}
                 style={{
-                  padding: "9px 8px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: uploadTarget === "r2" ? "var(--primary-color, #e11d48)" : "transparent",
-                  color: uploadTarget === "r2" ? "#d4d4d8" : "#888",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer",
+                  ...cfSegmentBtnStyle(uploadTarget === "r2"),
+                  padding: "8px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: "6px",
-                  transition: "all 0.15s ease"
+                  gap: "6px"
                 }}
               >
-                <HardDrive size={15} />
+                <HardDrive size={14} />
                 <span>Cloudflare R2</span>
               </button>
               <button
                 type="button"
                 onClick={() => setUploadTarget("stream")}
                 style={{
-                  padding: "9px 8px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: uploadTarget === "stream" ? "var(--primary-color, #e11d48)" : "transparent",
-                  color: uploadTarget === "stream" ? "#d4d4d8" : "#888",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer",
+                  ...cfSegmentBtnStyle(uploadTarget === "stream"),
+                  padding: "8px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: "6px",
-                  transition: "all 0.15s ease"
+                  gap: "6px"
                 }}
               >
-                <Zap size={15} />
+                <Zap size={14} />
                 <span>CF Stream</span>
               </button>
             </div>
@@ -1367,7 +1321,7 @@ export default function AdminUpload({ onClose }) {
           <div style={inputGroupStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <label style={labelStyle}>Brand Watermark</label>
-              <span style={{ fontSize: "11px", color: applyWatermark ? "var(--primary-color, #e11d48)" : "#34d399", fontWeight: "600" }}>
+              <span style={{ fontSize: "11px", color: applyWatermark ? CF.accent : CF.success, fontWeight: "600" }}>
                 {applyWatermark ? "Watermarked" : "Clean Post (Raw Source)"}
               </span>
             </div>
@@ -1375,84 +1329,69 @@ export default function AdminUpload({ onClose }) {
               display: "grid",
               gridTemplateColumns: "1fr 1fr",
               gap: "6px",
-              background: "#161618",
-              border: "1px solid #2c2c30",
-              borderRadius: "10px",
+              background: CF.bgSurface,
+              border: `1px solid ${CF.borderSubtle}`,
+              borderRadius: "6px",
               padding: "4px"
             }}>
               <button
                 type="button"
                 onClick={() => setApplyWatermark(false)}
                 style={{
-                  padding: "9px 8px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: !applyWatermark ? "var(--primary-color, #e11d48)" : "transparent",
-                  color: !applyWatermark ? "#d4d4d8" : "#888",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer",
+                  ...cfSegmentBtnStyle(!applyWatermark),
+                  padding: "8px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: "6px",
-                  transition: "all 0.15s ease"
+                  gap: "6px"
                 }}
               >
-                <Zap size={15} />
+                <Zap size={14} />
                 <span>Keep Raw (Clean Feed)</span>
               </button>
               <button
                 type="button"
                 onClick={() => setApplyWatermark(true)}
                 style={{
-                  padding: "9px 8px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: applyWatermark ? "#333338" : "transparent",
-                  color: applyWatermark ? "#d4d4d8" : "#888",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer",
+                  ...cfSegmentBtnStyle(applyWatermark),
+                  padding: "8px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: "6px",
-                  transition: "all 0.15s ease"
+                  gap: "6px"
                 }}
               >
-                <Droplets size={15} />
+                <Droplets size={14} />
                 <span>Stamp Watermark</span>
               </button>
             </div>
           </div>
 
-          {/* 🟢 VIDEO LENGTH & SECTION TRIMMING */}
+          {/* VIDEO LENGTH & SECTION TRIMMING */}
           <div style={{
-            background: "#1c1c1e",
-            border: "1px solid #2c2c2e",
-            borderRadius: "14px",
-            padding: "16px",
+            background: CF.bgSurface,
+            border: `1px solid ${CF.borderSubtle}`,
+            borderRadius: "6px",
+            padding: "14px",
             display: "flex",
             flexDirection: "column",
             gap: "12px",
-            marginTop: "6px"
+            marginTop: "4px"
           }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <Scissors size={18} color="var(--primary-color, #e11d48)" />
-                <span style={{ fontSize: "12px", fontWeight: "700", color: "#d4d4d8", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                <Scissors size={15} color={CF.accent} />
+                <span style={{ fontSize: "11px", fontWeight: "600", color: CF.textSecondary, textTransform: "uppercase", letterSpacing: "0.05em" }}>
                   Video Section & Length
                 </span>
               </div>
               {videoDuration > 0 && (
-                <span style={{ fontSize: "12px", color: "#aaa", fontWeight: "600" }}>
+                <span style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
                   Total: {formatTime(videoDuration)}
                 </span>
               )}
             </div>
 
-            {/* Segmented Selector for Section: Full Video, Beginning, Center, Ending */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px" }}>
               {[
                 { id: "full", label: "Full Video" },
@@ -1468,15 +1407,9 @@ export default function AdminUpload({ onClose }) {
                     setIsPlayingPreview(false);
                   }}
                   style={{
-                    padding: "9px 4px",
-                    borderRadius: "8px",
-                    border: trimMode === m.id ? "1px solid var(--primary-color, #e11d48)" : "1px solid #333",
-                    background: trimMode === m.id ? "rgba(225, 29, 72, 0.2)" : "#262628",
-                    color: trimMode === m.id ? "#d4d4d8" : "#999",
-                    fontSize: "12px",
-                    fontWeight: "700",
-                    cursor: "pointer",
-                    transition: "all 0.15s ease"
+                    ...cfSegmentBtnStyle(trimMode === m.id),
+                    padding: "8px 4px",
+                    textAlign: "center"
                   }}
                 >
                   {m.label}
@@ -1484,19 +1417,17 @@ export default function AdminUpload({ onClose }) {
               ))}
             </div>
 
-            {/* When not 'full', show duration chips and custom input */}
             {trimMode !== "full" && (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "2px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span style={{ fontSize: "12px", color: "#aaa", fontWeight: "600" }}>
+                  <span style={{ fontSize: "12px", color: CF.textSecondary, fontWeight: "500" }}>
                     Clip Duration:
                   </span>
-                  <span style={{ fontSize: "12px", color: "var(--primary-color, #e11d48)", fontWeight: "700" }}>
+                  <span style={{ fontSize: "12px", color: CF.accent, fontWeight: "600", fontFamily: CF.mono }}>
                     {trimDuration === "custom" ? `${customDuration || 0}s` : `${trimDuration}s`} ({trimMode})
                   </span>
                 </div>
 
-                {/* Preset Chips */}
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                   {[15, 30, 45, 60, 90].map(sec => (
                     <button
@@ -1508,16 +1439,11 @@ export default function AdminUpload({ onClose }) {
                         setIsPlayingPreview(false);
                       }}
                       style={{
+                        ...cfSegmentBtnStyle(trimDuration === sec && !customDuration),
                         flex: 1,
                         minWidth: "48px",
-                        padding: "8px 6px",
-                        borderRadius: "8px",
-                        border: (trimDuration === sec && !customDuration) ? "1px solid var(--primary-color, #e11d48)" : "1px solid #333",
-                        background: (trimDuration === sec && !customDuration) ? "var(--primary-color, #e11d48)" : "#262628",
-                        color: (trimDuration === sec && !customDuration) ? "#d4d4d8" : "#bbb",
-                        fontSize: "12px",
-                        fontWeight: "700",
-                        cursor: "pointer"
+                        padding: "7px 6px",
+                        fontFamily: CF.mono
                       }}
                     >
                       {sec}s
@@ -1531,16 +1457,10 @@ export default function AdminUpload({ onClose }) {
                       setIsPlayingPreview(false);
                     }}
                     style={{
+                      ...cfSegmentBtnStyle(trimDuration === "custom"),
                       flex: 1,
                       minWidth: "56px",
-                      padding: "8px 6px",
-                      borderRadius: "8px",
-                      border: trimDuration === "custom" ? "1px solid var(--primary-color, #e11d48)" : "1px solid #333",
-                      background: trimDuration === "custom" ? "var(--primary-color, #e11d48)" : "#262628",
-                      color: trimDuration === "custom" ? "#d4d4d8" : "#bbb",
-                      fontSize: "12px",
-                      fontWeight: "700",
-                      cursor: "pointer"
+                      padding: "7px 6px"
                     }}
                   >
                     Custom
@@ -1559,30 +1479,21 @@ export default function AdminUpload({ onClose }) {
                         setIsPlayingPreview(false);
                       }}
                       placeholder="Seconds (e.g. 25)"
-                      style={{
-                        flex: 1,
-                        background: "#2c2c2e",
-                        border: "1px solid #3a3a3c",
-                        color: "#d4d4d8",
-                        padding: "8px 12px",
-                        borderRadius: "8px",
-                        fontSize: "13px",
-                        outline: "none"
-                      }}
+                      style={{ ...inputStyle, flex: 1, padding: "8px 12px", fontSize: "13px" }}
                     />
-                    <span style={{ fontSize: "13px", color: "#888" }}>seconds</span>
+                    <span style={{ fontSize: "12px", color: CF.textMuted }}>seconds</span>
                   </div>
                 )}
 
-                {/* Visual Timeline Slice Indicator (when duration is available) */}
                 {videoDuration > 0 && (
                   <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                     <div style={{
                       position: "relative",
                       width: "100%",
-                      height: "10px",
-                      backgroundColor: "#2c2c2e",
-                      borderRadius: "5px",
+                      height: "8px",
+                      backgroundColor: CF.bgCanvas,
+                      border: `1px solid ${CF.borderSubtle}`,
+                      borderRadius: "4px",
                       overflow: "hidden"
                     }}>
                       {(() => {
@@ -1596,21 +1507,20 @@ export default function AdminUpload({ onClose }) {
                             width: `${widthPct}%`,
                             top: 0,
                             bottom: 0,
-                            backgroundColor: "var(--primary-color, #e11d48)",
-                            borderRadius: "5px",
-                            boxShadow: "0 0 10px rgba(225, 29, 72, 0.6)"
+                            backgroundColor: CF.accent,
+                            borderRadius: "3px"
                           }} />
                         );
                       })()}
                     </div>
 
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "#888" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>
                       <span>00:00</span>
                       {(() => {
                         const { start, end, duration } = getTrimRange();
                         return (
-                          <span style={{ color: "#d4d4d8", fontWeight: "700" }}>
-                            ✂️ {formatTime(start)} ➔ {formatTime(end)} ({duration}s from {trimMode})
+                          <span style={{ color: CF.textPrimary, fontWeight: "600" }}>
+                            {formatTime(start)} → {formatTime(end)} ({duration}s {trimMode})
                           </span>
                         );
                       })()}
@@ -1619,14 +1529,13 @@ export default function AdminUpload({ onClose }) {
                   </div>
                 )}
 
-                {/* Interactive Snippet Preview Player (for Local Upload) */}
                 {previewUrl && (
                   <div style={{
                     marginTop: "8px",
-                    background: "#121212",
-                    borderRadius: "10px",
+                    background: CF.bgCanvas,
+                    borderRadius: "6px",
                     overflow: "hidden",
-                    border: "1px solid #2a2a2c",
+                    border: `1px solid ${CF.borderStrong}`,
                     position: "relative"
                   }}>
                     <video
@@ -1644,30 +1553,19 @@ export default function AdminUpload({ onClose }) {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      background: "rgba(20, 20, 20, 0.95)"
+                      background: CF.bgElevated,
+                      borderTop: `1px solid ${CF.borderSubtle}`
                     }}>
                       <button
                         type="button"
                         onClick={handleTogglePreview}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          padding: "6px 12px",
-                          borderRadius: "6px",
-                          border: "none",
-                          background: isPlayingPreview ? "#444" : "var(--primary-color, #e11d48)",
-                          color: "#d4d4d8",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
+                        style={isPlayingPreview ? cfStyles.btnSecondary : cfStyles.btnPrimary}
                       >
-                        {isPlayingPreview ? <Pause size={14} /> : <Play size={14} />}
+                        {isPlayingPreview ? <Pause size={13} /> : <Play size={13} />}
                         {isPlayingPreview ? "Pause Preview" : "Play Snippet"}
                       </button>
 
-                      <span style={{ fontSize: "11px", color: "#888" }}>
+                      <span style={{ fontSize: "11px", color: CF.textMuted }}>
                         {isPlayingPreview ? "Looping snippet preview" : "Preview snippet before uploading"}
                       </span>
                     </div>
@@ -1676,7 +1574,6 @@ export default function AdminUpload({ onClose }) {
               </div>
             )}
 
-            {/* Hidden video element to detect duration if preview player is not mounted */}
             {previewUrl && trimMode === "full" && (
               <video
                 src={previewUrl}
@@ -1687,14 +1584,14 @@ export default function AdminUpload({ onClose }) {
           </div>
         </div>
 
-        <hr style={{ border: "none", borderTop: "1px solid #333", margin: "20px 0" }} />
+        <hr style={{ border: "none", borderTop: `1px solid ${CF.borderSubtle}`, margin: "18px 0" }} />
 
-        {/* 🟢 LOCAL UPLOAD */}
+        {/* LOCAL UPLOAD */}
         {uploadMode === "local" && (
           <form onSubmit={handleUpload} style={formStyle}>
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Caption</label>
-              <input 
+              <input
                 type="text" placeholder="Video description..." value={caption}
                 onChange={(e) => setCaption(e.target.value)} style={inputStyle}
               />
@@ -1703,159 +1600,179 @@ export default function AdminUpload({ onClose }) {
             <div style={fileDropStyle}>
               <input type="file" accept="video/*" onChange={handleFileChange} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
               {file ? (
-                <div style={{ textAlign: "center", color: "var(--primary-color)" }}>
-                  <FileVideo size={32} style={{ marginBottom: "8px" }} />
-                  <div style={{ fontSize: "14px", fontWeight: "600" }}>{file.name}</div>
+                <div style={{ textAlign: "center", color: CF.accent }}>
+                  <FileVideo size={28} style={{ marginBottom: "6px" }} />
+                  <div style={{ fontSize: "13px", fontWeight: "600", fontFamily: CF.mono }}>{file.name}</div>
                 </div>
               ) : (
-                <div style={{ textAlign: "center", color: "#666" }}>
-                  <Upload size={32} style={{ marginBottom: "8px" }} />
-                  <div style={{ fontSize: "14px" }}>Tap to select video</div>
+                <div style={{ textAlign: "center", color: CF.textMuted }}>
+                  <Upload size={28} style={{ marginBottom: "6px" }} />
+                  <div style={{ fontSize: "13px" }}>Select or drop video file</div>
                 </div>
               )}
             </div>
 
-            <button 
+            <button
               type="submit" disabled={status === "uploading"}
-              style={{ ...buttonStyle, background: status === "uploading" ? "#333" : status === "success" ? "#e11d48" : status === "error" ? "#ff3b30" : "var(--primary-color)" }}
+              style={{
+                ...buttonStyle,
+                background: status === "uploading" ? CF.bgElevated : status === "success" ? CF.success : status === "error" ? CF.danger : CF.accent,
+                color: status === "uploading" ? CF.textMuted : CF.accentTextOnFill
+              }}
             >
-              {status === "uploading" ? <><Loader2 className="spin" size={18} /> Uploading...</> : status === "success" ? <><CheckCircle size={18} /> Complete!</> : status === "error" ? <><AlertCircle size={18} /> Failed.</> : "Upload Video"}
+              {status === "uploading" ? <><Loader2 className="spin" size={16} /> Uploading...</> : status === "success" ? <><CheckCircle size={16} /> Complete!</> : status === "error" ? <><AlertCircle size={16} /> Failed.</> : "Upload Video"}
             </button>
           </form>
         )}
 
-        {/* 🟢 TWITTER IMPORT */}
+        {/* TWITTER IMPORT */}
         {uploadMode === "twitter" && (
           <form onSubmit={handleTwitterImport} style={formStyle}>
-            <RoutingPipelineControl 
-              pipelineRoute={pipelineRoute} 
-              setPipelineRoute={setPipelineRoute} 
-              telegramDest={telegramDest} 
-              setTelegramDest={setTelegramDest} 
+            <RoutingPipelineControl
+              pipelineRoute={pipelineRoute}
+              setPipelineRoute={setPipelineRoute}
+              telegramDest={telegramDest}
+              setTelegramDest={setTelegramDest}
             />
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Twitter / X Link</label>
               <div style={{ position: "relative" }}>
-                <Link size={18} color="#888" style={{ position: "absolute", left: "12px", top: "12px" }} />
-                <input 
-                  type="url" 
-                  placeholder="https://x.com/username/status/..." 
+                <Link size={16} color={CF.textMuted} style={{ position: "absolute", left: "12px", top: "12px" }} />
+                <input
+                  type="url"
+                  placeholder="https://x.com/username/status/..."
                   value={twitterUrl}
                   onChange={(e) => setTwitterUrl(e.target.value)}
-                  style={{ ...inputStyle, paddingLeft: "40px" }}
+                  style={{ ...inputStyle, paddingLeft: "38px" }}
                   required
                 />
               </div>
             </div>
 
-            <button 
+            <button
               type="submit" disabled={twitterStatus === "processing"}
-              style={{ ...buttonStyle, background: twitterStatus === "processing" ? "#333" : twitterStatus === "success" ? "#e11d48" : twitterStatus === "error" ? "#ff3b30" : "#1DA1F2" }}
+              style={{
+                ...buttonStyle,
+                background: twitterStatus === "processing" ? CF.bgElevated : twitterStatus === "success" ? CF.success : twitterStatus === "error" ? CF.danger : CF.accent,
+                color: twitterStatus === "processing" ? CF.textMuted : CF.accentTextOnFill
+              }}
             >
-              {twitterStatus === "processing" ? <><Loader2 className="spin" size={18} /> Extracting & Uploading...</> : twitterStatus === "success" ? <><CheckCircle size={18} /> Successfully Imported!</> : twitterStatus === "error" ? <><AlertCircle size={18} /> Import Failed.</> : "Import Video"}
+              {twitterStatus === "processing" ? <><Loader2 className="spin" size={16} /> Extracting & Uploading...</> : twitterStatus === "success" ? <><CheckCircle size={16} /> Successfully Imported!</> : twitterStatus === "error" ? <><AlertCircle size={16} /> Import Failed.</> : "Import X / Twitter Video"}
             </button>
           </form>
         )}
 
-        {/* 🟢 INSTAGRAM IMPORT */}
+        {/* INSTAGRAM IMPORT */}
         {uploadMode === "instagram" && (
           <form onSubmit={handleInstagramImport} style={formStyle}>
-            <RoutingPipelineControl 
-              pipelineRoute={pipelineRoute} 
-              setPipelineRoute={setPipelineRoute} 
-              telegramDest={telegramDest} 
-              setTelegramDest={setTelegramDest} 
+            <RoutingPipelineControl
+              pipelineRoute={pipelineRoute}
+              setPipelineRoute={setPipelineRoute}
+              telegramDest={telegramDest}
+              setTelegramDest={setTelegramDest}
             />
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Instagram Link</label>
               <div style={{ position: "relative" }}>
-                <Link size={18} color="#888" style={{ position: "absolute", left: "12px", top: "12px" }} />
-                <input 
-                  type="url" 
-                  placeholder="https://instagram.com/p/..." 
+                <Link size={16} color={CF.textMuted} style={{ position: "absolute", left: "12px", top: "12px" }} />
+                <input
+                  type="url"
+                  placeholder="https://instagram.com/p/..."
                   value={instagramUrl}
                   onChange={(e) => setInstagramUrl(e.target.value)}
-                  style={{ ...inputStyle, paddingLeft: "40px" }}
+                  style={{ ...inputStyle, paddingLeft: "38px" }}
                   required
                 />
               </div>
             </div>
 
-            <button 
+            <button
               type="submit" disabled={instagramStatus === "processing"}
-              style={{ ...buttonStyle, background: instagramStatus === "processing" ? "#333" : instagramStatus === "success" ? "#e11d48" : instagramStatus === "error" ? "#ff3b30" : "#E1306C" }}
+              style={{
+                ...buttonStyle,
+                background: instagramStatus === "processing" ? CF.bgElevated : instagramStatus === "success" ? CF.success : instagramStatus === "error" ? CF.danger : CF.accent,
+                color: instagramStatus === "processing" ? CF.textMuted : CF.accentTextOnFill
+              }}
             >
-              {instagramStatus === "processing" ? <><Loader2 className="spin" size={18} /> Extracting & Uploading...</> : instagramStatus === "success" ? <><CheckCircle size={18} /> Successfully Imported!</> : instagramStatus === "error" ? <><AlertCircle size={18} /> Import Failed.</> : "Import Reel / Post"}
+              {instagramStatus === "processing" ? <><Loader2 className="spin" size={16} /> Extracting & Uploading...</> : instagramStatus === "success" ? <><CheckCircle size={16} /> Successfully Imported!</> : instagramStatus === "error" ? <><AlertCircle size={16} /> Import Failed.</> : "Import Instagram Reel / Post"}
             </button>
           </form>
         )}
 
-        {/* 🟢 TIKTOK IMPORT */}
+        {/* TIKTOK IMPORT */}
         {uploadMode === "tiktok" && (
           <form onSubmit={handleTiktokImport} style={formStyle}>
-            <RoutingPipelineControl 
-              pipelineRoute={pipelineRoute} 
-              setPipelineRoute={setPipelineRoute} 
-              telegramDest={telegramDest} 
-              setTelegramDest={setTelegramDest} 
+            <RoutingPipelineControl
+              pipelineRoute={pipelineRoute}
+              setPipelineRoute={setPipelineRoute}
+              telegramDest={telegramDest}
+              setTelegramDest={setTelegramDest}
             />
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>TikTok Link</label>
               <div style={{ position: "relative" }}>
-                <Link size={18} color="#888" style={{ position: "absolute", left: "12px", top: "12px" }} />
-                <input 
-                  type="url" 
-                  placeholder="https://www.tiktok.com/@user/video/... or https://vm.tiktok.com/..." 
+                <Link size={16} color={CF.textMuted} style={{ position: "absolute", left: "12px", top: "12px" }} />
+                <input
+                  type="url"
+                  placeholder="https://www.tiktok.com/@user/video/... or https://vm.tiktok.com/..."
                   value={tiktokUrl}
                   onChange={(e) => setTiktokUrl(e.target.value)}
-                  style={{ ...inputStyle, paddingLeft: "40px" }}
+                  style={{ ...inputStyle, paddingLeft: "38px" }}
                   required
                 />
               </div>
             </div>
 
-            <button 
+            <button
               type="submit" disabled={tiktokStatus === "processing"}
-              style={{ ...buttonStyle, background: tiktokStatus === "processing" ? "#333" : tiktokStatus === "success" ? "#e11d48" : tiktokStatus === "error" ? "#ff3b30" : "#ff0050" }}
+              style={{
+                ...buttonStyle,
+                background: tiktokStatus === "processing" ? CF.bgElevated : tiktokStatus === "success" ? CF.success : tiktokStatus === "error" ? CF.danger : CF.accent,
+                color: tiktokStatus === "processing" ? CF.textMuted : CF.accentTextOnFill
+              }}
             >
-              {tiktokStatus === "processing" ? <><Loader2 className="spin" size={18} /> Extracting & Uploading...</> : tiktokStatus === "success" ? <><CheckCircle size={18} /> Successfully Imported!</> : tiktokStatus === "error" ? <><AlertCircle size={18} /> Import Failed.</> : "Import TikTok Video"}
+              {tiktokStatus === "processing" ? <><Loader2 className="spin" size={16} /> Extracting & Uploading...</> : tiktokStatus === "success" ? <><CheckCircle size={16} /> Successfully Imported!</> : tiktokStatus === "error" ? <><AlertCircle size={16} /> Import Failed.</> : "Import TikTok Video"}
             </button>
           </form>
         )}
 
-        {/* 🟢 TELEGRAM IMPORT */}
+        {/* TELEGRAM IMPORT */}
         {uploadMode === "telegram" && (
           <form onSubmit={handleTelegramImport} style={formStyle}>
-            <RoutingPipelineControl 
-              pipelineRoute={pipelineRoute} 
-              setPipelineRoute={setPipelineRoute} 
-              telegramDest={telegramDest} 
-              setTelegramDest={setTelegramDest} 
+            <RoutingPipelineControl
+              pipelineRoute={pipelineRoute}
+              setPipelineRoute={setPipelineRoute}
+              telegramDest={telegramDest}
+              setTelegramDest={setTelegramDest}
             />
 
             <div style={inputGroupStyle}>
               <label style={labelStyle}>Telegram Post Link</label>
               <div style={{ position: "relative" }}>
-                <Send size={18} color="#888" style={{ position: "absolute", left: "12px", top: "12px" }} />
-                <input 
-                  type="url" 
-                  placeholder="https://t.me/channelname/123" 
+                <Send size={16} color={CF.textMuted} style={{ position: "absolute", left: "12px", top: "12px" }} />
+                <input
+                  type="url"
+                  placeholder="https://t.me/channelname/123"
                   value={telegramUrl}
                   onChange={(e) => setTelegramUrl(e.target.value)}
-                  style={{ ...inputStyle, paddingLeft: "40px" }}
+                  style={{ ...inputStyle, paddingLeft: "38px" }}
                   required
                 />
               </div>
             </div>
 
-            <button 
+            <button
               type="submit" disabled={telegramStatus === "processing"}
-              style={{ ...buttonStyle, background: telegramStatus === "processing" ? "#333" : telegramStatus === "success" ? "#e11d48" : telegramStatus === "error" ? "#ff3b30" : "#0088cc" }}
+              style={{
+                ...buttonStyle,
+                background: telegramStatus === "processing" ? CF.bgElevated : telegramStatus === "success" ? CF.success : telegramStatus === "error" ? CF.danger : CF.accent,
+                color: telegramStatus === "processing" ? CF.textMuted : CF.accentTextOnFill
+              }}
             >
-              {telegramStatus === "processing" ? <><Loader2 className="spin" size={18} /> Downloading & Forwarding...</> : telegramStatus === "success" ? <><CheckCircle size={18} /> Successfully Forwarded!</> : telegramStatus === "error" ? <><AlertCircle size={18} /> Import Failed.</> : "Forward Video"}
+              {telegramStatus === "processing" ? <><Loader2 className="spin" size={16} /> Downloading & Forwarding...</> : telegramStatus === "success" ? <><CheckCircle size={16} /> Successfully Forwarded!</> : telegramStatus === "error" ? <><AlertCircle size={16} /> Import Failed.</> : "Forward Telegram Video"}
             </button>
           </form>
         )}
@@ -1874,26 +1791,27 @@ export default function AdminUpload({ onClose }) {
   );
 }
 
-// 🎨 DARK THEME STYLES
+// ENTERPRISE CLOUDFLARE DARK STYLES
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
   zIndex: 99999,
-  backgroundColor: "#000000",
+  backgroundColor: CF.bgCanvas,
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "fadeIn 0.2s ease-out"
+  fontFamily: CF.sans,
+  animation: "fadeIn 0.15s ease-out"
 };
 
 const topNavStyle = {
-  height: "50px",
+  height: "52px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   padding: "0 16px",
-  borderBottom: "1px solid #1a1a1a",
-  backgroundColor: "#000000",
+  borderBottom: `1px solid ${CF.borderSubtle}`,
+  backgroundColor: CF.bgSurface,
   position: "sticky",
   top: 0,
   zIndex: 50,
@@ -1903,7 +1821,7 @@ const topNavStyle = {
 const navBackBtnStyle = {
   background: "none",
   border: "none",
-  color: "#d4d4d8",
+  color: CF.textPrimary,
   cursor: "pointer",
   padding: 0,
   minWidth: "48px",
@@ -1918,10 +1836,9 @@ const navBackBtnStyle = {
 };
 
 const topNavTitleStyle = {
-  fontSize: "16px",
-  fontWeight: "700",
-  color: "#d4d4d8",
-  letterSpacing: "0.2px"
+  fontSize: "14px",
+  fontWeight: "600",
+  color: CF.textPrimary
 };
 
 const scrollAreaStyle = {
@@ -1931,21 +1848,22 @@ const scrollAreaStyle = {
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  padding: "20px 16px 60px",
+  padding: "24px 16px 60px",
   boxSizing: "border-box"
 };
 
 const innerContentStyle = {
   width: "100%",
-  maxWidth: "500px",
+  maxWidth: "520px",
   display: "flex",
   flexDirection: "column"
 };
-const tabsContainerStyle = { display: "flex", gap: "6px", marginBottom: "24px", background: "#121212", padding: "4px", borderRadius: "10px" };
-const tabStyle = { flex: 1, padding: "8px 4px", border: "none", borderRadius: "8px", fontSize: "14px", fontWeight: "600", cursor: "pointer", transition: "0.2s" };
-const formStyle = { display: "flex", flexDirection: "column", gap: "20px" };
-const inputGroupStyle = { display: "flex", flexDirection: "column", gap: "8px" };
-const labelStyle = { fontSize: "12px", fontWeight: "700", color: "#888", textTransform: "uppercase" };
-const inputStyle = { width: "100%", boxSizing: "border-box", background: "#2c2c2e", border: "1px solid #3a3a3c", color: "#d4d4d8", padding: "12px", borderRadius: "8px", fontSize: "14px", outline: "none" };
-const fileDropStyle = { position: "relative", height: "120px", border: "2px dashed #444", borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "center", background: "#121212", transition: "0.2s" };
-const buttonStyle = { padding: "14px", borderRadius: "12px", border: "none", color: "#d4d4d8", fontWeight: "700", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", fontSize: "15px", transition: "0.2s" };
+
+const tabsContainerStyle = { display: "flex", gap: "4px", marginBottom: "20px", background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, padding: "4px", borderRadius: "6px" };
+const tabStyle = { flex: 1, padding: "7px 4px", borderRadius: "4px", fontSize: "12px", cursor: "pointer", transition: "all 0.12s ease" };
+const formStyle = { display: "flex", flexDirection: "column", gap: "18px" };
+const inputGroupStyle = { display: "flex", flexDirection: "column", gap: "6px" };
+const labelStyle = { fontSize: "11px", fontWeight: "600", color: CF.textSecondary, textTransform: "uppercase", letterSpacing: "0.05em" };
+const inputStyle = cfStyles.input;
+const fileDropStyle = { position: "relative", height: "120px", border: `1px dashed ${CF.borderStrong}`, borderRadius: "6px", display: "flex", alignItems: "center", justifyContent: "center", background: CF.bgSurface, transition: "border-color 0.15s ease" };
+const buttonStyle = { padding: "11px 14px", borderRadius: "6px", border: "none", fontWeight: "600", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", fontSize: "13px", transition: "opacity 0.15s ease" };
