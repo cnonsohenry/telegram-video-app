@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { 
   ArrowLeft, Share2, Heart, Lock, Grid3X3, Repeat2,
@@ -117,6 +117,8 @@ export default function CreatorProfileModal({
   const mobileScrollRef = useRef(null);
   const desktopScrollRef = useRef(null);
   const loaderSentinelRef = useRef(null);
+  const activeDOMTargetRef = useRef(normalizedTarget);
+  const isSwitchingTargetRef = useRef(false);
   const [showScrolledHeader, setShowScrolledHeader] = useState(() => getCreatorScroll(normalizedTarget) > 105);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
   const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview);
@@ -300,41 +302,31 @@ export default function CreatorProfileModal({
     }
   }, [creatorUsername, normalizedTarget]);
 
-  // Scroll restoration helper
+  // Scroll restoration helper (single atomic pre-paint/rAF pass, zero jitter timers)
   const restoreScroll = useCallback((scrollY) => {
     const targetY = typeof scrollY === "number" && scrollY > 0 ? scrollY : 0;
     setShowScrolledHeader(targetY > 105);
     const apply = () => {
-      if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = targetY;
-      if (desktopScrollRef.current) desktopScrollRef.current.scrollTop = targetY;
+      if (mobileScrollRef.current && Math.abs(mobileScrollRef.current.scrollTop - targetY) > 1) {
+        mobileScrollRef.current.scrollTop = targetY;
+      }
+      if (desktopScrollRef.current && Math.abs(desktopScrollRef.current.scrollTop - targetY) > 1) {
+        desktopScrollRef.current.scrollTop = targetY;
+      }
     };
     apply();
-    requestAnimationFrame(apply);
-    if (targetY > 0) {
-      setTimeout(() => {
-        if (mobileScrollRef.current && Math.abs(mobileScrollRef.current.scrollTop - targetY) > 5) {
-          mobileScrollRef.current.scrollTop = targetY;
-        }
-        if (desktopScrollRef.current && Math.abs(desktopScrollRef.current.scrollTop - targetY) > 5) {
-          desktopScrollRef.current.scrollTop = targetY;
-        }
-      }, 60);
-      setTimeout(() => {
-        if (mobileScrollRef.current && Math.abs(mobileScrollRef.current.scrollTop - targetY) > 5) {
-          mobileScrollRef.current.scrollTop = targetY;
-        }
-        if (desktopScrollRef.current && Math.abs(desktopScrollRef.current.scrollTop - targetY) > 5) {
-          desktopScrollRef.current.scrollTop = targetY;
-        }
-      }, 170);
-    }
+    requestAnimationFrame(() => {
+      apply();
+      isSwitchingTargetRef.current = false;
+    });
   }, []);
 
   // Passive scroll position tracker for instant back restoration + TikTok-style top header reveal
   const handleProfileScroll = useCallback(() => {
+    if (isSwitchingTargetRef.current || activeDOMTargetRef.current !== normalizedTarget) return;
     const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
     if (el) {
-      saveCreatorScroll(normalizedTarget, el.scrollTop);
+      saveCreatorScroll(activeDOMTargetRef.current, el.scrollTop);
       const shouldShow = el.scrollTop > 105;
       setShowScrolledHeader(prev => (prev !== shouldShow ? shouldShow : prev));
     }
@@ -374,38 +366,20 @@ export default function CreatorProfileModal({
     });
   }, [normalizedTarget, activeTab, isDesktop, scrollToProfileTop, restoreScroll]);
 
-  // Track previous creator to save their state right before navigation
-  const prevTargetRef = useRef(normalizedTarget);
-  useEffect(() => {
-    if (prevTargetRef.current && prevTargetRef.current !== normalizedTarget) {
-      const prevKey = prevTargetRef.current;
-      const prevScroll = isDesktop
-        ? (desktopScrollRef.current?.scrollTop || 0)
-        : (mobileScrollRef.current?.scrollTop || 0);
-      saveCreatorScroll(prevKey, prevScroll);
-      updateCachedCreator(prevKey, {
-        showDiscoverCreators,
-        activeTab
-      });
-    }
-    prevTargetRef.current = normalizedTarget;
-  }, [normalizedTarget, isDesktop, showDiscoverCreators, activeTab]);
-
-  // Save state on unmount
+  // Save final active creator scroll position cleanly on modal unmount only
+  const isDesktopRef = useRef(isDesktop);
+  useEffect(() => { isDesktopRef.current = isDesktop; }, [isDesktop]);
   useEffect(() => {
     return () => {
-      if (normalizedTarget) {
-        const curScroll = isDesktop
+      const targetKey = activeDOMTargetRef.current;
+      if (targetKey) {
+        const curScroll = isDesktopRef.current
           ? (desktopScrollRef.current?.scrollTop || 0)
           : (mobileScrollRef.current?.scrollTop || 0);
-        saveCreatorScroll(normalizedTarget, curScroll);
-        updateCachedCreator(normalizedTarget, {
-          showDiscoverCreators,
-          activeTab
-        });
+        saveCreatorScroll(targetKey, curScroll);
       }
     };
-  }, [normalizedTarget, isDesktop, showDiscoverCreators, activeTab]);
+  }, []);
 
   // Synchronize follow changes across the application
   useEffect(() => {
@@ -438,7 +412,7 @@ export default function CreatorProfileModal({
       }
 
       const data = await res.json();
-      if (!data?.creator) return;
+      if (!data?.creator || activeDOMTargetRef.current !== targetKey) return;
 
       const isSub = Boolean(data.creator.is_subscribed);
       const isFoll = getGlobalFollow(targetKey, Boolean(data.creator.is_following));
@@ -454,13 +428,25 @@ export default function CreatorProfileModal({
       setSubscribersCount(subsCount);
       setFollowersCount(follsCount);
       setFollowingCount(follingCount);
-      setHighlights(hls);
-
-      setVideos(initialVideos);
-      setTabVideos(prev => ({
-        ...prev,
-        posts: initialVideos
-      }));
+      if (!isSilent) {
+        setHighlights(hls);
+        setVideos(initialVideos);
+        setTabVideos(prev => ({ ...prev, posts: initialVideos }));
+      } else {
+        // On background refresh, preserve paginated tail and skip redundant list replacement if unchanged
+        setTabVideos(prev => {
+          const curPosts = prev.posts || [];
+          const nextLeadId = initialVideos[0]?.message_id || null;
+          const curLeadId = curPosts[0]?.message_id || null;
+          if (curPosts.length > initialVideos.length && nextLeadId && nextLeadId === curLeadId) {
+            return prev;
+          }
+          if (curPosts.length === initialVideos.length && nextLeadId === curLeadId && curPosts.length > 0) {
+            return prev;
+          }
+          return { ...prev, posts: initialVideos };
+        });
+      }
 
       // Cache the complete snapshot
       setCachedCreator(targetKey, {
@@ -514,16 +500,24 @@ export default function CreatorProfileModal({
     }
   }, [autoOpenSubscribe]);
 
-  // Main creator hydration & fetch effect
-  useEffect(() => {
-    let isMounted = true;
+  // Pre-paint synchronous hydration on creator switch (eliminates stale creator flash & scroll flicker)
+  useLayoutEffect(() => {
     const targetKey = normalizedTarget;
     if (!targetKey) return;
 
-    // Check if target is already cached in memory
+    const prevKey = activeDOMTargetRef.current;
+    if (prevKey && prevKey !== targetKey) {
+      const prevEl = isDesktopRef.current ? desktopScrollRef.current : mobileScrollRef.current;
+      if (prevEl) {
+        saveCreatorScroll(prevKey, prevEl.scrollTop || 0);
+      }
+    }
+
+    isSwitchingTargetRef.current = true;
+    activeDOMTargetRef.current = targetKey;
+
     const cached = getCachedCreator(targetKey);
     if (cached && cached.creatorData) {
-      // 🌟 INSTANT (0MS) CACHE RESTORATION (Always default back to Feed Posts on opening a creator)
       setCreatorData(cached.creatorData);
       setVideos(cached.videos || []);
       setTabVideos(cached.tabVideos || { posts: [], reposts: [], reels: [], premium: [] });
@@ -544,10 +538,13 @@ export default function CreatorProfileModal({
       const savedScroll = cached.scrollPosition || getCreatorScroll(targetKey);
       restoreScroll(savedScroll);
 
-      // Silent background refresh (stale-while-revalidate)
-      fetchCreator(targetKey, true);
+      // Avoid background re-fetch churn when switching quickly back and forth between cached profiles
+      const cacheAgeMs = Date.now() - (cached.timestamp || 0);
+      if (cacheAgeMs > 45_000) {
+        fetchCreator(targetKey, true);
+      }
     } else {
-      // First visit: cleanly reset active tab to main Posts and scroll to top
+      setCreatorData(null);
       setActiveTab("posts");
       setVideos([]);
       setTabVideos({ posts: [], reposts: [], reels: [], premium: [] });
@@ -561,11 +558,7 @@ export default function CreatorProfileModal({
       setError("");
       fetchCreator(targetKey, false);
     }
-
-    return () => {
-      isMounted = false;
-    };
-  }, [creatorUsername, normalizedTarget, fetchCreator, restoreScroll]);
+  }, [normalizedTarget, fetchCreator, restoreScroll]);
 
   useEffect(() => {
     if (!creatorData) return;
@@ -1590,8 +1583,7 @@ export default function CreatorProfileModal({
                 }}>
                   {(activeTab === "posts" || activeTab === "reposts") ? (
                     <div style={{
-                      width: "100%",
-                      animation: "fadeIn 0.3s ease-out"
+                      width: "100%"
                     }}>
                       {displayedVideos.map((v, idx) => (
                         <FeedPost 
@@ -1641,8 +1633,7 @@ export default function CreatorProfileModal({
                       gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
                       gap: isDesktop ? "6px" : "4px",
                       alignItems: "start",
-                      width: "100%",
-                      animation: "fadeIn 0.3s ease-out"
+                      width: "100%"
                     }}>
                       {displayedVideos.map((v, idx) => (
                         <VideoCard 

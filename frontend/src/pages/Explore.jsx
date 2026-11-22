@@ -575,56 +575,31 @@ export default function Explore({
     return () => target.removeEventListener("scroll", handleScroll);
   }, [isAnyModalOpen, isDesktop, isActive, getScrollY]);
 
-  // 🟢 Restore scroll position cleanly when overlays close or document scroll lock releases
+  // 🟢 Restore desktop rail scroll position when overlays close (mobile window scroll is restored atomically by scrollLock)
   useEffect(() => {
     const wasModalOpen = prevAnyModalOpenRef.current;
     prevAnyModalOpenRef.current = isAnyModalOpen;
-    if (!wasModalOpen || isAnyModalOpen || !isActive || isBackgroundScrollLocked()) return;
+    if (!wasModalOpen || isAnyModalOpen || !isActive || !isDesktop) return;
 
     const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
     requestAnimationFrame(() => {
       setScrollY(savedY);
     });
-    const timer = setTimeout(() => {
-      if (!isBackgroundScrollLocked() && Math.abs(getScrollY() - savedY) > 10) {
-        setScrollY(savedY);
-      }
-    }, 65);
-    return () => clearTimeout(timer);
-  }, [isAnyModalOpen, isActive, getScrollY, setScrollY]);
+  }, [isAnyModalOpen, isActive, isDesktop, setScrollY]);
 
-  useEffect(() => {
-    const handleScrollUnlock = (e) => {
-      if (e?.detail?.locked) return;
-      if (!isActive || isAnyModalOpen) return;
-      const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
-      requestAnimationFrame(() => {
-        if (!isBackgroundScrollLocked()) {
-          setScrollY(savedY);
-        }
-      });
-    };
-    window.addEventListener("scrollLockChange", handleScrollUnlock);
-    return () => window.removeEventListener("scrollLockChange", handleScrollUnlock);
-  }, [isActive, isAnyModalOpen, setScrollY]);
-
-  // 🟢 Restore scroll position when search modal closes
+  // 🟢 Restore desktop rail scroll position when search modal closes
   useEffect(() => {
     const handleRestoreFromSearch = () => {
+      if (!isDesktop) return;
       const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
       requestAnimationFrame(() => {
-        if (!isBackgroundScrollLocked()) setScrollY(savedY);
+        setScrollY(savedY);
       });
-      setTimeout(() => {
-        if (!isBackgroundScrollLocked() && Math.abs(getScrollY() - savedY) > 10) {
-          setScrollY(savedY);
-        }
-      }, 60);
     };
 
     window.addEventListener("searchModalClosed", handleRestoreFromSearch);
     return () => window.removeEventListener("searchModalClosed", handleRestoreFromSearch);
-  }, [getScrollY, setScrollY]);
+  }, [isDesktop, setScrollY]);
 
   // 🟢 Wrapped interactions to capture scroll position immediately before opening overlays
   const handleCommentClick = useCallback((video) => {

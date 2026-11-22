@@ -853,21 +853,6 @@ export default function Profile({
     return () => target.removeEventListener("scroll", handleScroll);
   }, [isDesktop, isActive, currentView]);
 
-  useEffect(() => {
-    const handleScrollUnlock = (e) => {
-      if (e?.detail?.locked) return;
-      if (!isActive || currentView !== "profile" || activeGroupRef.current) return;
-      const savedY = subTabScrollRef.current[activeProfileTabRef.current] ?? scrollPositionRef.current ?? 0;
-      requestAnimationFrame(() => {
-        if (!isBackgroundScrollLocked()) {
-          setProfileScrollY(savedY);
-        }
-      });
-    };
-    window.addEventListener("scrollLockChange", handleScrollUnlock);
-    return () => window.removeEventListener("scrollLockChange", handleScrollUnlock);
-  }, [isActive, currentView, setProfileScrollY]);
-
   const handleOpenVideo = useCallback(async (video, e) => {
     if (e && typeof e.preventDefault === "function") {
       e.preventDefault();

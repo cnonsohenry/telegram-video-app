@@ -1170,11 +1170,10 @@ export default function App() {
 
   useEffect(() => {
     const syncLockState = (e) => {
-      if (typeof e?.detail?.locked === "boolean") {
-        setIsGlobalScrollLocked(e.detail.locked);
-      } else {
-        setIsGlobalScrollLocked(isBackgroundScrollLocked());
-      }
+      const next = typeof e?.detail?.locked === "boolean" ? e.detail.locked : isBackgroundScrollLocked();
+      // Skip root App re-renders when App's own hasFullscreenOverlay state already governs the lock
+      if (hasFullscreenOverlayRef.current && next) return;
+      setIsGlobalScrollLocked((prev) => (prev === next ? prev : next));
     };
     window.addEventListener("scrollLockChange", syncLockState);
     return () => window.removeEventListener("scrollLockChange", syncLockState);
