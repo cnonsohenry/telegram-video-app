@@ -46,7 +46,7 @@ import {
 import { avatarUrlCache, avatarBufferCache, purgeAvatarCache } from "./avatarCache.js";
 import pool from "./db.js";
 import { fetchTelegramChat } from "./telegramCreatorSync.js";
-import { isAiRefusal } from "./sanitizer.js";
+import { isAiRefusal, sanitizeAiCaption } from "./sanitizer.js";
 import multer from "multer";
 import { uploadDirectToStream } from "./controllers/upload_premium.js";
 import { verifyPayment } from "./controllers/payment.js";
@@ -883,7 +883,7 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       console.error("⚠️ FFmpeg thumbnail extraction failed:", ffmpegErr.message);
     }
 
-    let cleanCaption = caption ? String(caption).trim() : "";
+    let cleanCaption = caption ? sanitizeAiCaption(String(caption).trim()) : "";
     if (!cleanCaption || isAiRefusal(cleanCaption)) {
       console.warn(`[UPLOAD-PREMIUM] ⚠️ AI refusal or empty caption detected: '${cleanCaption}'. Replacing with fallback.`);
       cleanCaption = safeCategory === "premium"

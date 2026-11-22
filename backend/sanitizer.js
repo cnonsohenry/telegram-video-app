@@ -186,6 +186,132 @@ export function getCleanBioFallback(creatorName, rawBio = "") {
   return template.replace("{name}", cleanName).slice(0, 245);
 }
 
+function stripWrappingAndOrphanQuotes(text) {
+  let cleaned = String(text || "").trim();
+  const quotePairs = [
+    ['"', '"'],
+    ["'", "'"],
+    ["“", "”"],
+    ["‘", "’"],
+    ["`", "`"],
+  ];
+  let changed = true;
+  while (changed && cleaned.length >= 2) {
+    changed = false;
+    for (const [qOpen, qClose] of quotePairs) {
+      if (cleaned.startsWith(qOpen) && cleaned.endsWith(qClose)) {
+        const inner = cleaned.slice(qOpen.length, cleaned.length - qClose.length).trim();
+        if (inner) {
+          cleaned = inner;
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  const dblCount = (cleaned.match(/"/g) || []).length;
+  if (dblCount % 2 === 1) {
+    if (cleaned.startsWith('"')) cleaned = cleaned.slice(1).trim();
+    else if (cleaned.endsWith('"')) cleaned = cleaned.slice(0, -1).trim();
+  }
+  const openCurly = (cleaned.match(/“/g) || []).length;
+  const closeCurly = (cleaned.match(/”/g) || []).length;
+  if (openCurly > closeCurly && cleaned.startsWith("“")) cleaned = cleaned.slice(1).trim();
+  if (closeCurly > openCurly && cleaned.endsWith("”")) cleaned = cleaned.slice(0, -1).trim();
+
+  return cleaned;
+}
+
+function cleanAiOutput(text, { stripHashtags = false, maxChars = 0 } = {}) {
+  if (!text || typeof text !== "string") return "";
+  let cleaned = text.trim();
+
+  if (isAiRefusal(cleaned)) return "";
+
+  // 1. Remove markdown code blocks and bold markers
+  cleaned = cleaned.replace(/^```[a-zA-Z]*\n?/, "").replace(/\n?```$/, "").trim();
+  cleaned = cleaned.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+
+  // 2. Remove conversational intro preambles
+  cleaned = cleaned.replace(
+    /^(?:looks like there are no[^\n]*:\s*|here['’]?s an? (?:catchy|revised|suggested|new|clean|short|alluring)?\s*(?:telegram\s*)?(?:channel\s*)?(?:bio|description|caption|option|one)?[^\n]*:\s*|here (?:is|are)[^\n]*:\s*|sure[!,.]?\s*(?:here['’]?s[^\n]*:\s*)?|(?:choose\s+(?:one|from)|pick\s+(?:one|your\s+favorite)|below\s+are)[^\n]*:\s*|(?:bio|channel\s*description|description|suggested\s*bio|telegram\s*bio|caption|suggested\s*caption)\s*:\s*)/i,
+    ""
+  ).trim();
+
+  // 3. Split multi-option lists / OR delimiters / quoted caption options and keep only Option 1
+  const caseInsensitiveSplits = [
+    /\n+\s*(?:option\s*[2-9b-z]\b|alternative\s*\d*|variation\s*\d*|version\s*\d*|idea\s*\d*|choice\s*\d*|caption\s*[2-9b-z]\b|\(choose\s+option|choose\s+option)\s*[:.)\-]?/i,
+    /\n+\s*(?:[2-9]\s*[.)](?=\s|$)|[b-z]\s*[.)](?=\s|$)|[-*•]\s+|\*{3,}|-{3,})/i,
+    /["”]\s+(?:OR|or|\*OR\*)\s+["“]/,
+    /["”]\s*\n+\s*["“]/,
+  ];
+  for (const pat of caseInsensitiveSplits) {
+    const idx = cleaned.search(pat);
+    if (idx > 0) {
+      const head = cleaned.slice(0, idx).trim();
+      if (head) cleaned = head;
+    }
+  }
+
+  const orIdx = cleaned.search(/\n+\s*(?:[*_]{1,2}\s*)?(?:OR|Or|or|VERSUS|VS\.?)(?:\s*[*_]{1,2})?\s*(?:\n+|:|$)/);
+  if (orIdx > 0) {
+    const head = cleaned.slice(0, orIdx).trim();
+    if (head) cleaned = head;
+  }
+
+  const nonEmptyLines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length >= 2) {
+    const quotedLineHits = nonEmptyLines.filter(
+      (ln) => ln.startsWith('"') || ln.startsWith("“") || ln.endsWith('"') || ln.endsWith("”")
+    ).length;
+    if (quotedLineHits >= 2) {
+      cleaned = nonEmptyLines[0];
+    }
+  }
+
+  // 4. Strip Option 1 / 1. / 1) / a. / leading bullet prefix
+  cleaned = cleaned.replace(/^(?:option\s*[1a]\b[:.\-\s]*|(?:1|a)\s*[.)]\s+|[-*•]\s+)/i, "").trim();
+
+  // 5. Remove trailing notes, reminders, disclaimer, SEO phrase tags, character count commentary
+  cleaned = cleaned.replace(/\n+\s*[\(\[]?\s*(?:\*+|_+)?\s*(?:creator\s+note|note|nb|ps|p\.s\.|reminder|tips?|explanation|disclaimer|seo\s*phrase|keywords?|reasoning|why\s+this|character\s*count|chars?)\s*:[\s\S]*$/i, "").trim();
+  cleaned = cleaned.replace(/\n+\s*[\(\[]?\s*(?:under\s*\d+|\d+)\s*(?:chars?|characters?)[^\)\n\]]*[\)\]]?\s*$/i, "").trim();
+  cleaned = cleaned.replace(/\n+\s*[-*•|]+\s*$/, "").trim();
+
+  // 6. Remove inline parenthetical notes, SEO phrase tags, and character counts
+  cleaned = cleaned.replace(
+    /\s*[*_]*\s*[\(\[]\s*(?:(?:under\s*\d+|\d+)\s*(?:chars?|characters?)|note|assuming|choose|tip|explanation|rationale|alternative|why\s+this|adjusted|focused|keeps\s+it|this\s+caption|written\s+in|pick\s+one|seo\s*phrase|reminder)\b[\s\S]*?[\)\]]\s*[*_]*/gi,
+    ""
+  ).trim();
+
+  // 7. Strip wrapping or orphan quotation marks
+  cleaned = stripWrappingAndOrphanQuotes(cleaned);
+
+  // 8. Optionally strip hashtags
+  if (stripHashtags) {
+    cleaned = cleaned.replace(/#\w+/g, "").trim();
+  }
+
+  // 9. Normalize spaces and linebreaks
+  cleaned = cleaned.replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+
+  // 10. Secondary refusal check
+  if (isAiRefusal(cleaned)) return "";
+
+  // 11. Length limit if specified
+  if (maxChars > 0 && cleaned.length > maxChars) {
+    const cutLimit = Math.max(20, maxChars - 7);
+    let truncated = cleaned.slice(0, cutLimit);
+    const lastSpace = truncated.lastIndexOf(" ");
+    if (lastSpace > Math.floor(maxChars * 0.7)) {
+      truncated = truncated.slice(0, lastSpace);
+    }
+    cleaned = truncated.trim() + "...";
+  }
+
+  return cleaned;
+}
+
 /**
  * Sanitizes an AI-generated bio or channel description.
  * Strips preambles, options, markdown, notes, and verifies zero AI refusals.
@@ -194,57 +320,14 @@ export function getCleanBioFallback(creatorName, rawBio = "") {
  * @returns {string}
  */
 export function sanitizeAiBio(text, creatorName = "") {
-  if (!text || typeof text !== "string") return "";
-  let cleaned = text.trim();
+  return cleanAiOutput(text, { stripHashtags: true, maxChars: 255 });
+}
 
-  if (isAiRefusal(cleaned)) return "";
-
-  // 1. Remove markdown code blocks
-  cleaned = cleaned.replace(/^```[a-zA-Z]*\n?/, "").replace(/\n?```$/, "").trim();
-
-  // 2. Remove conversational intro preambles
-  cleaned = cleaned.replace(
-    /^(?:here['’]?s an? (?:catchy|revised|suggested|new|clean|short|alluring)?\s*(?:telegram\s*)?(?:channel\s*)?(?:bio|description)[^\n]*:\s*|here (?:is|are)[^\n]*:\s*|sure[!,.]?\s*(?:here['’]?s[^\n]*:\s*)?|(?:bio|channel\s*description|description|suggested\s*bio|telegram\s*bio)\s*:\s*)/i,
-    ""
-  ).trim();
-
-  // 3. Truncate multiple options
-  const optionSplit = cleaned.split(/\n+\s*(?:option\s*[2-9b-z]|2\.|b\.|alternative\s*\d*|\(choose\s+option|choose\s+option|\bor\b\s*\n+["“'])/i);
-  if (optionSplit && optionSplit.length > 1) {
-    cleaned = optionSplit[0].trim();
-  }
-
-  // 4. Strip Option 1 prefix
-  cleaned = cleaned.replace(/^(?:option\s*[1a][:.\-]?|1\.|a\.)\s*/i, "").trim();
-
-  // 5. Remove trailing notes, disclaimer, character count commentary
-  cleaned = cleaned.replace(/\n+\s*(?:\*+\s*)?(?:creator\s+note|note|nb|ps|p\.s\.|tips?|explanation|disclaimer|character\s*count|chars?)\s*:[\s\S]*$/i, "").trim();
-  cleaned = cleaned.replace(/\n+\s*[\(\[]?\s*(?:under\s*\d+|\d+)\s*(?:chars?|characters?)[^\)\n\]]*[\)\]]?\s*$/i, "").trim();
-
-  // 6. Remove parenthetical notes and character counts
-  cleaned = cleaned.replace(/[\(\[]\s*(?:(?:under\s*\d+|\d+)\s*(?:chars?|characters?)|note|assuming|choose|tip|explanation|rationale)[\s\S]*?[\)\]]/gi, "").trim();
-
-  // 7. Strip wrapping quotation marks and backticks
-  cleaned = cleaned.replace(/^["'“”‘`]+/, "").replace(/["'“”’`]+$/, "").trim();
-
-  // 8. Strip hashtags
-  cleaned = cleaned.replace(/#\w+/g, "").trim();
-
-  // 9. Normalize spaces and linebreaks
-  cleaned = cleaned.replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-
-  // 10. Secondary refusal check
-  if (isAiRefusal(cleaned)) return "";
-
-  // 11. Length limit (255 max for Telegram channel about)
-  if (cleaned.length > 255) {
-    let truncated = cleaned.slice(0, 248);
-    const lastSpace = truncated.lastIndexOf(" ");
-    if (lastSpace > 180) {
-      truncated = truncated.slice(0, lastSpace);
-    }
-    cleaned = truncated.trim() + "...";
-  }
-
-  return cleaned;
+/**
+ * Sanitizes a post caption to strip multi-option lists, OR alternatives, SEO/reminder notes, and stray AI quotes.
+ * @param {string} text
+ * @returns {string}
+ */
+export function sanitizeAiCaption(text) {
+  return cleanAiOutput(text, { stripHashtags: false, maxChars: 0 });
 }

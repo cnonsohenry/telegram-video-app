@@ -26,7 +26,7 @@ import {
 } from "./r2.js";
 import { syncTelegramCreatorProfile } from "./telegramCreatorSync.js";
 import { purgeVideoAndInteractions } from "./admin.js";
-import { isAiRefusal } from "./sanitizer.js";
+import { isAiRefusal, sanitizeAiCaption } from "./sanitizer.js";
 import { purgeAvatarCache } from "./avatarCache.js";
 import { queueBackgroundPrewatermark } from "./watermark.js";
 import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
@@ -1001,7 +1001,7 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
       safeCategory = String(category).toLowerCase().trim();
     }
 
-    let sanitizedCaption = caption ? String(caption).trim().slice(0, 1000) : "";
+    let sanitizedCaption = caption ? sanitizeAiCaption(String(caption).trim()).slice(0, 1000) : "";
     if (isAiRefusal(sanitizedCaption)) {
       console.warn(`[CREATOR UPLOAD] ⚠️ Filtered AI refusal caption: '${sanitizedCaption}'. Replacing with fallback.`);
       sanitizedCaption = "Exclusive creator drop 🔥 Catch the full view now 👀";
@@ -1238,7 +1238,7 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
       }
     }
     const safeCategory = isVip ? "premium" : "community";
-    let sanitizedCaption = caption ? String(caption).trim().slice(0, 1000) : "";
+    let sanitizedCaption = caption ? sanitizeAiCaption(String(caption).trim()).slice(0, 1000) : "";
     if (isAiRefusal(sanitizedCaption)) {
       console.warn(`[CREATOR UPLOAD] ⚠️ Filtered AI refusal caption: '${sanitizedCaption}'. Replacing with fallback.`);
       sanitizedCaption = "Exclusive creator drop 🔥 Catch the full view now 👀";
