@@ -112,8 +112,38 @@ export default function Profile({
   
   const loaderRef = useRef(null);
   const scrollContainerRef = useRef(null); 
-  const scrollPositionRef = useRef(0);     
+  const scrollPositionRef = useRef(0);
+  const subTabScrollRef = useRef({});
+  const activeProfileTabRef = useRef(activeTab);
+  const wasGroupOpenRef = useRef(false);
+  const wasSettingsOpenRef = useRef(false);
+  const settingsReturnScrollRef = useRef(0);
   const lastScrollY = useRef(0);
+
+  useEffect(() => {
+    activeProfileTabRef.current = activeTab;
+  }, [activeTab]);
+
+  const getProfileScrollY = useCallback(() => {
+    if (isDesktop && scrollContainerRef.current) {
+      return scrollContainerRef.current.scrollTop || 0;
+    }
+    return window.scrollY || document.documentElement.scrollTop || 0;
+  }, [isDesktop]);
+
+  const setProfileScrollY = useCallback((y, smooth = false) => {
+    const safeY = Math.max(0, Math.round(y || 0));
+    if (isDesktop && scrollContainerRef.current) {
+      if (smooth) scrollContainerRef.current.scrollTo({ top: safeY, behavior: "smooth" });
+      else scrollContainerRef.current.scrollTop = safeY;
+    } else if (!isDesktop) {
+      try {
+        window.scrollTo({ top: safeY, behavior: smooth ? "smooth" : "instant" });
+      } catch (_) {
+        window.scrollTo(0, safeY);
+      }
+    }
+  }, [isDesktop]);
 
   const shouldHideUI = isUIHidden && !isDesktop; // Mobile only
 
@@ -212,6 +242,8 @@ export default function Profile({
   }, []);
 
   const handleOpenSettings = () => {
+    settingsReturnScrollRef.current = getProfileScrollY();
+    wasSettingsOpenRef.current = true;
     setCurrentView("settings");
     currentViewRef.current = "settings";
     if (!window.history.state?.settingsOpen) {
@@ -230,6 +262,24 @@ export default function Profile({
       window.history.back();
     }
   };
+
+  useEffect(() => {
+    if (currentView === "settings") {
+      wasSettingsOpenRef.current = true;
+      return;
+    }
+    if (!wasSettingsOpenRef.current || currentView !== "profile") return;
+    wasSettingsOpenRef.current = false;
+    const savedY = settingsReturnScrollRef.current || 0;
+    requestAnimationFrame(() => {
+      setProfileScrollY(savedY);
+      requestAnimationFrame(() => setProfileScrollY(savedY));
+    });
+    const t = setTimeout(() => {
+      if (Math.abs(getProfileScrollY() - savedY) > 6) setProfileScrollY(savedY);
+    }, 65);
+    return () => clearTimeout(t);
+  }, [currentView, getProfileScrollY, setProfileScrollY]);
 
   const handleCloseGroup = useCallback(() => {
     activeGroupRef.current = null;
@@ -773,10 +823,17 @@ export default function Profile({
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
+      if (!isActive || currentView !== "profile" || isBackgroundScrollLocked()) return;
       const currentY = isDesktop
         ? (scrollContainerRef.current?.scrollTop || 0)
         : (window.scrollY || document.documentElement.scrollTop || 0);
+
+      if (!activeGroupRef.current) {
+        scrollPositionRef.current = currentY;
+        if (activeProfileTabRef.current) {
+          subTabScrollRef.current[activeProfileTabRef.current] = currentY;
+        }
+      }
 
       setShowScrolledHeader(currentY > 105);
 
@@ -795,6 +852,21 @@ export default function Profile({
     target.addEventListener("scroll", handleScroll, { passive: true });
     return () => target.removeEventListener("scroll", handleScroll);
   }, [isDesktop, isActive, currentView]);
+
+  useEffect(() => {
+    const handleScrollUnlock = (e) => {
+      if (e?.detail?.locked) return;
+      if (!isActive || currentView !== "profile" || activeGroupRef.current) return;
+      const savedY = subTabScrollRef.current[activeProfileTabRef.current] ?? scrollPositionRef.current ?? 0;
+      requestAnimationFrame(() => {
+        if (!isBackgroundScrollLocked()) {
+          setProfileScrollY(savedY);
+        }
+      });
+    };
+    window.addEventListener("scrollLockChange", handleScrollUnlock);
+    return () => window.removeEventListener("scrollLockChange", handleScrollUnlock);
+  }, [isActive, currentView, setProfileScrollY]);
 
   const handleOpenVideo = useCallback(async (video, e) => {
     if (e && typeof e.preventDefault === "function") {
@@ -892,16 +964,41 @@ export default function Profile({
   }, [user, activeTab, setActiveVideo, activeGroup, isDesktop]); 
 
   useEffect(() => {
-    if (!activeGroup) {
-      requestAnimationFrame(() => {
-        if (isDesktop && scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = scrollPositionRef.current;
-        } else if (!isDesktop) {
-          window.scrollTo(0, scrollPositionRef.current || 0);
-        }
-      });
+    if (activeGroup) {
+      wasGroupOpenRef.current = true;
+      return;
     }
-  }, [activeGroup, isDesktop]);
+    if (!wasGroupOpenRef.current) return;
+    wasGroupOpenRef.current = false;
+    const savedY = scrollPositionRef.current || 0;
+    requestAnimationFrame(() => {
+      setProfileScrollY(savedY);
+    });
+  }, [activeGroup, setProfileScrollY]);
+
+  const handleProfileTabSelect = useCallback((nextTab, refreshFn = null) => {
+    if (nextTab === activeTab) {
+      subTabScrollRef.current[nextTab] = 0;
+      scrollPositionRef.current = 0;
+      setProfileScrollY(0, true);
+      if (refreshFn) refreshFn();
+      return;
+    }
+    if (!isBackgroundScrollLocked()) {
+      subTabScrollRef.current[activeTab] = getProfileScrollY();
+    }
+    const nextY = subTabScrollRef.current[nextTab] || 0;
+    scrollPositionRef.current = nextY;
+    activeProfileTabRef.current = nextTab;
+    setActiveTab(nextTab);
+    if (refreshFn) refreshFn();
+    requestAnimationFrame(() => {
+      setProfileScrollY(nextY);
+      setTimeout(() => {
+        if (Math.abs(getProfileScrollY() - nextY) > 6) setProfileScrollY(nextY);
+      }, 45);
+    });
+  }, [activeTab, getProfileScrollY, setProfileScrollY]);
 
   const handleShareProfile = () => {
     const shareUrl = `${window.location.origin}/?creator=${user?.username}`;
@@ -1467,17 +1564,14 @@ export default function Profile({
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "videos"} 
-            onClick={() => setActiveTab("videos")} 
+            onClick={() => handleProfileTabSelect("videos")} 
             icon={<Grid3X3 size={isDesktop ? 16 : 22} />} 
             label="POSTS" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "reposts"} 
-            onClick={() => {
-              setActiveTab("reposts");
-              if (refreshReposts) refreshReposts();
-            }} 
+            onClick={() => handleProfileTabSelect("reposts", refreshReposts)} 
             icon={<Repeat2 size={isDesktop ? 16 : 22} />} 
             label="REPOSTS" 
           />
@@ -1485,7 +1579,7 @@ export default function Profile({
             <TabButton 
               isDesktop={isDesktop} 
               active={activeTab === "premium"} 
-              onClick={() => setActiveTab("premium")} 
+              onClick={() => handleProfileTabSelect("premium")} 
               icon={<Lock size={isDesktop ? 16 : 22} />} 
               label="VIP EXCLUSIVE" 
             />
@@ -1493,24 +1587,21 @@ export default function Profile({
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "likes"} 
-            onClick={() => setActiveTab("likes")} 
+            onClick={() => handleProfileTabSelect("likes")} 
             icon={<Heart size={isDesktop ? 16 : 22} />} 
             label="LIKED" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "saved"} 
-            onClick={() => setActiveTab("saved")} 
+            onClick={() => handleProfileTabSelect("saved")} 
             icon={<Bookmark size={isDesktop ? 16 : 22} />} 
             label="SAVED" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "history"} 
-            onClick={() => {
-              setActiveTab("history");
-              if (refreshHistory) refreshHistory();
-            }} 
+            onClick={() => handleProfileTabSelect("history", refreshHistory)} 
             icon={<Clock size={isDesktop ? 16 : 22} />} 
             label="HISTORY" 
           />
@@ -1518,7 +1609,7 @@ export default function Profile({
             <TabButton 
               isDesktop={isDesktop} 
               active={activeTab === "subscriptions"} 
-              onClick={() => setActiveTab("subscriptions")} 
+              onClick={() => handleProfileTabSelect("subscriptions")} 
               icon={<Sparkles size={isDesktop ? 16 : 22} />} 
               label="VIP PASSES" 
             />

@@ -63,8 +63,10 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   const premiumInjectionMap = useRef(new Map());
   const premiumTracker = useRef(0);
   const scrollContainerRef = useRef(null);
-  const scrollPositionRef = useRef(0); 
-  const lastScrollY = useRef(0); 
+  const scrollPositionRef = useRef(0);
+  const categoryScrollRef = useRef({});
+  const wasGroupOpenRef = useRef(false);
+  const lastScrollY = useRef(0);
 
   const currentCategory = APP_CONFIG.categories[activeTab];
   const isDesktop = windowWidth > 1024;
@@ -451,13 +453,18 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
       return;
     }
 
-    window.scrollTo(0, 0);
+    const prevCat = APP_CONFIG.categories[activeCategoryRef.current];
+    if (prevCat && !isBackgroundScrollLocked()) {
+      categoryScrollRef.current[prevCat] = getScrollY();
+    }
+
     setIsChangingTab(true); 
     setActiveTab(index);
     activeCategoryRef.current = index;
     
     const catName = APP_CONFIG.categories[index];
     rememberHomeCategory(catName);
+    let shouldResetCategoryScroll = false;
     if (catName === "trends") {
       const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
       setTrendsTimeframe(newTimeframe);
@@ -468,6 +475,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
         delete newCache["trends"];
         return newCache;
       });
+      shouldResetCategoryScroll = !fromHistory;
     } else if (["knacks", "baddies", "hotties", "amateurs"].includes(catName)) {
       // 🎲 Randomly select one of the 3 modes: random feed, best performing for the week, most recent posts
       const newMode = CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
@@ -479,6 +487,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
         delete newCache[catName];
         return newCache;
       });
+      shouldResetCategoryScroll = !fromHistory;
     } else if (catName === "premium" && !fromHistory) {
       // 🟢 Always clear the cache for VIP/Premium on direct click so it generates a fresh random seed and feed
       setVideoCache(prev => {
@@ -486,7 +495,15 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
         delete newCache["premium"];
         return newCache;
       });
+      shouldResetCategoryScroll = true;
     }
+
+    const nextY = shouldResetCategoryScroll ? 0 : (categoryScrollRef.current[catName] || 0);
+    if (shouldResetCategoryScroll) {
+      categoryScrollRef.current[catName] = 0;
+    }
+    scrollPositionRef.current = nextY;
+    requestAnimationFrame(() => setScrollY(nextY));
 
     if (!fromHistory) {
       const catName = APP_CONFIG.categories[index];
@@ -507,7 +524,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
       window.history.replaceState(newState, document.title, `/?cat=${encodeURIComponent(catName)}`);
     }
-  }, [scrollToTop]);
+  }, [scrollToTop, getScrollY, setScrollY]);
 
   // 🟢 Handle topic / category selection from DesktopRightSidebar
   const handleSelectTopic = useCallback((catId) => {
@@ -720,11 +737,16 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   }, [user, unlockedVideos, activeGroup]);
   
   useEffect(() => {
-    if (!activeGroup) {
-      requestAnimationFrame(() => {
-        setScrollY(scrollPositionRef.current);
-      });
+    if (activeGroup) {
+      wasGroupOpenRef.current = true;
+      return;
     }
+    if (!wasGroupOpenRef.current) return;
+    wasGroupOpenRef.current = false;
+    const savedY = scrollPositionRef.current || 0;
+    requestAnimationFrame(() => {
+      setScrollY(savedY);
+    });
   }, [activeGroup, setScrollY]);
 
   useEffect(() => {
@@ -762,8 +784,13 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
+      if (!isActive || isBackgroundScrollLocked()) return;
       const currentY = getScrollY();
+      if (!activeGroupRef.current) {
+        scrollPositionRef.current = currentY;
+        const curCat = APP_CONFIG.categories[activeCategoryRef.current];
+        if (curCat) categoryScrollRef.current[curCat] = currentY;
+      }
       setShowScrollTop(prev => {
         const next = currentY > 400;
         return prev !== next ? next : prev;

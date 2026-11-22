@@ -448,8 +448,15 @@ export default function Explore({
   
   const scrollContainerRef = useRef(null);
   const scrollPositionRef = useRef(0);
+  const subTabScrollRef = useRef({ for_you: 0, following: 0, community: 0 });
+  const activeSubTabRef = useRef(activeTab);
+  const prevAnyModalOpenRef = useRef(isAnyModalOpen);
   const lastScrollY = useRef(0);
   const isFirstMount = useRef(true);
+
+  useEffect(() => {
+    activeSubTabRef.current = activeTab;
+  }, [activeTab]);
 
   const shouldHideUI = isUIHidden;
 
@@ -545,11 +552,12 @@ export default function Explore({
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isDesktop && (!isActive || isBackgroundScrollLocked())) return;
+      if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
       const currentY = getScrollY();
 
-      if (!isAnyModalOpen && currentY > 0) {
-        scrollPositionRef.current = currentY;
+      scrollPositionRef.current = currentY;
+      if (activeSubTabRef.current) {
+        subTabScrollRef.current[activeSubTabRef.current] = currentY;
       }
 
       if (currentY < 50) {
@@ -567,35 +575,51 @@ export default function Explore({
     return () => target.removeEventListener("scroll", handleScroll);
   }, [isAnyModalOpen, isDesktop, isActive, getScrollY]);
 
-  // 🟢 Restore scroll position when modals (comments, video, stories) close
+  // 🟢 Restore scroll position cleanly when overlays close or document scroll lock releases
   useEffect(() => {
-    if (!isAnyModalOpen && scrollPositionRef.current > 0) {
-      const savedY = scrollPositionRef.current;
-      requestAnimationFrame(() => {
+    const wasModalOpen = prevAnyModalOpenRef.current;
+    prevAnyModalOpenRef.current = isAnyModalOpen;
+    if (!wasModalOpen || isAnyModalOpen || !isActive || isBackgroundScrollLocked()) return;
+
+    const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
+    requestAnimationFrame(() => {
+      setScrollY(savedY);
+    });
+    const timer = setTimeout(() => {
+      if (!isBackgroundScrollLocked() && Math.abs(getScrollY() - savedY) > 10) {
         setScrollY(savedY);
-      });
-      setTimeout(() => {
-        if (Math.abs(getScrollY() - savedY) > 10) {
+      }
+    }, 65);
+    return () => clearTimeout(timer);
+  }, [isAnyModalOpen, isActive, getScrollY, setScrollY]);
+
+  useEffect(() => {
+    const handleScrollUnlock = (e) => {
+      if (e?.detail?.locked) return;
+      if (!isActive || isAnyModalOpen) return;
+      const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
+      requestAnimationFrame(() => {
+        if (!isBackgroundScrollLocked()) {
           setScrollY(savedY);
         }
-      }, 60);
-    }
-  }, [isAnyModalOpen, getScrollY, setScrollY]);
+      });
+    };
+    window.addEventListener("scrollLockChange", handleScrollUnlock);
+    return () => window.removeEventListener("scrollLockChange", handleScrollUnlock);
+  }, [isActive, isAnyModalOpen, setScrollY]);
 
   // 🟢 Restore scroll position when search modal closes
   useEffect(() => {
     const handleRestoreFromSearch = () => {
-      if (scrollPositionRef.current > 0) {
-        const savedY = scrollPositionRef.current;
-        requestAnimationFrame(() => {
+      const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
+      requestAnimationFrame(() => {
+        if (!isBackgroundScrollLocked()) setScrollY(savedY);
+      });
+      setTimeout(() => {
+        if (!isBackgroundScrollLocked() && Math.abs(getScrollY() - savedY) > 10) {
           setScrollY(savedY);
-        });
-        setTimeout(() => {
-          if (Math.abs(getScrollY() - savedY) > 10) {
-            setScrollY(savedY);
-          }
-        }, 60);
-      }
+        }
+      }, 60);
     };
 
     window.addEventListener("searchModalClosed", handleRestoreFromSearch);
@@ -605,16 +629,18 @@ export default function Explore({
   // 🟢 Wrapped interactions to capture scroll position immediately before opening overlays
   const handleCommentClick = useCallback((video) => {
     const curY = getScrollY();
-    if (curY > 0) {
-      scrollPositionRef.current = curY;
+    scrollPositionRef.current = curY;
+    if (activeSubTabRef.current) {
+      subTabScrollRef.current[activeSubTabRef.current] = curY;
     }
     if (onCommentClick) onCommentClick(video);
   }, [onCommentClick, getScrollY]);
 
   const handleFeedVideoClick = useCallback((video, e) => {
     const curY = getScrollY();
-    if (curY > 0) {
-      scrollPositionRef.current = curY;
+    scrollPositionRef.current = curY;
+    if (activeSubTabRef.current) {
+      subTabScrollRef.current[activeSubTabRef.current] = curY;
     }
     if (typeof window !== "undefined") {
       window.__activeVideoPlaylist = searchQuery.trim()
@@ -1052,6 +1078,8 @@ export default function Explore({
   // 🟢 TAB SWITCHING HANDLER
   const handleTabSwitch = (tab) => {
     if (tab === activeTab) {
+      subTabScrollRef.current[tab] = 0;
+      scrollPositionRef.current = 0;
       setScrollY(0, true);
       if (tab === "for_you") {
         setFeedMode("for_you");
@@ -1069,7 +1097,21 @@ export default function Explore({
       }
       return;
     }
+    if (!isBackgroundScrollLocked()) {
+      subTabScrollRef.current[activeTab] = getScrollY();
+    }
+    const nextY = subTabScrollRef.current[tab] || 0;
+    scrollPositionRef.current = nextY;
+    activeSubTabRef.current = tab;
     setActiveTab(tab);
+    requestAnimationFrame(() => {
+      setScrollY(nextY);
+      setTimeout(() => {
+        if (Math.abs(getScrollY() - nextY) > 8) {
+          setScrollY(nextY);
+        }
+      }, 45);
+    });
     if (tab === "following") {
       loadFollowingFeed(1, false);
     }

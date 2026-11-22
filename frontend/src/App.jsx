@@ -177,6 +177,43 @@ export default function App() {
     setIsFooterVisible(true);
   }, [activeTab]);
 
+  // Continuously capture active mobile document scroll position so footer clicks and Back/Forward
+  // history navigation (popstate) preserve every tab's independent scroll position accurately.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const trackTabScroll = () => {
+      if (window.innerWidth > 1024 || isBackgroundScrollLocked()) return;
+      const curTab = activeTabRef.current;
+      if (curTab) {
+        tabScrollPositionsRef.current[curTab] = window.scrollY || document.documentElement.scrollTop || 0;
+      }
+    };
+    window.addEventListener("scroll", trackTabScroll, { passive: true });
+    return () => window.removeEventListener("scroll", trackTabScroll);
+  }, []);
+
+  const restoreMobileTabScroll = useCallback((tabName) => {
+    if (typeof window === "undefined" || window.innerWidth > 1024) return;
+    const targetScrollY = tabScrollPositionsRef.current[tabName] || 0;
+    const applyScroll = () => {
+      if (isBackgroundScrollLocked()) return;
+      try {
+        window.scrollTo({ top: targetScrollY, behavior: "instant" });
+      } catch (_) {
+        window.scrollTo(0, targetScrollY);
+      }
+    };
+    requestAnimationFrame(() => {
+      applyScroll();
+      requestAnimationFrame(applyScroll);
+    });
+    setTimeout(() => {
+      if (activeTabRef.current === tabName && Math.abs((window.scrollY || 0) - targetScrollY) > 6) {
+        applyScroll();
+      }
+    }, 55);
+  }, []);
+
   // 🟢 Switch footer tabs with browser history integration
   const handleTabSwitch = useCallback((tabName, fromHistory = false) => {
     if (activeTabRef.current === tabName && !fromHistory) {
@@ -187,17 +224,11 @@ export default function App() {
 
     const prevTab = activeTabRef.current;
     if (typeof window !== "undefined" && window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
-      tabScrollPositionsRef.current[prevTab] = window.scrollY || 0;
+      tabScrollPositionsRef.current[prevTab] = window.scrollY || document.documentElement.scrollTop || 0;
     }
     activeTabRef.current = tabName;
     setActiveTab(tabName);
-
-    if (typeof window !== "undefined" && window.innerWidth <= 1024) {
-      const targetScrollY = tabScrollPositionsRef.current[tabName] || 0;
-      requestAnimationFrame(() => {
-        window.scrollTo(0, targetScrollY);
-      });
-    }
+    restoreMobileTabScroll(tabName);
 
     // 🟢 Close any active overlays when switching footer tabs
     if (activeVideoRef.current) {
@@ -495,8 +526,12 @@ export default function App() {
       // 6. If search overlay or profile follow list was open, their popstate listeners handle it
       if (state.searchOpen || state.profileFollowList) {
         if (state.tab && state.tab !== activeTabRef.current) {
+          if (window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
+            tabScrollPositionsRef.current[activeTabRef.current] = window.scrollY || document.documentElement.scrollTop || 0;
+          }
           activeTabRef.current = state.tab;
           setActiveTab(state.tab);
+          restoreMobileTabScroll(state.tab);
         }
         return;
       }
@@ -506,14 +541,18 @@ export default function App() {
       const targetTab = state.tab || params.get("tab") || (params.get("admin") === "true" ? "admin" : "home");
 
       if (targetTab !== activeTabRef.current) {
+        if (window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
+          tabScrollPositionsRef.current[activeTabRef.current] = window.scrollY || document.documentElement.scrollTop || 0;
+        }
         activeTabRef.current = targetTab;
         setActiveTab(targetTab);
+        restoreMobileTabScroll(targetTab);
       }
     };
 
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [getNextZIndex]);
+  }, [getNextZIndex, restoreMobileTabScroll]);
 
   // 🟢 Seamless in-app legal page navigation
   const handleOpenLegal = useCallback((pageId) => {
@@ -1120,6 +1159,7 @@ export default function App() {
     viewingCreator ||
     showDiscoverCreators ||
     messagesModalState.isOpen ||
+    showNotificationsModal ||
     showAuthModal ||
     loginPromptAction ||
     emailVerificationState

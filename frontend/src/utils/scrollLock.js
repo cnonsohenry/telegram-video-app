@@ -59,15 +59,29 @@ export function acquireScrollLock() {
       document.body.style.width = "";
 
       if (isMobile && restoreY > 0) {
-        window.scrollTo(0, restoreY);
+        try {
+          window.scrollTo({ top: restoreY, behavior: "instant" });
+        } catch (_) {
+          window.scrollTo(0, restoreY);
+        }
       }
 
       lockedScrollY = 0;
-      notifyScrollLockChange(false);
 
-      // Clear suppression guard on next frame so restored scrollTo(0, restoreY) doesn't trigger UI jump
+      // Keep pendingUnlockWindow active across the layout/scroll restoration frame so background
+      // scroll listeners do not overwrite saved scroll positions with 0 mid-transition.
       requestAnimationFrame(() => {
+        if (activeLockCount === 0 && isMobile && restoreY > 0 && Math.abs((window.scrollY || document.documentElement.scrollTop || 0) - restoreY) > 2) {
+          try {
+            window.scrollTo({ top: restoreY, behavior: "instant" });
+          } catch (_) {
+            window.scrollTo(0, restoreY);
+          }
+        }
         pendingUnlockWindow = false;
+        if (activeLockCount === 0) {
+          notifyScrollLockChange(false);
+        }
       });
     }
   };
