@@ -217,10 +217,12 @@ export async function getWatermarkedDownloadUrl(video, safeFilename, signWorkerU
 }
 
 /**
- * Fires a non-blocking pre-watermark request to the Python engine server right after video upload
- * so downloads hit the R2 'watermarked/' cache immediately without waiting for encoding.
+ * Fires a non-blocking pre-watermark request to the Python engine server right after video upload.
+ * Disabled by default (ENABLE_PREWATERMARK !== "true") to avoid doubling Cloudflare R2 storage for
+ * videos before any user downloads them; watermarks are generated on-demand during download instead.
  */
 export function queueBackgroundPrewatermark(video) {
+  if (process.env.ENABLE_PREWATERMARK !== "true") return;
   const { baseUrl, apiKey } = getEngineConfig();
   if (!baseUrl || !video) return;
 

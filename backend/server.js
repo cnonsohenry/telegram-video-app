@@ -25,7 +25,8 @@ import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
 import { generateDownloadUrl, uploadImageToR2, getSignedMediaFallbackUrl, ensureVideoThumbnailInR2 } from "./r2.js"; 
-import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js"; 
+import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js";
+import { pruneExpiredUnhighlightedStories } from "./storyPruner.js";
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { isAdmin, syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
@@ -5298,6 +5299,13 @@ cron.schedule("0 3 * * *", () => {
 // 🟢 Daily AI UX-Friction & Error Brief (08:30 UTC daily)
 cron.schedule("30 8 * * *", () => {
   void generateDailyUxFrictionBrief();
+});
+
+// 🟢 Daily R2 Story Pruner (04:15 UTC daily): cleans expired (>7d) unhighlighted automated stories
+cron.schedule("15 4 * * *", () => {
+  pruneExpiredUnhighlightedStories(pool, { graceDays: 7, maxDelete: 1500 }).catch((err) => {
+    console.warn("⚠️ [STORY PRUNER] Scheduled sweep error:", err.message);
+  });
 });
 
 const PORT = process.env.PORT || 3000;
