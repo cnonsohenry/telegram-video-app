@@ -11,21 +11,24 @@ export const CHAT_STICKERS = [
 ];
 
 export const CHAT_COLORS = {
-  canvas: "#0a0b0d",
-  headerBg: "rgba(10, 11, 13, 0.92)",
-  headerBorder: "none",
+  canvas: "#09090b",
+  surface: "#111215",
+  sheetBg: "#18181b",
+  pillBg: "#27272a",
+  headerBg: "rgba(9, 9, 11, 0.86)",
+  headerBorder: "rgba(255, 255, 255, 0.05)",
   ownBubble: "#0d4f43",
-  otherBubble: "#16181e",
-  composerBg: "#16181e",
+  otherBubble: "#18181b",
+  composerBg: "rgba(24, 24, 27, 0.9)",
   trayBg: "#14161c",
   tealAccent: "#2dd4bf",
   tealPill: "#14b8a6",
-  champagneAccent: "#d1d5db",
-  lightActionBg: "#f3f4f6",
-  lightActionInk: "#0a0b0d"
+  champagneAccent: "#d4d4d8",
+  lightActionBg: "#e4e4e7",
+  lightActionInk: "#09090b"
 };
 
-const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="380" viewBox="0 0 380 380" fill="none" stroke="rgba(255,255,255,0.055)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="380" viewBox="0 0 380 380" fill="none" stroke="rgba(255,255,255,0.032)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
   <!-- Large & medium illustrations -->
   <g transform="translate(26 24) rotate(-14)">
     <circle cx="16" cy="16" r="9"/>
@@ -39,9 +42,9 @@ const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" hei
   </g>
   <g transform="translate(168 22) rotate(-8)">
     <path d="M4 12c0-6 6-10 14-10s14 4 14 10-6 10-14 10h-4l-7 5v-5.5C5.2 19.6 4 16 4 12z"/>
-    <circle cx="12" cy="12" r="1.2" fill="rgba(255,255,255,0.055)"/>
-    <circle cx="18" cy="12" r="1.2" fill="rgba(255,255,255,0.055)"/>
-    <circle cx="24" cy="12" r="1.2" fill="rgba(255,255,255,0.055)"/>
+    <circle cx="12" cy="12" r="1.2" fill="rgba(255,255,255,0.032)"/>
+    <circle cx="18" cy="12" r="1.2" fill="rgba(255,255,255,0.032)"/>
+    <circle cx="24" cy="12" r="1.2" fill="rgba(255,255,255,0.032)"/>
   </g>
   <g transform="translate(248 20) rotate(18)">
     <path d="M4 13l18-7v18l-18-7v-4z"/>
@@ -176,36 +179,36 @@ const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" hei
 
   <!-- Micro gap-fillers -->
   <circle cx="14" cy="62" r="2"/>
-  <circle cx="74" cy="16" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="74" cy="16" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <circle cx="138" cy="16" r="2.2"/>
-  <circle cx="222" cy="14" r="1.5" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="222" cy="14" r="1.5" fill="rgba(255,255,255,0.032)"/>
   <circle cx="296" cy="18" r="2.3"/>
   <circle cx="366" cy="16" r="1.5"/>
   <path d="M48 76l2 4 4 1-3 3 .6 4-3.6-2-3.6 2 .6-4-3-3 4-1z"/>
   <path d="M122 68c2-2 5 0 3 3s-4 1-2-1" />
   <circle cx="196" cy="66" r="2.5"/>
   <path d="M266 64l3 5h-6z"/>
-  <circle cx="338" cy="68" r="1.8" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="338" cy="68" r="1.8" fill="rgba(255,255,255,0.032)"/>
   <circle cx="12" cy="138" r="2.4"/>
-  <circle cx="76" cy="112" r="1.5" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="76" cy="112" r="1.5" fill="rgba(255,255,255,0.032)"/>
   <path d="M114 148l2.5 5 2.5-5"/>
   <circle cx="194" cy="112" r="2"/>
   <path d="M262 114l4 4m0-4l-4 4"/>
-  <circle cx="302" cy="152" r="1.8" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="302" cy="152" r="1.8" fill="rgba(255,255,255,0.032)"/>
   <circle cx="368" cy="114" r="2.2"/>
   <path d="M44 152l3-3 3 3"/>
   <circle cx="80" cy="186" r="2"/>
-  <circle cx="148" cy="196" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="148" cy="196" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <path d="M222 186l4 2-4 2z"/>
   <circle cx="298" cy="188" r="2.4"/>
-  <circle cx="368" cy="186" r="1.5" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="368" cy="186" r="1.5" fill="rgba(255,255,255,0.032)"/>
   <circle cx="14" cy="222" r="2"/>
   <path d="M84 226l3-5 3 5"/>
   <circle cx="152" cy="226" r="2.2"/>
   <path d="M228 222c2-3 5-1 3 2"/>
-  <circle cx="302" cy="224" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="302" cy="224" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <circle cx="368" cy="236" r="2"/>
-  <circle cx="16" cy="296" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="16" cy="296" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <circle cx="84" cy="300" r="2.3"/>
   <path d="M156 300l2-4 2 4 4 1-3 2.5.6 3.5-3.6-1.8-3.6 1.8.6-3.5-3-2.5 4-1z"/>
   <circle cx="228" cy="302" r="1.8"/>
@@ -213,16 +216,16 @@ const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" hei
   <circle cx="368" cy="304" r="2.4"/>
   <circle cx="14" cy="364" r="2"/>
   <path d="M90 366l4 2-2 4z"/>
-  <circle cx="156" cy="368" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="156" cy="368" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <circle cx="232" cy="368" r="2.2"/>
   <path d="M304 366l2.5-4 2.5 4"/>
   <circle cx="366" cy="366" r="1.8"/>
   <path d="M52 104c1.5-1.5 3.5 0 2.5 2s-3 1.5-2-.5"/>
   <path d="M188 148l2 4 4 1-3 2.5.5 3.5-3.5-1.8-3.5 1.8.5-3.5-3-2.5 4-1z"/>
-  <circle cx="266" cy="148" r="1.6" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="266" cy="148" r="1.6" fill="rgba(255,255,255,0.032)"/>
   <path d="M54 242l3 3m0-3l-3 3"/>
   <circle cx="122" cy="264" r="1.8"/>
-  <circle cx="200" cy="264" r="1.5" fill="rgba(255,255,255,0.055)"/>
+  <circle cx="200" cy="264" r="1.5" fill="rgba(255,255,255,0.032)"/>
   <path d="M272 264c2-2 4 0 2.5 2.5"/>
   <circle cx="342" cy="264" r="2.2"/>
 </svg>`;

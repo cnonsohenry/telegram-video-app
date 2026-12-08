@@ -22,21 +22,27 @@ export const ATELIER_BRAND = {
 
 export const ATELIER_PALETTE = {
   canvas: '#09090b',
-  surface: '#111114',
-  elevated: '#17171b',
-  border: '#242429',
-  hairline: '#1e1e24',
-  champagne: '#e6d5b8',
-  champagneMuted: '#cbb999',
-  champagneBorder: '#3c3429',
-  ivory: '#f2efe9',
-  ink: '#d6d3cc',
-  muted: '#8a877f',
-  subtle: '#64615b'
+  surface: '#111215',
+  elevated: '#18181b',
+  pill: '#27272a',
+  border: '#202229',
+  hairline: '#1c1e24',
+  accent: '#2dd4bf',
+  accentSoft: '#14b8a6',
+  accentBorder: '#163834',
+  champagne: '#2dd4bf',
+  champagneMuted: '#2dd4bf',
+  champagneBorder: '#163834',
+  ivory: '#f4f4f5',
+  buttonBg: '#e4e4e7',
+  ink: '#d4d4d8',
+  muted: '#a1a1aa',
+  subtle: '#71717a',
+  faint: '#52525b'
 };
 
-export const FONT_SERIF = "Georgia, 'Times New Roman', Times, serif";
-export const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+export const FONT_SERIF = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+export const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 export const FONT_MONO = "'SF Mono', ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
 
 export default function AtelierEmailLayout({
@@ -175,18 +181,18 @@ const styles = {
   cardTable: {
     backgroundColor: ATELIER_PALETTE.surface,
     border: `1px solid ${ATELIER_PALETTE.border}`,
-    borderRadius: '14px',
+    borderRadius: '18px',
     borderCollapse: 'separate',
     borderSpacing: '0',
     width: '100%',
     overflow: 'hidden'
   },
   cardCell: {
-    padding: '30px 28px',
+    padding: '32px 28px',
     verticalAlign: 'top'
   },
   headerSection: {
-    padding: '0 0 18px 0'
+    padding: '0 0 20px 0'
   },
   brandRowLink: {
     textDecoration: 'none',
@@ -196,25 +202,25 @@ const styles = {
   logoImg: {
     width: '34px',
     height: '34px',
-    borderRadius: '8px',
-    border: '1px solid #2c2720',
+    borderRadius: '10px',
+    border: `1px solid ${ATELIER_PALETTE.border}`,
     backgroundColor: ATELIER_PALETTE.canvas,
     display: 'block'
   },
   wordmarkSans: {
     fontFamily: FONT_SANS,
-    fontSize: '19px',
+    fontSize: '18px',
     fontWeight: '700',
     letterSpacing: '-0.03em',
     color: ATELIER_PALETTE.ivory
   },
   wordmarkSerif: {
-    fontFamily: FONT_SERIF,
-    fontStyle: 'italic',
-    fontSize: '20.5px',
-    fontWeight: '400',
-    letterSpacing: '-0.01em',
-    color: ATELIER_PALETTE.champagne,
+    fontFamily: FONT_SANS,
+    fontStyle: 'normal',
+    fontSize: '18px',
+    fontWeight: '500',
+    letterSpacing: '-0.02em',
+    color: ATELIER_PALETTE.muted,
     marginLeft: '1px'
   },
   hairline: {
@@ -224,26 +230,26 @@ const styles = {
     margin: '0'
   },
   contentSection: {
-    padding: '26px 0 24px 0'
+    padding: '28px 0 26px 0'
   },
   kickerText: {
     fontFamily: FONT_MONO,
     fontSize: '10px',
     fontWeight: '600',
-    letterSpacing: '0.2em',
+    letterSpacing: '0.18em',
     textTransform: 'uppercase',
-    color: ATELIER_PALETTE.champagneMuted,
+    color: ATELIER_PALETTE.accent,
     margin: '0 0 10px 0',
     lineHeight: '1.2'
   },
   headingText: {
-    fontFamily: FONT_SERIF,
-    fontSize: '25px',
-    fontWeight: '400',
+    fontFamily: FONT_SANS,
+    fontSize: '23px',
+    fontWeight: '700',
     color: ATELIER_PALETTE.ivory,
-    letterSpacing: '-0.01em',
-    lineHeight: '1.24',
-    margin: '0 0 18px 0'
+    letterSpacing: '-0.025em',
+    lineHeight: '1.26',
+    margin: '0 0 16px 0'
   },
   footerSection: {
     padding: '20px 0 0 0'
@@ -260,7 +266,7 @@ const styles = {
     whiteSpace: 'nowrap'
   },
   dot: {
-    color: '#3f3f46',
+    color: ATELIER_PALETTE.faint,
     fontSize: '12px',
     padding: '0 4px'
   },
@@ -274,7 +280,7 @@ const styles = {
     fontFamily: FONT_MONO,
     fontSize: '10.5px',
     letterSpacing: '0.04em',
-    color: '#524f4a',
+    color: ATELIER_PALETTE.faint,
     margin: '4px 0 0 0'
   }
 };

@@ -7,6 +7,7 @@ import { resolveViewerIdentity } from "./personalization.js";
 import { extractClientInfo } from "./downloadTracker.js";
 import { createNotification } from "./notifications.js";
 import { sendHtmlEmail, isMailerConfigured } from "./utils/mailer.js";
+import { buildSupportReplyEmail } from "./emails/emailTemplate.js";
 
 const BOT_TOKEN = process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "";
 const TELEGRAM_API = BOT_TOKEN ? `https://api.telegram.org/bot${BOT_TOKEN}` : "";
@@ -857,24 +858,18 @@ export function attachDiagnosticsAdminRoutes(router) {
         deliveredChannel = "in_app";
       } else if (replyChannel === "email" && ticket.contact_email && isMailerConfigured()) {
         const appUrl = (process.env.FRONTEND_URL || "https://naijahomemade.com").replace(/\/+$/, "");
-        const mailHtml = `
-          <div style="font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;background:#0a0b0d;color:#f4f4f5;padding:24px;border-radius:12px;max-width:540px;">
-            <h2 style="margin:0 0 10px 0;font-size:18px;color:#ffffff;">Update on your feedback</h2>
-            <p style="margin:0 0 14px 0;font-size:14px;line-height:1.55;color:#e5e7eb;white-space:pre-line;">${escapeHtml(replyMsg)}</p>
-            <div style="background:#111215;padding:12px 14px;border-radius:10px;margin-bottom:16px;font-size:12.5px;color:#9ca3af;">
-              <strong style="color:#d1d5db;">Your original report:</strong><br/>
-              ${escapeHtml(cleanStr(ticket.message, 260))}
-            </div>
-            <a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#f3f4f6;color:#0a0b0d;text-decoration:none;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:700;">
-              Return to App
-            </a>
-          </div>
-        `;
+        const categoryLabel = CATEGORY_LABELS[ticket.category] || "Support";
+        const mailHtml = buildSupportReplyEmail({
+          categoryLabel,
+          replyMessage: replyMsg,
+          originalMessage: cleanStr(ticket.message, 260),
+          appUrl
+        });
         const mailRes = await sendHtmlEmail(
           ticket.contact_email,
-          `Update on your ${CATEGORY_LABELS[ticket.category] || "support"} report`,
+          `Update on your ${categoryLabel} report`,
           mailHtml,
-          `${replyMsg}\n\nYour original report:\n${ticket.message}\n\n${appUrl}`
+          `${replyMsg}\n\nYour original note:\n${cleanStr(ticket.message, 260)}\n\n${appUrl}`
         );
         if (mailRes.success) deliveredChannel = "email";
       }

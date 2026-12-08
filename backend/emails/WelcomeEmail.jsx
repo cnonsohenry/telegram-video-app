@@ -33,7 +33,7 @@ export default function WelcomeEmail({ username = 'Member' }) {
       heading={
         <>
           Welcome,{' '}
-          <span style={{ color: ATELIER_PALETTE.champagne, fontStyle: 'italic' }}>
+          <span style={{ color: ATELIER_PALETTE.accent }}>
             {username}
           </span>
           .
@@ -111,7 +111,7 @@ const indexCell = {
   fontSize: '10.5px',
   fontWeight: '600',
   letterSpacing: '0.1em',
-  color: ATELIER_PALETTE.champagne
+  color: ATELIER_PALETTE.accent
 };
 
 const itemTitle = {
@@ -132,14 +132,14 @@ const itemDesc = {
 };
 
 const ctaButton = {
-  backgroundColor: ATELIER_PALETTE.ivory,
+  backgroundColor: ATELIER_PALETTE.buttonBg,
   color: ATELIER_PALETTE.canvas,
   fontFamily: FONT_SANS,
   fontSize: '13.5px',
   fontWeight: '700',
   textDecoration: 'none',
-  padding: '12px 28px',
+  padding: '12px 26px',
   borderRadius: '9999px',
-  letterSpacing: '0.01em',
+  letterSpacing: '0.005em',
   display: 'inline-block'
 };

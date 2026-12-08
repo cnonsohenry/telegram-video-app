@@ -12,6 +12,7 @@ import { GiftEmblem, StarAmount } from "./StarEmblems";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 import { useVisualViewport } from "../hooks/useVisualViewport";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import {
   CHAT_QUICK_EMOJIS as DM_QUICK_EMOJIS,
   CHAT_STICKERS as DM_STICKERS,
@@ -175,6 +176,7 @@ export default function MessagesModal({
   const [conversations, setConversations] = useState(() => getCachedInbox(userId) || []);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [searchUsers, setSearchUsers] = useState([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
 
@@ -192,12 +194,17 @@ export default function MessagesModal({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState(null);
 
+  const inboxListRef = useRef(null);
+  const threadListRef = useRef(null);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const latestMsgIdRef = useRef(0);
   const prewarmedThreadsRef = useRef(new Set());
   const localObjectUrlsRef = useRef(new Set());
   const threadAbortRef = useRef(null);
+
+  useSmoothWheelScroll(inboxListRef, { enabled: isDesktop && Boolean(isOpen) && !activePartner });
+  useSmoothWheelScroll(threadListRef, { enabled: isDesktop && Boolean(isOpen) && Boolean(activePartner) });
 
   // Navigation & history refs (avoids stale closures and listener thrashing)
   const wasOpenRef = useRef(false);
@@ -1053,16 +1060,16 @@ export default function MessagesModal({
         height: isDesktop ? "100%" : "100dvh",
         ...dmMobileBox,
         zIndex,
-        backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.34)" : "#09090b",
-        backdropFilter: "none",
-        WebkitBackdropFilter: "none",
+        backgroundColor: isDesktop ? "rgba(5, 6, 8, 0.58)" : "#09090b",
+        backdropFilter: isDesktop ? "blur(6px)" : "none",
+        WebkitBackdropFilter: isDesktop ? "blur(6px)" : "none",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         overflow: "hidden",
         overscrollBehavior: "contain",
         touchAction: isDesktop ? "auto" : "none",
-        animation: isDesktop ? "dmBackdropFadeIn 0.18s ease-out forwards" : "none"
+        animation: isDesktop ? "dmBackdropFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards" : "none"
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -1075,13 +1082,13 @@ export default function MessagesModal({
           maxWidth: isDesktop ? "94vw" : "100%",
           height: isDesktop ? "min(740px, 88vh)" : "100%",
           minHeight: isDesktop ? undefined : "100%",
-          backgroundColor: partner ? "#0b0c10" : (isDesktop ? "#18181b" : "#09090b"),
+          backgroundColor: partner ? "#09090b" : (isDesktop ? "#111215" : "#09090b"),
           backgroundImage: partner ? WHATSAPP_CHAT_WALLPAPER : "none",
           backgroundRepeat: partner ? "repeat" : undefined,
           backgroundSize: partner ? "380px 380px" : undefined,
-          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-          borderRadius: isDesktop ? "20px" : "0",
-          boxShadow: isDesktop ? "0 14px 40px rgba(0, 0, 0, 0.36)" : "none",
+          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.06)" : "none",
+          borderRadius: isDesktop ? "22px" : "0",
+          boxShadow: isDesktop ? "0 20px 56px rgba(0, 0, 0, 0.52)" : "none",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1089,63 +1096,61 @@ export default function MessagesModal({
           touchAction: "pan-y",
           color: "#f4f4f5",
           animation: isDesktop
-            ? "dmDesktopModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+            ? "dmDesktopModalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
             : dmViewport.keyboardOpen
               ? "none"
-              : "dmMobileModalIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+              : "dmMobileModalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* TOP HEADER (distinct elevated obsidian bar that stands out cleanly over wallpaper) */}
+        {/* TOP HEADER (calm translucent obsidian bar with whisper hairline) */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            padding: isDesktop ? "14px 18px" : "12px 14px",
-            borderBottom: partner
-              ? "1px solid rgba(255, 255, 255, 0.1)"
-              : "1px solid rgba(255, 255, 255, 0.08)",
+            padding: isDesktop ? "12px 16px" : "10px 14px",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.05)",
             backgroundColor: partner
-              ? "rgba(22, 24, 29, 0.92)"
+              ? "rgba(9, 9, 11, 0.82)"
               : isDesktop
-                ? "#1d1e24"
-                : "#141418",
-            backdropFilter: partner ? "blur(20px)" : "none",
-            WebkitBackdropFilter: partner ? "blur(20px)" : "none",
-            boxShadow: partner
-              ? "0 6px 24px rgba(0, 0, 0, 0.52)"
-              : "0 4px 16px rgba(0, 0, 0, 0.35)",
+                ? "rgba(17, 18, 21, 0.88)"
+                : "rgba(9, 9, 11, 0.88)",
+            backdropFilter: "blur(20px)",
+            WebkitBackdropFilter: "blur(20px)",
             flexShrink: 0,
             gap: "10px",
             zIndex: 4
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
             <button
               type="button"
               onClick={handleBack}
+              className="nhm-tactile dm-icon-btn"
               style={{
-                background: "rgba(255, 255, 255, 0.06)",
+                background: "transparent",
                 border: "none",
                 color: "#f4f4f5",
                 cursor: "pointer",
-                width: "44px",
-                height: "44px",
-                marginLeft: "-4px",
+                width: "48px",
+                height: "48px",
+                marginLeft: "-8px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: "50%",
-                touchAction: "manipulation"
+                touchAction: "manipulation",
+                flexShrink: 0
               }}
               aria-label="Back"
             >
-              <ArrowLeft size={24} />
+              <ArrowLeft size={23} strokeWidth={2.1} />
             </button>
 
             {partner ? (
               <div
+                className="nhm-tactile"
                 onClick={() => {
                   if (onOpenCreator && partner.username) {
                     onOpenCreator(partner.username);
@@ -1168,12 +1173,12 @@ export default function MessagesModal({
                     height: "38px",
                     borderRadius: "50%",
                     objectFit: "cover",
-                    backgroundColor: "#27272a",
-                    border: "1px solid rgba(255, 255, 255, 0.14)",
+                    backgroundColor: "#18181b",
+                    border: "1px solid rgba(255, 255, 255, 0.08)",
                     flexShrink: 0
                   }}
                 />
-                <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: "2px", minWidth: 0 }}>
+                <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: "1px", minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
                     <span
                       style={getCreatorDisplayNameStyle(
@@ -1183,6 +1188,7 @@ export default function MessagesModal({
                           fontSize: "15px",
                           fontWeight: "700",
                           lineHeight: "1.2",
+                          letterSpacing: "-0.01em",
                           color: "#f4f4f5",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
@@ -1194,15 +1200,15 @@ export default function MessagesModal({
                     </span>
                     {partner.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
                   </div>
-                  <span style={{ fontSize: "12px", lineHeight: "1.2", color: "#b4b4bd" }}>
+                  <span style={{ fontSize: "12px", lineHeight: "1.2", color: "#a1a1aa" }}>
                     @{partner.username}
                   </span>
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <DirectMessageIcon size={23} color="#f4f4f5" strokeWidth={2.25} />
-                <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
+                <DirectMessageIcon size={21} color="#f4f4f5" strokeWidth={2.1} />
+                <span style={{ fontSize: "19px", fontWeight: "700", letterSpacing: "-0.02em", color: "#f4f4f5" }}>
                   Messages
                 </span>
               </div>
@@ -1213,21 +1219,23 @@ export default function MessagesModal({
             <button
               type="button"
               onClick={handleCloseWholeModal}
+              className="nhm-tactile dm-icon-btn"
               style={{
-                background: "#27272a",
+                background: "rgba(255, 255, 255, 0.05)",
                 border: "none",
-                color: "#d4d4d8",
+                color: "#a1a1aa",
                 width: "40px",
                 height: "40px",
                 borderRadius: "50%",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                cursor: "pointer"
+                cursor: "pointer",
+                flexShrink: 0
               }}
               aria-label="Close messages"
             >
-              <X size={20} />
+              <X size={19} />
             </button>
           )}
         </div>
@@ -1242,25 +1250,32 @@ export default function MessagesModal({
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
-              animation: viewDirection === "back" ? "dmInboxSlideIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)" : "none"
+              animation: viewDirection === "back" ? "dmInboxSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1)" : "none"
             }}
           >
-            <div style={{ padding: "12px 16px 8px 16px" }}>
+            <div style={{ padding: "12px 14px 8px 14px" }}>
               <div
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: "8px",
-                  backgroundColor: "#27272a",
-                  borderRadius: "12px",
-                  padding: "9px 12px",
-                  border: "1px solid rgba(255, 255, 255, 0.06)"
+                  gap: "10px",
+                  backgroundColor: isDesktop ? "#18181b" : "#14151a",
+                  borderRadius: "9999px",
+                  padding: "6px 14px",
+                  minHeight: "42px",
+                  border: searchFocused
+                    ? "1px solid rgba(45, 212, 191, 0.35)"
+                    : "1px solid rgba(255, 255, 255, 0.05)",
+                  transition: "border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease",
+                  boxSizing: "border-box"
                 }}
               >
-                <Search size={19} color="#a1a1aa" />
+                <Search size={17} color={searchFocused ? "#2dd4bf" : "#71717a"} style={{ flexShrink: 0, transition: "color 0.2s ease" }} />
                 <input
                   type="text"
                   value={searchQuery}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setSearchFocused(false)}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search conversations or users..."
                   style={{
@@ -1269,23 +1284,39 @@ export default function MessagesModal({
                     border: "none",
                     outline: "none",
                     color: "#f4f4f5",
-                    fontSize: "14px"
+                    fontSize: "14px",
+                    lineHeight: "1.4"
                   }}
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
-                    style={{ background: "none", border: "none", color: "#a1a1aa", cursor: "pointer", width: "36px", height: "36px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}
+                    className="nhm-tactile"
+                    style={{
+                      background: "rgba(255, 255, 255, 0.07)",
+                      border: "none",
+                      borderRadius: "50%",
+                      color: "#a1a1aa",
+                      cursor: "pointer",
+                      width: "26px",
+                      height: "26px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 0,
+                      flexShrink: 0
+                    }}
                     aria-label="Clear search"
                   >
-                    <X size={18} />
+                    <X size={14} />
                   </button>
                 )}
               </div>
             </div>
 
             <div
+              ref={inboxListRef}
               className="custom-scrollbar"
               style={{
                 flex: 1,
@@ -1295,12 +1326,50 @@ export default function MessagesModal({
                 overscrollBehaviorY: "contain",
                 WebkitOverflowScrolling: "touch",
                 touchAction: "pan-y",
-                padding: "4px 8px 16px 8px"
+                padding: "4px 10px 20px 10px"
               }}
             >
               {loadingInbox && conversations.length === 0 ? (
-                <div style={{ display: "flex", justifyContent: "center", padding: "48px 0" }}>
-                  <Loader2 size={24} className="animate-spin" color="#a1a1aa" />
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "4px 2px" }}>
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <div
+                      key={`inbox-skel-${i}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "12px",
+                        padding: "11px 10px",
+                        borderRadius: "16px"
+                      }}
+                    >
+                      <div
+                        className="dm-skel"
+                        style={{
+                          width: "46px",
+                          height: "46px",
+                          borderRadius: "50%",
+                          flexShrink: 0,
+                          animationDelay: `${i * 75}ms`
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                          <div
+                            className="dm-skel"
+                            style={{ width: `${34 + (i % 3) * 12}%`, height: "13px", borderRadius: "6px", animationDelay: `${i * 75}ms` }}
+                          />
+                          <div
+                            className="dm-skel"
+                            style={{ width: "32px", height: "10px", borderRadius: "5px", animationDelay: `${i * 75}ms` }}
+                          />
+                        </div>
+                        <div
+                          className="dm-skel"
+                          style={{ width: `${56 + (i % 2) * 18}%`, height: "11px", borderRadius: "6px", animationDelay: `${i * 75 + 40}ms` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : filteredConvs.length === 0 && newSearchPeople.length === 0 && !searchingUsers ? (
                 <div
@@ -1309,32 +1378,32 @@ export default function MessagesModal({
                     flexDirection: "column",
                     alignItems: "center",
                     justifyContent: "center",
-                    padding: "64px 24px",
+                    padding: "72px 24px",
                     textAlign: "center",
                     color: "#a1a1aa"
                   }}
                 >
                   <div
                     style={{
-                      width: "54px",
-                      height: "54px",
+                      width: "56px",
+                      height: "56px",
                       borderRadius: "50%",
-                      backgroundColor: "#27272a",
+                      backgroundColor: "#18181b",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      marginBottom: "12px"
+                      marginBottom: "14px"
                     }}
                   >
-                    <DirectMessageIcon size={24} color="#d4d4d8" strokeWidth={2.25} />
+                    <DirectMessageIcon size={23} color="#a1a1aa" strokeWidth={1.9} />
                   </div>
-                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5", marginBottom: "6px" }}>
-                    {searchQuery.trim() ? "No matching users found" : "No messages yet"}
+                  <div style={{ fontSize: "16px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f4f4f5", marginBottom: "6px" }}>
+                    {searchQuery.trim() ? "No matching users found" : "Your inbox is quiet"}
                   </div>
-                  <div style={{ fontSize: "13px", maxWidth: "280px", lineHeight: "1.45" }}>
+                  <div style={{ fontSize: "13px", maxWidth: "276px", lineHeight: "1.5", color: "#71717a" }}>
                     {searchQuery.trim()
                       ? "Try searching another username to start a conversation."
-                      : "Message any community user directly from their profile, or subscribe to a creator to unlock creator DMs."}
+                      : "Message any community user from their profile, or subscribe to a creator to unlock direct messages."}
                   </div>
                 </div>
               ) : (
@@ -1342,26 +1411,25 @@ export default function MessagesModal({
                   {filteredConvs.map((c) => {
                     const p = c.partner;
                     if (!p) return null;
+                    const hasUnread = c.unread_count > 0;
                     return (
                       <button
                         key={p.id || p.username}
                         type="button"
                         onClick={() => handleSelectPartnerFromInbox(p)}
+                        className={`nhm-tactile dm-inbox-row${hasUnread ? " dm-inbox-row-unread" : ""}`}
                         style={{
                           width: "100%",
                           display: "flex",
                           alignItems: "center",
                           gap: "12px",
-                          padding: "11px 10px",
-                          borderRadius: "12px",
-                          background: "none",
+                          padding: "11px 12px",
+                          marginBottom: "2px",
+                          borderRadius: "16px",
                           border: "none",
                           cursor: "pointer",
-                          textAlign: "left",
-                          transition: "background-color 0.15s"
+                          textAlign: "left"
                         }}
-                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "rgba(255,255,255,0.05)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
                       >
                         <img
                           src={resolveAvatar(p.avatar_url, p.username)}
@@ -1372,7 +1440,7 @@ export default function MessagesModal({
                             height: "46px",
                             borderRadius: "50%",
                             objectFit: "cover",
-                            backgroundColor: "#27272a",
+                            backgroundColor: "#18181b",
                             flexShrink: 0
                           }}
                         />
@@ -1385,7 +1453,8 @@ export default function MessagesModal({
                                   p.display_name || p.username,
                                   {
                                     fontSize: "14.5px",
-                                    fontWeight: "700",
+                                    fontWeight: hasUnread ? "700" : "600",
+                                    letterSpacing: "-0.01em",
                                     color: "#f4f4f5",
                                     whiteSpace: "nowrap",
                                     overflow: "hidden",
@@ -1397,7 +1466,14 @@ export default function MessagesModal({
                               </span>
                               {p.is_verified && <TwitterVerifiedBadge size={13} />}
                             </div>
-                            <span style={{ fontSize: "11.5px", color: c.unread_count > 0 ? "#2dd4bf" : "#71717a", flexShrink: 0 }}>
+                            <span
+                              style={{
+                                fontSize: "11.5px",
+                                fontWeight: hasUnread ? "600" : "400",
+                                color: hasUnread ? "#2dd4bf" : "#71717a",
+                                flexShrink: 0
+                              }}
+                            >
                               {formatShortTime(c.last_message_at)}
                             </span>
                           </div>
@@ -1405,8 +1481,8 @@ export default function MessagesModal({
                             <span
                               style={{
                                 fontSize: "13px",
-                                color: c.unread_count > 0 ? "#e4e4e7" : "#a1a1aa",
-                                fontWeight: c.unread_count > 0 ? "600" : "400",
+                                color: hasUnread ? "#e4e4e7" : "#a1a1aa",
+                                fontWeight: hasUnread ? "500" : "400",
                                 whiteSpace: "nowrap",
                                 overflow: "hidden",
                                 textOverflow: "ellipsis"
@@ -1414,13 +1490,13 @@ export default function MessagesModal({
                             >
                               {c.is_from_me ? `You: ${c.last_message}` : c.last_message}
                             </span>
-                            {c.unread_count > 0 && (
+                            {hasUnread && (
                               <span
                                 style={{
                                   minWidth: "20px",
                                   height: "20px",
                                   padding: "0 6px",
-                                  borderRadius: "10px",
+                                  borderRadius: "9999px",
                                   backgroundColor: "#14b8a6",
                                   color: "#09090b",
                                   fontSize: "11px",
@@ -1441,8 +1517,8 @@ export default function MessagesModal({
                   })}
 
                   {newSearchPeople.length > 0 && (
-                    <div style={{ marginTop: "10px" }}>
-                      <div style={{ padding: "4px 12px 6px 12px", fontSize: "11.5px", fontWeight: "700", color: "#71717a", letterSpacing: "0.04em" }}>
+                    <div style={{ marginTop: "12px" }}>
+                      <div style={{ padding: "4px 12px 6px 12px", fontSize: "11px", fontWeight: "700", color: "#71717a", letterSpacing: "0.06em" }}>
                         START NEW MESSAGE
                       </div>
                       {newSearchPeople.map((u) => (
@@ -1450,20 +1526,19 @@ export default function MessagesModal({
                           key={u.id || u.username}
                           type="button"
                           onClick={() => handleSelectPartnerFromInbox(u)}
+                          className="nhm-tactile dm-inbox-row"
                           style={{
                             width: "100%",
                             display: "flex",
                             alignItems: "center",
                             gap: "12px",
-                            padding: "10px",
-                            borderRadius: "12px",
-                            background: "none",
+                            padding: "10px 12px",
+                            marginBottom: "2px",
+                            borderRadius: "16px",
                             border: "none",
                             cursor: "pointer",
                             textAlign: "left"
                           }}
-                          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "rgba(255,255,255,0.05)")}
-                          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
                         >
                           <img
                             src={resolveAvatar(u.avatar_url, u.username)}
@@ -1474,7 +1549,7 @@ export default function MessagesModal({
                               height: "42px",
                               borderRadius: "50%",
                               objectFit: "cover",
-                              backgroundColor: "#27272a",
+                              backgroundColor: "#18181b",
                               flexShrink: 0
                             }}
                           />
@@ -1486,7 +1561,7 @@ export default function MessagesModal({
                                   u.display_name || u.username,
                                   {
                                     fontSize: "14px",
-                                    fontWeight: "700",
+                                    fontWeight: "600",
                                     lineHeight: "1.2",
                                     color: "#f4f4f5",
                                     whiteSpace: "nowrap",
@@ -1499,7 +1574,7 @@ export default function MessagesModal({
                               </span>
                               {u.is_verified && <TwitterVerifiedBadge size={13} style={{ flexShrink: 0 }} />}
                             </div>
-                            <span style={{ fontSize: "12.5px", lineHeight: "1.2", color: "#a1a1aa" }}>@{u.username}</span>
+                            <span style={{ fontSize: "12.5px", lineHeight: "1.2", color: "#71717a" }}>@{u.username}</span>
                           </div>
                         </button>
                       ))}
@@ -1507,8 +1582,16 @@ export default function MessagesModal({
                   )}
 
                   {searchingUsers && (
-                    <div style={{ display: "flex", justifyContent: "center", padding: "12px" }}>
-                      <Loader2 size={18} className="animate-spin" color="#a1a1aa" />
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "6px 2px" }}>
+                      {[0, 1].map((i) => (
+                        <div key={`search-skel-${i}`} style={{ display: "flex", alignItems: "center", gap: "12px", padding: "10px 12px" }}>
+                          <div className="dm-skel" style={{ width: "42px", height: "42px", borderRadius: "50%", flexShrink: 0, animationDelay: `${i * 80}ms` }} />
+                          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "7px" }}>
+                            <div className="dm-skel" style={{ width: "42%", height: "12px", borderRadius: "6px", animationDelay: `${i * 80}ms` }} />
+                            <div className="dm-skel" style={{ width: "28%", height: "10px", borderRadius: "5px", animationDelay: `${i * 80 + 40}ms` }} />
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </>
@@ -1524,10 +1607,11 @@ export default function MessagesModal({
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
-              animation: viewDirection === "forward" ? "dmThreadSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)" : "none"
+              animation: viewDirection === "forward" ? "dmThreadSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1)" : "none"
             }}
           >
             <div
+              ref={threadListRef}
               className="custom-scrollbar"
               style={{
                 flex: 1,
@@ -1537,15 +1621,39 @@ export default function MessagesModal({
                 overscrollBehaviorY: "contain",
                 WebkitOverflowScrolling: "touch",
                 touchAction: "pan-y",
-                padding: "14px 16px",
+                padding: "16px 14px 12px 14px",
                 display: "flex",
-                flexDirection: "column",
-                gap: "8px"
+                flexDirection: "column"
               }}
             >
               {loadingThread && messages.length === 0 ? (
-                <div style={{ display: "flex", justifyContent: "center", padding: "48px 0" }}>
-                  <Loader2 size={24} className="animate-spin" color="#a1a1aa" />
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "12px 2px" }}>
+                  {[
+                    { mine: false, w: "58%", h: "42px" },
+                    { mine: false, w: "42%", h: "36px" },
+                    { mine: true, w: "64%", h: "48px" },
+                    { mine: false, w: "52%", h: "40px" },
+                    { mine: true, w: "46%", h: "38px" }
+                  ].map((b, idx) => (
+                    <div
+                      key={`thread-skel-${idx}`}
+                      style={{
+                        display: "flex",
+                        justifyContent: b.mine ? "flex-end" : "flex-start"
+                      }}
+                    >
+                      <div
+                        className="dm-skel"
+                        style={{
+                          width: b.w,
+                          height: b.h,
+                          borderRadius: b.mine ? "18px 18px 6px 18px" : "18px 18px 18px 6px",
+                          backgroundColor: b.mine ? "rgba(13, 79, 67, 0.35)" : "#18181b",
+                          animationDelay: `${idx * 85}ms`
+                        }}
+                      />
+                    </div>
+                  ))}
                 </div>
               ) : messages.length === 0 ? (
                 <div
@@ -1625,8 +1733,22 @@ export default function MessagesModal({
                   </div>
                 </div>
               ) : (
-                messages.map((m) => {
+                messages.map((m, idx) => {
                   const isMine = Boolean(m.is_from_me);
+                  const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                  const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
+                  const currTs = m.created_at ? new Date(m.created_at).getTime() : 0;
+                  const prevTs = prevMsg?.created_at ? new Date(prevMsg.created_at).getTime() : 0;
+                  const nextTs = nextMsg?.created_at ? new Date(nextMsg.created_at).getTime() : 0;
+                  const groupedWithPrev = Boolean(
+                    prevMsg && Boolean(prevMsg.is_from_me) === isMine && Math.abs(currTs - prevTs) < 240000
+                  );
+                  const groupedWithNext = Boolean(
+                    nextMsg && Boolean(nextMsg.is_from_me) === isMine && Math.abs(nextTs - currTs) < 240000
+                  );
+                  const bubbleRadius = isMine
+                    ? `${groupedWithPrev ? "18px" : "18px"} ${groupedWithPrev ? "6px" : "18px"} ${groupedWithNext ? "6px" : "6px"} 18px`
+                    : `${groupedWithPrev ? "6px" : "18px"} 18px 18px ${groupedWithNext ? "6px" : "6px"}`;
                   const isSticker = m.media_type === "sticker";
                   const isGift = m.media_type === "gift";
                   const giftPayload = isGift ? parseGiftMessagePayload(m) : null;
@@ -1638,10 +1760,12 @@ export default function MessagesModal({
                   return (
                     <div
                       key={m.id}
+                      className={`dm-msg-row${m._optimistic ? " dm-bubble-enter" : ""}`}
                       style={{
                         display: "flex",
                         flexDirection: "column",
-                        alignItems: isMine ? "flex-end" : "flex-start"
+                        alignItems: isMine ? "flex-end" : "flex-start",
+                        marginTop: idx === 0 ? "0px" : groupedWithPrev ? "3px" : "12px"
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "flex-end", gap: "6px", maxWidth: "82%" }}>
@@ -1651,21 +1775,22 @@ export default function MessagesModal({
                             onClick={() => handleDeleteMessage(m.id)}
                             title="Delete message"
                             aria-label="Delete message"
+                            className="nhm-tactile dm-del-btn"
                             style={{
                               background: "none",
                               border: "none",
-                              color: "#52525b",
+                              color: "#71717a",
                               cursor: "pointer",
-                              minWidth: "36px",
-                              minHeight: "36px",
+                              minWidth: "34px",
+                              minHeight: "34px",
                               padding: "6px",
+                              borderRadius: "50%",
                               display: "flex",
                               alignItems: "center",
-                              justifyContent: "center",
-                              opacity: 0.72
+                              justifyContent: "center"
                             }}
                           >
-                            <Trash2 size={16} />
+                            <Trash2 size={15} />
                           </button>
                         )}
                         {isSticker ? (
@@ -1686,17 +1811,17 @@ export default function MessagesModal({
                             style={{
                               width: "228px",
                               maxWidth: "100%",
-                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                              backgroundColor: "#131317",
-                              backgroundImage: `radial-gradient(circle at 50% 0%, ${giftPayload.accent || "#e5c16c"}24 0%, transparent 62%)`,
-                              border: `1px solid ${giftPayload.accent || "#e5c16c"}3a`,
+                              borderRadius: bubbleRadius,
+                              backgroundColor: "#111215",
+                              backgroundImage: `radial-gradient(circle at 50% 0%, ${giftPayload.accent || "#e5c16c"}22 0%, transparent 62%)`,
+                              border: `1px solid ${giftPayload.accent || "#e5c16c"}34`,
                               padding: "16px 14px 14px",
                               display: "flex",
                               flexDirection: "column",
                               alignItems: "center",
                               textAlign: "center",
                               gap: "8px",
-                              boxShadow: "0 10px 28px rgba(0, 0, 0, 0.48)"
+                              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.36)"
                             }}
                           >
                             <div
@@ -1943,12 +2068,12 @@ export default function MessagesModal({
                             style={{
                               position: "relative",
                               padding: "4px",
-                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                              backgroundColor: isMine ? "#0d4f43" : "#202126",
+                              borderRadius: bubbleRadius,
+                              backgroundColor: isMine ? "#0d4f43" : "#18181b",
                               border: isMine
-                                ? "1px solid rgba(255, 255, 255, 0.06)"
-                                : "1px solid rgba(255, 255, 255, 0.05)",
-                              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.38)",
+                                ? "1px solid rgba(45, 212, 191, 0.14)"
+                                : "1px solid rgba(255, 255, 255, 0.06)",
+                              boxShadow: "0 2px 10px rgba(0, 0, 0, 0.28)",
                               opacity: m._optimistic && !m._uploading ? 0.78 : 1,
                               overflow: "hidden"
                             }}
@@ -2013,27 +2138,30 @@ export default function MessagesModal({
                           <div
                             style={{
                               padding: "10px 14px",
-                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-                              backgroundColor: isMine ? "#0d4f43" : "#202126",
+                              borderRadius: bubbleRadius,
+                              backgroundColor: isMine ? "#0d4f43" : "#18181b",
                               border: isMine
-                                ? "1px solid rgba(255, 255, 255, 0.06)"
+                                ? "1px solid rgba(45, 212, 191, 0.14)"
                                 : "1px solid rgba(255, 255, 255, 0.05)",
                               color: "#f4f4f5",
-                              fontSize: "14px",
+                              fontSize: "14.5px",
                               lineHeight: "1.45",
                               whiteSpace: "pre-wrap",
                               wordBreak: "break-word",
-                              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.35)",
-                              opacity: m._optimistic ? 0.78 : 1
+                              boxShadow: "0 1px 4px rgba(0, 0, 0, 0.24)",
+                              opacity: m._optimistic ? 0.78 : 1,
+                              transition: "opacity 0.2s ease"
                             }}
                           >
                             {m.body}
                           </div>
                         )}
                       </div>
-                      <span style={{ fontSize: "10.5px", color: "#a1a1aa", marginTop: "3px", padding: "0 4px" }}>
-                        {formatShortTime(m.created_at)}
-                      </span>
+                      {!groupedWithNext && (
+                        <span style={{ fontSize: "10.5px", color: "#71717a", marginTop: "4px", padding: "0 4px" }}>
+                          {formatShortTime(m.created_at)}
+                        </span>
+                      )}
                     </div>
                   );
                 })
@@ -2114,11 +2242,12 @@ export default function MessagesModal({
                       margin: "0 12px 8px 12px",
                       padding: "12px",
                       borderRadius: "20px",
-                      backgroundColor: "rgba(24, 24, 27, 0.96)",
-                      backdropFilter: "blur(16px)",
-                      WebkitBackdropFilter: "blur(16px)",
-                      border: "1px solid rgba(255, 255, 255, 0.09)",
-                      boxShadow: "0 10px 32px rgba(0, 0, 0, 0.65)"
+                      backgroundColor: "rgba(20, 22, 28, 0.94)",
+                      backdropFilter: "blur(18px)",
+                      WebkitBackdropFilter: "blur(18px)",
+                      border: "1px solid rgba(255, 255, 255, 0.07)",
+                      boxShadow: "0 12px 32px rgba(0, 0, 0, 0.48)",
+                      animation: "dmTrayIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards"
                     }}
                   >
                     <div
@@ -2236,16 +2365,16 @@ export default function MessagesModal({
                   <div
                     style={{
                       flex: 1,
-                      minHeight: "58px",
-                      borderRadius: "29px",
-                      backgroundColor: "rgba(32, 33, 38, 0.94)",
-                      backdropFilter: "blur(14px)",
-                      WebkitBackdropFilter: "blur(14px)",
-                      border: "1px solid rgba(255, 255, 255, 0.09)",
-                      boxShadow: "0 4px 18px rgba(0, 0, 0, 0.42)",
+                      minHeight: "54px",
+                      borderRadius: "28px",
+                      backgroundColor: "rgba(24, 24, 27, 0.88)",
+                      backdropFilter: "blur(18px)",
+                      WebkitBackdropFilter: "blur(18px)",
+                      border: "1px solid rgba(255, 255, 255, 0.07)",
+                      boxShadow: "0 4px 18px rgba(0, 0, 0, 0.32)",
                       display: "flex",
                       alignItems: "flex-end",
-                      padding: "4px 7px",
+                      padding: "3px 7px",
                       gap: "4px",
                       boxSizing: "border-box"
                     }}
@@ -2342,31 +2471,32 @@ export default function MessagesModal({
                     </button>
                   </div>
 
-                  {/* Matched Chunky Send Button */}
+                  {/* Matched Send Button */}
                   <button
                     type="button"
                     onClick={handleSend}
                     disabled={!draft.trim() || sending}
+                    className="nhm-tactile"
                     style={{
-                      width: "52px",
-                      height: "52px",
+                      width: "50px",
+                      height: "50px",
                       borderRadius: "50%",
-                      border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
-                      backgroundColor: draft.trim() ? "#e4e4e7" : "rgba(32, 33, 38, 0.94)",
-                      backdropFilter: "blur(14px)",
-                      WebkitBackdropFilter: "blur(14px)",
-                      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.42)",
+                      border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.06)",
+                      backgroundColor: draft.trim() ? "#e4e4e7" : "rgba(24, 24, 27, 0.88)",
+                      backdropFilter: "blur(16px)",
+                      WebkitBackdropFilter: "blur(16px)",
+                      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.3)",
                       color: draft.trim() ? "#09090b" : "#71717a",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       cursor: draft.trim() ? "pointer" : "default",
                       flexShrink: 0,
-                      transition: "all 0.15s ease"
+                      transition: "background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)"
                     }}
                     aria-label="Send message"
                   >
-                    <Send size={22} />
+                    <Send size={21} />
                   </button>
                 </div>
               </div>
@@ -2440,6 +2570,63 @@ export default function MessagesModal({
         </div>
       )}
       <style>{`
+        .dm-inbox-row {
+          background-color: transparent;
+          transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .dm-inbox-row-unread {
+          background-color: rgba(255, 255, 255, 0.032);
+        }
+        .dm-inbox-row:hover {
+          background-color: rgba(255, 255, 255, 0.055);
+        }
+        .dm-icon-btn {
+          transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.18s ease;
+        }
+        .dm-icon-btn:hover {
+          background-color: rgba(255, 255, 255, 0.08) !important;
+          color: #f4f4f5 !important;
+        }
+        .dm-msg-row .dm-del-btn {
+          opacity: 0.28;
+          transition: opacity 0.18s ease, color 0.18s ease;
+        }
+        .dm-msg-row:hover .dm-del-btn,
+        .dm-msg-row .dm-del-btn:focus-visible {
+          opacity: 0.88;
+          color: #a1a1aa;
+        }
+        .dm-skel {
+          background-color: #18181b;
+          animation: dmSkeletonPulse 1.5s ease-in-out infinite;
+        }
+        .dm-bubble-enter {
+          animation: dmBubbleIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        @keyframes dmSkeletonPulse {
+          0%, 100% { opacity: 0.45; }
+          50% { opacity: 0.9; }
+        }
+        @keyframes dmBubbleIn {
+          from {
+            opacity: 0;
+            transform: translate3d(0, 8px, 0) scale(0.98);
+          }
+          to {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+          }
+        }
+        @keyframes dmTrayIn {
+          from {
+            opacity: 0;
+            transform: translate3d(0, 10px, 0) scale(0.98);
+          }
+          to {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+          }
+        }
         @keyframes dmBackdropFadeIn {
           from { opacity: 0; }
           to { opacity: 1; }
@@ -2447,7 +2634,7 @@ export default function MessagesModal({
         @keyframes dmDesktopModalIn {
           from {
             opacity: 0;
-            transform: scale(0.96) translate3d(0, 10px, 0);
+            transform: scale(0.97) translate3d(0, 10px, 0);
           }
           to {
             opacity: 1;
@@ -2457,7 +2644,7 @@ export default function MessagesModal({
         @keyframes dmMobileModalIn {
           from {
             opacity: 0;
-            transform: translate3d(0, 18px, 0);
+            transform: translate3d(0, 16px, 0);
           }
           to {
             opacity: 1;
@@ -2467,7 +2654,7 @@ export default function MessagesModal({
         @keyframes dmThreadSlideIn {
           from {
             opacity: 0;
-            transform: translate3d(20px, 0, 0);
+            transform: translate3d(18px, 0, 0);
           }
           to {
             opacity: 1;
@@ -2477,7 +2664,7 @@ export default function MessagesModal({
         @keyframes dmInboxSlideIn {
           from {
             opacity: 0;
-            transform: translate3d(-16px, 0, 0);
+            transform: translate3d(-14px, 0, 0);
           }
           to {
             opacity: 1;

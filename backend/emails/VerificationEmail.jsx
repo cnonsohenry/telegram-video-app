@@ -59,19 +59,19 @@ const plaqueWrapper = {
 
 const plaque = {
   backgroundColor: ATELIER_PALETTE.elevated,
-  border: `1px solid ${ATELIER_PALETTE.champagneBorder}`,
-  borderRadius: '10px',
-  padding: '22px 18px',
+  border: `1px solid ${ATELIER_PALETTE.accentBorder}`,
+  borderRadius: '14px',
+  padding: '24px 18px',
   textAlign: 'center'
 };
 
 const plaqueLabel = {
   fontFamily: FONT_MONO,
-  fontSize: '9.5px',
+  fontSize: '10px',
   fontWeight: '600',
-  letterSpacing: '0.2em',
+  letterSpacing: '0.18em',
   textTransform: 'uppercase',
-  color: ATELIER_PALETTE.muted,
+  color: ATELIER_PALETTE.accent,
   margin: '0 0 12px 0',
   lineHeight: '1'
 };
@@ -82,7 +82,7 @@ const codeText = {
   fontWeight: '700',
   letterSpacing: '10px',
   paddingLeft: '10px',
-  color: ATELIER_PALETTE.champagne,
+  color: ATELIER_PALETTE.ivory,
   margin: '0',
   lineHeight: '1.1'
 };
