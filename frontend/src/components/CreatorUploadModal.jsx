@@ -6,10 +6,14 @@ import {
   Image as ImageIcon
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showToast } from "../utils/toast";
+import { StarMark } from "./StarEmblems";
+import { showToast, openFeedbackSheet } from "../utils/toast";
+import { reportClientIssue } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
+import StoryComposerModal from "./StoryComposerModal";
+import { captureVideoThumbnail } from "../utils/videoThumbnail";
 
 export default function CreatorUploadModal({ 
   isOpen, 
@@ -18,7 +22,11 @@ export default function CreatorUploadModal({
   defaultCategory = "community",
   user 
 }) {
-  const handleSafeClose = useModalHistory(isOpen, onClose, "creatorUpload");
+  const [storyMode, setStoryMode] = useState(defaultCategory === "story");
+  const handleSafeClose = useModalHistory(Boolean(isOpen && !storyMode), onClose, "creatorUpload");
+  const isCreatorAccount = Boolean(
+    user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator"
+  );
   const [videoFile, setVideoFile] = useState(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState(null);
   const [caption, setCaption] = useState("");
@@ -41,6 +49,7 @@ export default function CreatorUploadModal({
   const textareaRef = useRef(null);
   const activeXhrRef = useRef(null);
   const audienceMenuRef = useRef(null);
+  const thumbCapturePromiseRef = useRef(null);
 
   useEffect(() => {
     setCurrentSubPrice(Number(user?.subscription_price || 0));
@@ -48,10 +57,12 @@ export default function CreatorUploadModal({
 
   useEffect(() => {
     if (isOpen) {
+      setStoryMode(defaultCategory === "story");
       setIsVip(defaultCategory === "premium");
       setShowAudienceMenu(false);
       setErrorMessage("");
     } else {
+      setStoryMode(false);
       handleReset();
     }
   }, [isOpen, defaultCategory]);
@@ -80,62 +91,6 @@ export default function CreatorUploadModal({
     };
   }, [showAudienceMenu]);
 
-  const captureVideoThumbnail = (file) => {
-    return new Promise((resolve) => {
-      try {
-        const video = document.createElement("video");
-        video.preload = "metadata";
-        video.playsInline = true;
-        video.muted = true;
-        const url = URL.createObjectURL(file);
-        video.src = url;
-
-        const timer = setTimeout(() => {
-          URL.revokeObjectURL(url);
-          resolve(null);
-        }, 4000);
-
-        video.onloadeddata = () => {
-          video.currentTime = Math.min(1.0, video.duration > 0.5 ? 0.5 : 0);
-        };
-
-        video.onseeked = () => {
-          clearTimeout(timer);
-          try {
-            const canvas = document.createElement("canvas");
-            const maxDim = 640;
-            let width = video.videoWidth || 640;
-            let height = video.videoHeight || 360;
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext("2d");
-            ctx.drawImage(video, 0, 0, width, height);
-
-            canvas.toBlob((blob) => {
-              URL.revokeObjectURL(url);
-              resolve(blob);
-            }, "image/jpeg", 0.85);
-          } catch (e) {
-            URL.revokeObjectURL(url);
-            resolve(null);
-          }
-        };
-
-        video.onerror = () => {
-          clearTimeout(timer);
-          URL.revokeObjectURL(url);
-          resolve(null);
-        };
-      } catch (err) {
-        resolve(null);
-      }
-    });
-  };
-
   const handleReset = () => {
     if (videoPreviewUrl) {
       URL.revokeObjectURL(videoPreviewUrl);
@@ -143,6 +98,7 @@ export default function CreatorUploadModal({
     setVideoFile(null);
     setVideoPreviewUrl(null);
     setThumbBlob(null);
+    thumbCapturePromiseRef.current = null;
     setVideoDuration(0);
     setCaption("");
     setUploadProgress(0);
@@ -220,9 +176,12 @@ export default function CreatorUploadModal({
       setThumbBlob(null);
 
       // Asynchronously capture thumbnail in browser
-      captureVideoThumbnail(file).then((blob) => {
-        if (blob) setThumbBlob(blob);
-      });
+      thumbCapturePromiseRef.current = captureVideoThumbnail(file)
+        .then((blob) => {
+          if (blob) setThumbBlob(blob);
+          return blob || null;
+        })
+        .catch(() => null);
 
       if (videoPreviewUrl) {
         URL.revokeObjectURL(videoPreviewUrl);
@@ -264,7 +223,7 @@ export default function CreatorUploadModal({
       if (res.ok) {
         setCurrentSubPrice(val);
         if (user) user.subscription_price = val;
-        showToast(`Monthly VIP subscription fee set to $${val}!`, "success");
+        showToast(`Monthly VIP pass set to ${val.toLocaleString()} Stars.`, "success");
         window.dispatchEvent(new CustomEvent("refreshUser"));
       } else {
         const errData = await res.json().catch(() => ({}));
@@ -327,7 +286,9 @@ export default function CreatorUploadModal({
 
       if (!presignedRes.ok) {
         const errData = await presignedRes.json().catch(() => ({}));
-        throw new Error(errData.error || "Failed to initialize cloud upload.");
+        const initErr = new Error(errData.error || "Failed to initialize cloud upload.");
+        if (presignedRes.status >= 400 && presignedRes.status < 500) initErr.isUserValidation = true;
+        throw initErr;
       }
 
       const { videoUploadUrl, thumbUploadUrl, internalId, safeCategory, r2Key, thumbKey } = await presignedRes.json();
@@ -362,7 +323,9 @@ export default function CreatorUploadModal({
         };
         xhr.onabort = () => {
           activeXhrRef.current = null;
-          reject(new Error("Upload cancelled."));
+          const abortErr = new Error("Upload cancelled.");
+          abortErr.isUserValidation = true;
+          reject(abortErr);
         };
 
         xhr.open("PUT", videoUploadUrl);
@@ -371,12 +334,23 @@ export default function CreatorUploadModal({
       });
 
       // 3. Upload thumbnail directly to Cloudflare R2 if available (instant ~50KB)
-      if (thumbBlob && thumbUploadUrl) {
+      let finalThumbBlob = thumbBlob;
+      if (!finalThumbBlob && thumbCapturePromiseRef.current) {
+        try {
+          finalThumbBlob = await Promise.race([
+            thumbCapturePromiseRef.current,
+            new Promise((resolve) => setTimeout(() => resolve(null), 2000))
+          ]);
+        } catch {
+          finalThumbBlob = null;
+        }
+      }
+      if (finalThumbBlob && thumbUploadUrl) {
         try {
           await fetch(thumbUploadUrl, {
             method: "PUT",
             headers: { "Content-Type": "image/jpeg" },
-            body: thumbBlob
+            body: finalThumbBlob
           });
         } catch (tErr) {
           console.warn("[UPLOAD] Thumbnail upload warning (non-fatal):", tErr);
@@ -404,7 +378,9 @@ export default function CreatorUploadModal({
 
       if (!completeRes.ok) {
         const completeErr = await completeRes.json().catch(() => ({}));
-        throw new Error(completeErr.error || "Failed to register video.");
+        const regErr = new Error(completeErr.error || "Failed to register video.");
+        if (completeRes.status >= 400 && completeRes.status < 500) regErr.isUserValidation = true;
+        throw regErr;
       }
 
       const completeData = await completeRes.json();
@@ -422,12 +398,35 @@ export default function CreatorUploadModal({
 
     } catch (err) {
       console.error("[DIRECT R2 UPLOAD ERROR]", err);
-      setErrorMessage(err.message || "Failed to post video. Please try again.");
+      const errMsg = err.message || "Failed to post video. Please try again.";
+      if (!err?.isUserValidation) {
+        reportClientIssue("upload_error", {
+          component: "CreatorUploadModal",
+          target_type: "video_upload",
+          message: errMsg,
+          dedupMs: 8000,
+          immediate: true
+        });
+      }
+      setErrorMessage(errMsg);
       setUploadStatus("error");
     }
   };
 
   if (!isOpen) return null;
+
+  if (storyMode) {
+    return (
+      <StoryComposerModal
+        isOpen={true}
+        onClose={() => {
+          setStoryMode(false);
+          onClose?.();
+        }}
+        user={user}
+      />
+    );
+  }
 
   const isUploading = uploadStatus === "uploading" || uploadStatus === "processing";
   const canPost = videoFile && !isUploading && !(isVip && currentSubPrice <= 0);
@@ -450,9 +449,60 @@ export default function CreatorUploadModal({
 
           <div style={headerCenterTitleStyle}>
             {isUploading ? (
-              <span style={{ fontSize: "14px", color: "#8e8e93", fontWeight: "600" }}>
+              <span style={{ fontSize: "14px", color: "#9ca3af", fontWeight: "600" }}>
                 {uploadStatus === "uploading" ? `Posting (${uploadProgress}%)...` : "Finalizing..."}
               </span>
+            ) : isCreatorAccount ? (
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  backgroundColor: "#111215",
+                  border: "none",
+                  borderRadius: "9999px",
+                  padding: "3px",
+                  gap: "2px"
+                }}
+              >
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  style={{
+                    border: "none",
+                    borderRadius: "9999px",
+                    padding: "5px 12px",
+                    fontSize: "12px",
+                    fontWeight: "700",
+                    backgroundColor: "#1b1e26",
+                    color: "#f3f4f6",
+                    cursor: "default",
+                    transition: "background-color 0.18s ease, color 0.18s ease"
+                  }}
+                >
+                  Feed Post
+                </button>
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={() => {
+                    handleSafeClose.transition("storyComposer");
+                    setStoryMode(true);
+                  }}
+                  style={{
+                    border: "none",
+                    borderRadius: "9999px",
+                    padding: "5px 12px",
+                    fontSize: "12px",
+                    fontWeight: "600",
+                    backgroundColor: "transparent",
+                    color: "#9ca3af",
+                    cursor: "pointer",
+                    transition: "background-color 0.18s ease, color 0.18s ease"
+                  }}
+                >
+                  24h Story
+                </button>
+              </div>
             ) : null}
           </div>
 
@@ -497,6 +547,23 @@ export default function CreatorUploadModal({
           <div style={errorBannerStyle}>
             <AlertCircle size={16} color="#ff453a" style={{ flexShrink: 0 }} />
             <span style={{ flex: 1 }}>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => openFeedbackSheet({ category: "upload", summary: errorMessage })}
+              style={{
+                backgroundColor: "rgba(255, 255, 255, 0.08)",
+                color: "#f3f4f6",
+                border: "none",
+                borderRadius: "9999px",
+                padding: "4px 10px",
+                fontSize: "11.5px",
+                fontWeight: "600",
+                cursor: "pointer",
+                flexShrink: 0
+              }}
+            >
+              Report
+            </button>
             <button 
               type="button" 
               onClick={() => setErrorMessage("")} 
@@ -604,7 +671,8 @@ export default function CreatorUploadModal({
                         }}
                         onClick={() => {
                           const isVerifiedCreator = Boolean(
-                            user?.is_creator && (user?.kyc_status === "verified" || user?.is_verified || user?.role === "admin")
+                            user?.role === "admin" ||
+                            (user?.is_creator && (user?.is_managed || (user?.kyc_status === "verified" && user?.is_verified)))
                           );
                           if (!isVerifiedCreator) {
                             setShowAudienceMenu(false);
@@ -651,9 +719,9 @@ export default function CreatorUploadModal({
                   <div style={vipInlineCardStyle}>
                     {currentSubPrice > 0 ? (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <Sparkles size={14} color="#FFD700" style={{ flexShrink: 0 }} />
-                        <span style={{ fontSize: "12.5px", color: "#ffd700", lineHeight: "1.4" }}>
-                          Locked for your VIP subscribers (${currentSubPrice}/month). Free viewers will see a lock screen.
+                        <Sparkles size={14} color="#d1d5db" style={{ flexShrink: 0 }} />
+                        <span style={{ fontSize: "12.5px", color: "#e5e7eb", lineHeight: "1.4" }}>
+                          Locked for your VIP subscribers ({currentSubPrice.toLocaleString()} Stars/month). Free viewers see a preview gate.
                         </span>
                       </div>
                     ) : (
@@ -665,16 +733,17 @@ export default function CreatorUploadModal({
                           </span>
                         </div>
                         <p style={{ fontSize: "12px", color: "#aaa", margin: 0 }}>
-                          Set your monthly pass fee to monetize this VIP video.
+                          Set your monthly Star pass rate to publish VIP releases (100 Stars = $1).
                         </p>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}>
                           <div style={currencyInputWrapperStyle}>
-                            <span style={{ color: "#71767b", fontSize: "14px" }}>$</span>
+                            <StarMark size={14} />
                             <input 
                               type="number"
-                              min="1"
-                              max="1000"
-                              placeholder="10"
+                              min="100"
+                              max="100000"
+                              step="100"
+                              placeholder="1500"
                               value={newPriceInput}
                               onChange={(e) => setNewPriceInput(e.target.value)}
                               style={priceInputStyle}

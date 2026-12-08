@@ -7,6 +7,8 @@ import DirectMessageIcon from "./DirectMessageIcon";
 import MediaPickerSheet from "./MediaPickerSheet";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { parseGiftMessagePayload, formatStars } from "../utils/stars";
+import { GiftEmblem, StarAmount } from "./StarEmblems";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 import { useVisualViewport } from "../hooks/useVisualViewport";
@@ -725,13 +727,15 @@ export default function MessagesModal({
     (targetUname, msg) => {
       if (!targetUname || !msg) return;
       const snippet =
-        msg.media_type === "image"
-          ? msg.body
-            ? `📷 ${msg.body}`
-            : "📷 Photo"
-          : msg.media_type === "sticker"
-            ? msg.body || "Sticker"
-            : msg.body || "";
+        msg.media_type === "gift"
+          ? msg.body || "Sent a Collectible Gift"
+          : msg.media_type === "image"
+            ? msg.body
+              ? `📷 ${msg.body}`
+              : "📷 Photo"
+            : msg.media_type === "sticker"
+              ? msg.body || "Sticker"
+              : msg.body || "";
 
       setConversations((prev) => {
         const idx = prev.findIndex(
@@ -1049,9 +1053,9 @@ export default function MessagesModal({
         height: isDesktop ? "100%" : "100dvh",
         ...dmMobileBox,
         zIndex,
-        backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
-        backdropFilter: isDesktop ? "blur(10px)" : "none",
-        WebkitBackdropFilter: isDesktop ? "blur(10px)" : "none",
+        backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.34)" : "#09090b",
+        backdropFilter: "none",
+        WebkitBackdropFilter: "none",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -1075,8 +1079,9 @@ export default function MessagesModal({
           backgroundImage: partner ? WHATSAPP_CHAT_WALLPAPER : "none",
           backgroundRepeat: partner ? "repeat" : undefined,
           backgroundSize: partner ? "380px 380px" : undefined,
+          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
           borderRadius: isDesktop ? "20px" : "0",
-          boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.85)" : "none",
+          boxShadow: isDesktop ? "0 14px 40px rgba(0, 0, 0, 0.36)" : "none",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1125,17 +1130,18 @@ export default function MessagesModal({
                 border: "none",
                 color: "#f4f4f5",
                 cursor: "pointer",
-                width: "34px",
-                height: "34px",
-                marginLeft: "-2px",
+                width: "44px",
+                height: "44px",
+                marginLeft: "-4px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: "50%"
+                borderRadius: "50%",
+                touchAction: "manipulation"
               }}
               aria-label="Back"
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={24} />
             </button>
 
             {partner ? (
@@ -1194,8 +1200,8 @@ export default function MessagesModal({
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", alignItems: "center", gap: "9px" }}>
-                <DirectMessageIcon size={20} color="#f4f4f5" strokeWidth={2} />
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <DirectMessageIcon size={23} color="#f4f4f5" strokeWidth={2.25} />
                 <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
                   Messages
                 </span>
@@ -1211,8 +1217,8 @@ export default function MessagesModal({
                 background: "#27272a",
                 border: "none",
                 color: "#d4d4d8",
-                width: "32px",
-                height: "32px",
+                width: "40px",
+                height: "40px",
                 borderRadius: "50%",
                 display: "flex",
                 alignItems: "center",
@@ -1221,7 +1227,7 @@ export default function MessagesModal({
               }}
               aria-label="Close messages"
             >
-              <X size={17} />
+              <X size={20} />
             </button>
           )}
         </div>
@@ -1251,7 +1257,7 @@ export default function MessagesModal({
                   border: "1px solid rgba(255, 255, 255, 0.06)"
                 }}
               >
-                <Search size={16} color="#a1a1aa" />
+                <Search size={19} color="#a1a1aa" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -1270,9 +1276,10 @@ export default function MessagesModal({
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
-                    style={{ background: "none", border: "none", color: "#a1a1aa", cursor: "pointer", padding: 0 }}
+                    style={{ background: "none", border: "none", color: "#a1a1aa", cursor: "pointer", width: "36px", height: "36px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}
+                    aria-label="Clear search"
                   >
-                    <X size={15} />
+                    <X size={18} />
                   </button>
                 )}
               </div>
@@ -1319,7 +1326,7 @@ export default function MessagesModal({
                       marginBottom: "12px"
                     }}
                   >
-                    <DirectMessageIcon size={24} color="#d4d4d8" strokeWidth={1.9} />
+                    <DirectMessageIcon size={24} color="#d4d4d8" strokeWidth={2.25} />
                   </div>
                   <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5", marginBottom: "6px" }}>
                     {searchQuery.trim() ? "No matching users found" : "No messages yet"}
@@ -1621,8 +1628,10 @@ export default function MessagesModal({
                 messages.map((m) => {
                   const isMine = Boolean(m.is_from_me);
                   const isSticker = m.media_type === "sticker";
+                  const isGift = m.media_type === "gift";
+                  const giftPayload = isGift ? parseGiftMessagePayload(m) : null;
                   const isImage = m.media_type === "image" && Boolean(m.media_url);
-                  const sharedPost = !isSticker && !isImage ? resolveSharedPostData(m) : null;
+                  const sharedPost = !isSticker && !isGift && !isImage ? resolveSharedPostData(m) : null;
                   const cleanSharedNote = sharedPost
                     ? stripSharedPostUrlFromBody(m.body, sharedPost.message_id)
                     : "";
@@ -1641,16 +1650,22 @@ export default function MessagesModal({
                             type="button"
                             onClick={() => handleDeleteMessage(m.id)}
                             title="Delete message"
+                            aria-label="Delete message"
                             style={{
                               background: "none",
                               border: "none",
                               color: "#52525b",
                               cursor: "pointer",
-                              padding: "4px",
-                              opacity: 0.65
+                              minWidth: "36px",
+                              minHeight: "36px",
+                              padding: "6px",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              opacity: 0.72
                             }}
                           >
-                            <Trash2 size={12} />
+                            <Trash2 size={16} />
                           </button>
                         )}
                         {isSticker ? (
@@ -1665,6 +1680,76 @@ export default function MessagesModal({
                             }}
                           >
                             {m.body}
+                          </div>
+                        ) : giftPayload ? (
+                          <div
+                            style={{
+                              width: "228px",
+                              maxWidth: "100%",
+                              borderRadius: isMine ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
+                              backgroundColor: "#131317",
+                              backgroundImage: `radial-gradient(circle at 50% 0%, ${giftPayload.accent || "#e5c16c"}24 0%, transparent 62%)`,
+                              border: `1px solid ${giftPayload.accent || "#e5c16c"}3a`,
+                              padding: "16px 14px 14px",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              textAlign: "center",
+                              gap: "8px",
+                              boxShadow: "0 10px 28px rgba(0, 0, 0, 0.48)"
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: "60px",
+                                height: "60px",
+                                borderRadius: "16px",
+                                backgroundColor: "rgba(255,255,255,0.03)",
+                                border: "1px solid rgba(255,255,255,0.08)",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center"
+                              }}
+                            >
+                              <GiftEmblem giftId={giftPayload.gift_id} size={40} accent={giftPayload.accent} />
+                            </div>
+                            <div style={{ fontSize: "9.5px", fontWeight: "700", letterSpacing: "0.09em", color: "#71717a", textTransform: "uppercase" }}>
+                              Collectible Gift
+                            </div>
+                            <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5", letterSpacing: "-0.01em", lineHeight: 1.2 }}>
+                              {Number(giftPayload.quantity || 1) > 1 ? `${giftPayload.quantity}x ` : ""}{giftPayload.name || "Collectible Gift"}
+                            </div>
+                            <div
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                padding: "4px 10px",
+                                borderRadius: "999px",
+                                backgroundColor: "rgba(255, 255, 255, 0.05)",
+                                border: "1px solid rgba(255, 255, 255, 0.09)",
+                                fontSize: "11.5px",
+                                fontWeight: "700",
+                                color: "#e4e4e7"
+                              }}
+                            >
+                              <StarAmount amount={giftPayload.stars} size={11} suffix=" Stars" />
+                            </div>
+                            {giftPayload.note && (
+                              <div
+                                style={{
+                                  width: "100%",
+                                  paddingTop: "8px",
+                                  marginTop: "2px",
+                                  borderTop: "1px solid rgba(255,255,255,0.07)",
+                                  fontSize: "12px",
+                                  color: "#d4d4d8",
+                                  lineHeight: 1.4
+                                }}
+                              >
+                                "{giftPayload.note}"
+                              </div>
+                            )}
                           </div>
                         ) : sharedPost ? (
                           <div
@@ -2056,11 +2141,16 @@ export default function MessagesModal({
                           border: "none",
                           color: "#71717a",
                           cursor: "pointer",
-                          padding: "2px"
+                          width: "36px",
+                          height: "36px",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          padding: 0
                         }}
                         aria-label="Close stickers"
                       >
-                        <X size={15} />
+                        <X size={19} />
                       </button>
                     </div>
 
@@ -2146,8 +2236,8 @@ export default function MessagesModal({
                   <div
                     style={{
                       flex: 1,
-                      minHeight: "52px",
-                      borderRadius: "26px",
+                      minHeight: "58px",
+                      borderRadius: "29px",
                       backgroundColor: "rgba(32, 33, 38, 0.94)",
                       backdropFilter: "blur(14px)",
                       WebkitBackdropFilter: "blur(14px)",
@@ -2155,8 +2245,8 @@ export default function MessagesModal({
                       boxShadow: "0 4px 18px rgba(0, 0, 0, 0.42)",
                       display: "flex",
                       alignItems: "flex-end",
-                      padding: "4px 6px",
-                      gap: "2px",
+                      padding: "4px 7px",
+                      gap: "4px",
                       boxSizing: "border-box"
                     }}
                   >
@@ -2166,8 +2256,8 @@ export default function MessagesModal({
                       onClick={() => setShowStickerTray((v) => !v)}
                       aria-label="Stickers and emojis"
                       style={{
-                        width: "42px",
-                        height: "42px",
+                        width: "44px",
+                        height: "44px",
                         borderRadius: "50%",
                         border: "none",
                         background: "none",
@@ -2180,7 +2270,7 @@ export default function MessagesModal({
                         touchAction: "manipulation"
                       }}
                     >
-                      <Smile size={22} strokeWidth={2} />
+                      <Smile size={24} strokeWidth={2} />
                     </button>
 
                     {/* Fat Auto-Expanding Textarea */}
@@ -2196,7 +2286,7 @@ export default function MessagesModal({
                       onChange={(e) => {
                         setDraft(e.target.value);
                         e.target.style.height = "auto";
-                        e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
                       }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
@@ -2207,16 +2297,16 @@ export default function MessagesModal({
                       placeholder="Message"
                       style={{
                         flex: 1,
-                        minHeight: "42px",
-                        maxHeight: "120px",
+                        minHeight: "50px",
+                        maxHeight: "140px",
                         backgroundColor: "transparent",
                         color: "#f4f4f5",
                         border: "none",
-                        padding: "10px 4px",
-                        fontSize: "15.5px",
+                        padding: "12px 6px",
+                        fontSize: "16px",
                         outline: "none",
                         resize: "none",
-                        lineHeight: "1.4",
+                        lineHeight: "1.42",
                         fontFamily: "inherit",
                         boxSizing: "border-box"
                       }}
@@ -2230,8 +2320,8 @@ export default function MessagesModal({
                       aria-label="Add picture"
                       title="Add picture"
                       style={{
-                        width: "42px",
-                        height: "42px",
+                        width: "44px",
+                        height: "44px",
                         borderRadius: "50%",
                         border: "none",
                         background: "none",
@@ -2245,9 +2335,9 @@ export default function MessagesModal({
                       }}
                     >
                       {uploadingMedia ? (
-                        <Loader2 size={20} className="animate-spin" color="#2dd4bf" />
+                        <Loader2 size={22} className="animate-spin" color="#2dd4bf" />
                       ) : (
-                        <ImagePlus size={21} strokeWidth={2} />
+                        <ImagePlus size={23} strokeWidth={2} />
                       )}
                     </button>
                   </div>
@@ -2258,8 +2348,8 @@ export default function MessagesModal({
                     onClick={handleSend}
                     disabled={!draft.trim() || sending}
                     style={{
-                      width: "50px",
-                      height: "50px",
+                      width: "52px",
+                      height: "52px",
                       borderRadius: "50%",
                       border: draft.trim() ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
                       backgroundColor: draft.trim() ? "#e4e4e7" : "rgba(32, 33, 38, 0.94)",
@@ -2276,7 +2366,7 @@ export default function MessagesModal({
                     }}
                     aria-label="Send message"
                   >
-                    <Send size={19} />
+                    <Send size={22} />
                   </button>
                 </div>
               </div>
@@ -2320,8 +2410,8 @@ export default function MessagesModal({
               position: "absolute",
               top: "18px",
               right: "18px",
-              width: "40px",
-              height: "40px",
+              width: "46px",
+              height: "46px",
               borderRadius: "50%",
               backgroundColor: "rgba(39, 39, 42, 0.88)",
               border: "none",
@@ -2332,7 +2422,7 @@ export default function MessagesModal({
               cursor: "pointer"
             }}
           >
-            <X size={20} />
+            <X size={24} />
           </button>
           <img
             src={lightboxImageUrl}

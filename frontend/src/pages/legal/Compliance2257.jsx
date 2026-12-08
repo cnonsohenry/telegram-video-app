@@ -32,31 +32,31 @@ export default function Compliance2257() {
       
       <p style={textBlockStyle}>
         For further assistance in communicating with Verified Uploaders or questions regarding this notice, please contact our compliance department at: 
-        <a href={`mailto:${APP_CONFIG.supportEmail}`} style={{ color: "#f43f5e", marginLeft: "5px", textDecoration: "none" }}>{APP_CONFIG.supportEmail}</a>.
+        <a href={`mailto:${APP_CONFIG.supportEmail}`} style={{ color: "#f3f4f6", marginLeft: "5px", textDecoration: "underline" }}>{APP_CONFIG.supportEmail}</a>.
       </p>
 
       <h3 style={sectionHeaderStyle}>Strict Compliance Procedures</h3>
       <p style={textBlockStyle}>{brandName} abides by the following mandatory procedures for all uploaded content:</p>
       
-      <ul style={{ paddingLeft: "20px", marginBottom: "20px", display: "flex", flexDirection: "column", gap: "10px", color: "#d4d4d8" }}>
+      <ul style={{ paddingLeft: "20px", marginBottom: "20px", display: "flex", flexDirection: "column", gap: "10px", color: "#d6d3cc" }}>
         <li>
-          <strong style={{ color: "#f4f4f5" }}>Identification:</strong> All Verified Uploaders must be over 18 (or the age of majority in their jurisdiction) and are personally identified and verified at account activation.
+          <strong style={{ color: "#f2efe9" }}>Identification:</strong> All Verified Uploaders must be over 18 (or the age of majority in their jurisdiction) and are personally identified and verified at account activation.
         </li>
         <li>
-          <strong style={{ color: "#f4f4f5" }}>Consent & Age:</strong> Uploaders must certify that all individuals in the content are over 18 and freely consented to the production and upload.
+          <strong style={{ color: "#f2efe9" }}>Consent & Age:</strong> Uploaders must certify that all individuals in the content are over 18 and freely consented to the production and upload.
         </li>
         <li>
-          <strong style={{ color: "#f4f4f5" }}>§ 2257 Certification:</strong> As producers, Verified Uploaders certify compliance with record-keeping requirements under U.S.C. § 2257 and agree to deliver documentation promptly upon request.
+          <strong style={{ color: "#f2efe9" }}>§ 2257 Certification:</strong> As producers, Verified Uploaders certify compliance with record-keeping requirements under U.S.C. § 2257 and agree to deliver documentation promptly upon request.
         </li>
         <li>
-          <strong style={{ color: "#f4f4f5" }}>Policy Adherence:</strong> Content must not violate our Child Sexual Abuse Material (CSAM) Policy or Non-Consensual Content Policy.
+          <strong style={{ color: "#f2efe9" }}>Policy Adherence:</strong> Content must not violate our Child Sexual Abuse Material (CSAM) Policy or Non-Consensual Content Policy.
         </li>
       </ul>
 
       <h3 style={sectionHeaderStyle}>Custodian of Records</h3>
-      <div style={noticeBoxStyle}>
-        <p style={{ margin: 0, fontStyle: "normal", color: "#d4d4d8", lineHeight: "1.7" }}>
-          <strong style={{ color: "#f4f4f5" }}>Compliance Department</strong><br/>
+      <div className="atelier-legal-callout" style={noticeBoxStyle}>
+        <p style={{ margin: 0, fontStyle: "normal", color: "#d6d3cc", lineHeight: "1.7" }}>
+          <strong style={{ color: "#f2efe9" }}>Compliance Department</strong><br/>
           {APP_CONFIG.companyName}<br/>
           {APP_CONFIG.legalAddress.map((line, index) => (
             <React.Fragment key={index}>

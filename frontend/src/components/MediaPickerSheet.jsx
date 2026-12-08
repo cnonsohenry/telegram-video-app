@@ -50,10 +50,10 @@ export default function MediaPickerSheet({
         position: "fixed",
         inset: 0,
         height: "100dvh",
-        zIndex: 1000390,
-        backgroundColor: "rgba(0, 0, 0, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
+        zIndex: 2000220,
+        backgroundColor: "rgba(0, 0, 0, 0.34)",
+        backdropFilter: "none",
+        WebkitBackdropFilter: "none",
         display: "flex",
         alignItems: isDesktop ? "center" : "flex-end",
         justifyContent: "center",
@@ -69,12 +69,14 @@ export default function MediaPickerSheet({
         style={{
           width: "100%",
           maxWidth: isDesktop ? "420px" : "580px",
-          backgroundColor: "#18181b",
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
+          backgroundColor: "#0e0f13",
+          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+          borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
+          borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
           padding: isDesktop ? "22px" : "10px 18px calc(22px + env(safe-area-inset-bottom)) 18px",
           boxShadow: isDesktop
-            ? "0 24px 64px rgba(0, 0, 0, 0.85)"
-            : "0 -10px 40px rgba(0, 0, 0, 0.85)",
+            ? "0 12px 34px rgba(0, 0, 0, 0.34)"
+            : "0 -6px 24px rgba(0, 0, 0, 0.28)",
           color: "#f4f4f5",
           boxSizing: "border-box",
           animation: isDesktop
@@ -85,16 +87,23 @@ export default function MediaPickerSheet({
       >
         {!isDesktop && (
           <div style={{ display: "flex", justifyContent: "center", paddingBottom: "10px" }}>
-            <div style={{ width: "36px", height: "4px", borderRadius: "2px", backgroundColor: "#3f3f46" }} />
+            <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.18)" }} />
           </div>
         )}
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
+            <h3 style={{
+              margin: 0,
+              fontFamily: "inherit",
+              fontSize: "17px",
+              fontWeight: "700",
+              letterSpacing: "-0.02em",
+              color: "#f4f4f5"
+            }}>
               {resolvedTitle}
             </h3>
-            <p style={{ margin: "3px 0 0 0", fontSize: "12.5px", color: "#a1a1aa" }}>
+            <p style={{ margin: "3px 0 0 0", fontSize: "12.5px", color: "#9ca3af" }}>
               {resolvedSubtitle}
             </p>
           </div>
@@ -106,19 +115,19 @@ export default function MediaPickerSheet({
             }}
             aria-label="Close"
             style={{
-              background: "#27272a",
+              background: "#16181e",
               border: "none",
-              width: "32px",
-              height: "32px",
+              width: "36px",
+              height: "36px",
               borderRadius: "50%",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              color: "#a1a1aa",
+              color: "#9ca3af",
               cursor: "pointer"
             }}
           >
-            <X size={16} />
+            <X size={16} strokeWidth={1.8} />
           </button>
         </div>
 
@@ -156,8 +165,8 @@ export default function MediaPickerSheet({
             onClick={() => galleryRef.current?.click()}
             style={optionRowStyle}
           >
-            <div style={{ ...iconCircleStyle, backgroundColor: "rgba(225, 29, 72, 0.14)", color: "#f43f5e" }}>
-              {isVideo ? <Film size={20} strokeWidth={2.2} /> : <ImageIcon size={20} strokeWidth={2.2} />}
+            <div style={{ ...iconCircleStyle, backgroundColor: "#1d2028", border: "none", color: "#f3f4f6" }}>
+              {isVideo ? <Film size={19} strokeWidth={1.75} /> : <ImageIcon size={19} strokeWidth={1.75} />}
             </div>
             <div style={{ textAlign: "left", flex: 1 }}>
               <div style={optionTitleStyle}>
@@ -174,8 +183,8 @@ export default function MediaPickerSheet({
             onClick={() => cameraRef.current?.click()}
             style={optionRowStyle}
           >
-            <div style={{ ...iconCircleStyle, backgroundColor: "rgba(255, 255, 255, 0.08)", color: "#f4f4f5" }}>
-              <Camera size={20} strokeWidth={2.2} />
+            <div style={{ ...iconCircleStyle, backgroundColor: "#1d2028", border: "none", color: "#e5e7eb" }}>
+              <Camera size={19} strokeWidth={1.75} />
             </div>
             <div style={{ textAlign: "left", flex: 1 }}>
               <div style={optionTitleStyle}>
@@ -192,8 +201,8 @@ export default function MediaPickerSheet({
             onClick={() => filesRef.current?.click()}
             style={optionRowStyle}
           >
-            <div style={{ ...iconCircleStyle, backgroundColor: "rgba(255, 255, 255, 0.08)", color: "#d4d4d8" }}>
-              <FolderOpen size={20} strokeWidth={2.2} />
+            <div style={{ ...iconCircleStyle, backgroundColor: "#1d2028", border: "none", color: "#9ca3af" }}>
+              <FolderOpen size={19} strokeWidth={1.75} />
             </div>
             <div style={{ textAlign: "left", flex: 1 }}>
               <div style={optionTitleStyle}>Browse Files</div>
@@ -212,14 +221,14 @@ export default function MediaPickerSheet({
           }}
           style={{
             width: "100%",
-            height: "44px",
-            marginTop: "12px",
-            borderRadius: "14px",
+            height: "46px",
+            marginTop: "14px",
+            borderRadius: "9999px",
             border: "none",
-            backgroundColor: "#27272a",
-            color: "#d4d4d8",
+            backgroundColor: "#16181e",
+            color: "#d1d5db",
             fontSize: "14px",
-            fontWeight: "700",
+            fontWeight: "600",
             cursor: "pointer"
           }}
         >
@@ -248,9 +257,9 @@ const optionRowStyle = {
   alignItems: "center",
   gap: "14px",
   padding: "13px 14px",
-  borderRadius: "16px",
+  borderRadius: "18px",
   border: "none",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   cursor: "pointer",
   touchAction: "manipulation"
 };
@@ -258,7 +267,7 @@ const optionRowStyle = {
 const iconCircleStyle = {
   width: "42px",
   height: "42px",
-  borderRadius: "12px",
+  borderRadius: "50%",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -267,12 +276,12 @@ const iconCircleStyle = {
 
 const optionTitleStyle = {
   fontSize: "14.5px",
-  fontWeight: "700",
+  fontWeight: "600",
   color: "#f4f4f5"
 };
 
 const optionSubStyle = {
   fontSize: "12px",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   marginTop: "2px"
 };

@@ -10,20 +10,24 @@ import {
   MoreHorizontal,
   Search,
   Send,
-  Share2,
   X
 } from "lucide-react";
 import { FaFacebookF, FaTelegram, FaWhatsapp, FaXTwitter } from "react-icons/fa6";
+import { AtelierShareGlyph } from "./AtelierIdentity";
 import { APP_CONFIG } from "../config";
 import { copyToClipboard, promptLogin, showToast } from "../utils/toast";
+import { buildExternalShareTargets } from "../utils/shareChannels";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import useModalHistory from "../hooks/useModalHistory";
+import { trackEvent } from "../utils/behaviorTracker";
+import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 
 export default function ShareSheetModal() {
   const [payload, setPayload] = useState(null);
   const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 768 : false
+    typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
+  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(payload), isDesktop);
   const [copied, setCopied] = useState(false);
 
   // Quick DM share state
@@ -37,7 +41,7 @@ export default function ShareSheetModal() {
   const searchTimeoutRef = useRef(null);
 
   useEffect(() => {
-    const onResize = () => setIsDesktop(window.innerWidth > 768);
+    const onResize = () => setIsDesktop(window.innerWidth > 1024);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -131,6 +135,14 @@ export default function ShareSheetModal() {
   const shareText = payload.text || shareTitle;
 
   const notifyShared = (channel) => {
+    if (!payload.messageId) {
+      trackEvent("share", {
+        target_type: payload.targetType || "content",
+        target_id: String(payload.targetId || shareUrl).slice(0, 140),
+        category: channel || "native",
+        metadata: { channel: channel || "native", url: shareUrl }
+      });
+    }
     if (typeof payload.onShared === "function") {
       try {
         payload.onShared(channel);
@@ -236,63 +248,70 @@ export default function ShareSheetModal() {
 
   const peopleToShow = dmSearch.trim() ? dmSearchResults : dmContacts;
   const isLoggedIn = typeof window !== "undefined" && Boolean(localStorage.getItem("token"));
-  const encodedUrl = encodeURIComponent(shareUrl);
-  const encodedText = encodeURIComponent(`${shareText}\n${shareUrl}`);
-  const encodedTitle = encodeURIComponent(shareText);
+  const {
+    whatsappUrl,
+    xUrl,
+    telegramUrl,
+    facebookUrl,
+    mailtoUrl
+  } = buildExternalShareTargets({ url: shareUrl, title: shareTitle, text: shareText });
 
   const shareChannels = [
     {
       key: "copy",
       label: copied ? "Copied" : "Copy link",
-      bg: "#27272a",
-      color: copied ? "#10b981" : "#f4f4f5",
-      icon: copied ? <Check size={20} strokeWidth={2.4} /> : <Link2 size={20} strokeWidth={2.2} />,
+      bg: copied ? "#f3f4f6" : "#16181e",
+      border: "transparent",
+      color: copied ? "#0a0b0d" : "#f4f4f5",
+      icon: copied ? <Check size={22} strokeWidth={2.1} /> : <Link2 size={22} strokeWidth={1.75} />,
       onClick: handleCopy
     },
     {
       key: "whatsapp",
       label: "WhatsApp",
-      bg: "#1f3a2a",
-      color: "#25D366",
-      icon: <FaWhatsapp size={21} />,
-      onClick: () => handleOpenExternal(`https://wa.me/?text=${encodedText}`, "whatsapp")
+      bg: "#16181e",
+      border: "transparent",
+      color: "#7cc89c",
+      icon: <FaWhatsapp size={23} />,
+      onClick: () => handleOpenExternal(whatsappUrl, "whatsapp")
     },
     {
       key: "x",
       label: "X",
-      bg: "#27272a",
+      bg: "#16181e",
+      border: "transparent",
       color: "#f4f4f5",
-      icon: <FaXTwitter size={19} />,
-      onClick: () =>
-        handleOpenExternal(`https://twitter.com/intent/tweet?text=${encodedTitle}&url=${encodedUrl}`, "x")
+      icon: <FaXTwitter size={21} />,
+      onClick: () => handleOpenExternal(xUrl, "x")
     },
     {
       key: "telegram",
       label: "Telegram",
-      bg: "#172d3d",
-      color: "#38bdf8",
-      icon: <FaTelegram size={20} />,
-      onClick: () =>
-        handleOpenExternal(`https://t.me/share/url?url=${encodedUrl}&text=${encodedTitle}`, "telegram")
+      bg: "#16181e",
+      border: "transparent",
+      color: "#9bc4e2",
+      icon: <FaTelegram size={22} />,
+      onClick: () => handleOpenExternal(telegramUrl, "telegram")
     },
     {
       key: "facebook",
       label: "Facebook",
-      bg: "#1b2b48",
-      color: "#60a5fa",
-      icon: <FaFacebookF size={18} />,
-      onClick: () =>
-        handleOpenExternal(`https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`, "facebook")
+      bg: "#16181e",
+      border: "transparent",
+      color: "#9ab3dd",
+      icon: <FaFacebookF size={20} />,
+      onClick: () => handleOpenExternal(facebookUrl, "facebook")
     },
     {
       key: "email",
       label: "Email",
-      bg: "#27272a",
-      color: "#d4d4d8",
-      icon: <Mail size={19} />,
+      bg: "#16181e",
+      border: "transparent",
+      color: "#d1d5db",
+      icon: <Mail size={21} strokeWidth={1.75} />,
       onClick: () => {
         notifyShared("email");
-        window.location.href = `mailto:?subject=${encodedTitle}&body=${encodedText}`;
+        window.location.href = mailtoUrl;
       }
     },
     ...(typeof navigator !== "undefined" && navigator.share
@@ -300,59 +319,51 @@ export default function ShareSheetModal() {
           {
             key: "more",
             label: "More",
-            bg: "#27272a",
-            color: "#d4d4d8",
-            icon: <MoreHorizontal size={20} />,
+            bg: "#16181e",
+            border: "transparent",
+            color: "#d1d5db",
+            icon: <MoreHorizontal size={22} strokeWidth={1.75} />,
             onClick: handleSystemMore
           }
         ]
       : [])
   ];
 
-  return createPortal(
+  const isPlayerSideAnchor = Boolean(isDesktop && middlePaneRect?.isPlayerSidePane);
+  const desktopShareWidth = isDesktop
+    ? (middlePaneRect ? `${middlePaneRect.width}px` : "620px")
+    : undefined;
+
+  const shareSheetCard = (
     <div
       style={{
-        position: "fixed",
-        inset: 0,
-        height: "100dvh",
-        zIndex: 1000380,
-        backgroundColor: "rgba(0, 0, 0, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
-        display: "flex",
-        alignItems: isDesktop ? "center" : "flex-end",
-        justifyContent: "center",
-        overscrollBehavior: "contain",
-        touchAction: "none"
+        width: isPlayerSideAnchor ? "100%" : (isDesktop && middlePaneRect ? desktopShareWidth : "100%"),
+        maxWidth: isPlayerSideAnchor ? "100%" : (isDesktop ? desktopShareWidth : "600px"),
+        marginLeft: isPlayerSideAnchor ? 0 : (isDesktop && middlePaneRect ? `${middlePaneRect.left}px` : undefined),
+        maxHeight: isPlayerSideAnchor ? "calc(100% - 20px)" : undefined,
+        overflowY: isPlayerSideAnchor ? "auto" : undefined,
+        position: "relative",
+        zIndex: 1,
+        backgroundColor: isPlayerSideAnchor ? "rgba(14, 15, 19, 0.96)" : "#0e0f13",
+        border: isDesktop && !isPlayerSideAnchor ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+        borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+        borderBottom: "none",
+        borderRadius: isPlayerSideAnchor ? "20px 20px 0 0" : "24px 24px 0 0",
+        padding: isDesktop
+          ? (isPlayerSideAnchor ? "18px 20px 20px 20px" : "20px 24px 24px 24px")
+          : "10px 18px calc(20px + env(safe-area-inset-bottom)) 18px",
+        boxShadow: isDesktop
+          ? "0 -10px 32px rgba(0, 0, 0, 0.42)"
+          : "0 -6px 24px rgba(0, 0, 0, 0.28)",
+        color: "#f4f4f5",
+        boxSizing: "border-box",
+        animation: "shareSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
       }}
-      onClick={(e) => {
-        e.stopPropagation();
-        handleSafeClose();
-      }}
+      onClick={(e) => e.stopPropagation()}
     >
-      <div
-        style={{
-          width: "100%",
-          maxWidth: isDesktop ? "460px" : "600px",
-          backgroundColor: "#18181b",
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
-          padding: isDesktop
-            ? "20px 20px 22px 20px"
-            : "10px 18px calc(20px + env(safe-area-inset-bottom)) 18px",
-          boxShadow: isDesktop
-            ? "0 24px 64px rgba(0, 0, 0, 0.85)"
-            : "0 -10px 40px rgba(0, 0, 0, 0.85)",
-          color: "#f4f4f5",
-          boxSizing: "border-box",
-          animation: isDesktop
-            ? "shareSheetScaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
-            : "shareSheetSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1)"
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
         {!isDesktop && (
           <div style={{ display: "flex", justifyContent: "center", paddingBottom: "8px" }}>
-            <div style={{ width: "36px", height: "4px", borderRadius: "2px", backgroundColor: "#3f3f46" }} />
+            <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.18)" }} />
           </div>
         )}
 
@@ -366,8 +377,15 @@ export default function ShareSheetModal() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <Share2 size={18} color="#f4f4f5" strokeWidth={2.2} />
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5" }}>
+            <AtelierShareGlyph size={18} color="#d1d5db" />
+            <h3 style={{
+              margin: 0,
+              fontFamily: "inherit",
+              fontSize: "17px",
+              fontWeight: "700",
+              letterSpacing: "-0.02em",
+              color: "#f4f4f5"
+            }}>
               Share
             </h3>
           </div>
@@ -376,19 +394,19 @@ export default function ShareSheetModal() {
             onClick={handleSafeClose}
             aria-label="Close"
             style={{
-              background: "#27272a",
+              background: "#16181e",
               border: "none",
-              width: "32px",
-              height: "32px",
+              width: "38px",
+              height: "38px",
               borderRadius: "50%",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              color: "#a1a1aa",
+              color: "#9ca3af",
               cursor: "pointer"
             }}
           >
-            <X size={16} />
+            <X size={19} strokeWidth={1.85} />
           </button>
         </div>
 
@@ -398,9 +416,10 @@ export default function ShareSheetModal() {
             display: "flex",
             alignItems: "center",
             gap: "12px",
-            padding: "10px 12px",
-            backgroundColor: "#27272a",
-            borderRadius: "14px",
+            padding: "11px 13px",
+            backgroundColor: "#14161b",
+            border: "none",
+            borderRadius: "18px",
             marginBottom: "14px"
           }}
         >
@@ -422,7 +441,7 @@ export default function ShareSheetModal() {
             <div
               style={{
                 fontSize: "13.5px",
-                fontWeight: "700",
+                fontWeight: "600",
                 color: "#f4f4f5",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
@@ -434,7 +453,7 @@ export default function ShareSheetModal() {
             <div
               style={{
                 fontSize: "11.5px",
-                color: "#a1a1aa",
+                color: "#9ca3af",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -449,11 +468,11 @@ export default function ShareSheetModal() {
             type="button"
             onClick={handleCopy}
             style={{
-              backgroundColor: copied ? "rgba(16, 185, 129, 0.16)" : "#3f3f46",
-              color: copied ? "#10b981" : "#f4f4f5",
+              backgroundColor: copied ? "#232732" : "#f3f4f6",
+              color: copied ? "#34d399" : "#0a0b0d",
               border: "none",
-              borderRadius: "10px",
-              padding: "7px 11px",
+              borderRadius: "9999px",
+              padding: "7px 13px",
               fontSize: "12px",
               fontWeight: "700",
               display: "flex",
@@ -476,14 +495,15 @@ export default function ShareSheetModal() {
                 display: "flex",
                 alignItems: "center",
                 gap: "8px",
-                backgroundColor: "#27272a",
-                borderRadius: "12px",
-                padding: "0 12px",
-                height: "38px",
+                backgroundColor: "#16181e",
+                border: "none",
+                borderRadius: "9999px",
+                padding: "0 14px",
+                height: "40px",
                 marginBottom: "12px"
               }}
             >
-              <Search size={14} color="#71717a" />
+              <Search size={16} strokeWidth={1.8} color="#8e929c" />
               <input
                 type="text"
                 value={dmSearch}
@@ -502,16 +522,16 @@ export default function ShareSheetModal() {
                 <button
                   type="button"
                   onClick={() => setDmSearch("")}
-                  style={{ background: "none", border: "none", color: "#a1a1aa", cursor: "pointer", padding: 0 }}
+                  style={{ background: "none", border: "none", color: "#9ca3af", cursor: "pointer", width: "32px", height: "32px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}
                 >
-                  <X size={14} />
+                  <X size={17} />
                 </button>
               )}
             </div>
 
             {loadingContacts ? (
               <div style={{ display: "flex", justifyContent: "center", padding: "12px 0" }}>
-                <Loader2 size={18} className="animate-spin" color="#71717a" />
+                <Loader2 size={18} className="animate-spin" color="#d1d5db" />
               </div>
             ) : peopleToShow.length > 0 ? (
               <div
@@ -555,7 +575,7 @@ export default function ShareSheetModal() {
                             height: "52px",
                             borderRadius: "50%",
                             objectFit: "cover",
-                            border: isSent ? "2px solid #10b981" : "1.5px solid rgba(255,255,255,0.12)"
+                            border: isSent ? "2px solid #34d399" : "none"
                           }}
                         />
                         <span
@@ -566,12 +586,12 @@ export default function ShareSheetModal() {
                             width: "20px",
                             height: "20px",
                             borderRadius: "50%",
-                            backgroundColor: isSent ? "#10b981" : "#e11d48",
-                            border: "2px solid #18181b",
+                            backgroundColor: isSent ? "#34d399" : "#f3f4f6",
+                            border: "2px solid #0e0f13",
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center",
-                            color: "#fff"
+                            color: "#0a0b0d"
                           }}
                         >
                           {isSending ? (
@@ -579,15 +599,15 @@ export default function ShareSheetModal() {
                           ) : isSent ? (
                             <Check size={11} strokeWidth={3} />
                           ) : (
-                            <Send size={9} />
+                            <Send size={9} strokeWidth={2.2} />
                           )}
                         </span>
                       </div>
                       <span
                         style={{
                           fontSize: "11px",
-                          color: isSent ? "#10b981" : "#d4d4d8",
-                          fontWeight: isSent ? "700" : "500",
+                          color: isSent ? "#34d399" : "#d1d5db",
+                          fontWeight: isSent ? "600" : "500",
                           width: "100%",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -602,7 +622,7 @@ export default function ShareSheetModal() {
                 })}
               </div>
             ) : dmSearch.trim() ? (
-              <div style={{ fontSize: "12.5px", color: "#71717a", textAlign: "center", padding: "8px 0" }}>
+              <div style={{ fontSize: "12.5px", color: "#9ca3af", textAlign: "center", padding: "8px 0" }}>
                 No matching accounts available to message
               </div>
             ) : (
@@ -614,11 +634,11 @@ export default function ShareSheetModal() {
                 }}
                 style={{
                   width: "100%",
-                  height: "40px",
-                  borderRadius: "12px",
+                  height: "44px",
+                  borderRadius: "9999px",
                   border: "none",
-                  backgroundColor: "#27272a",
-                  color: "#d4d4d8",
+                  backgroundColor: "#16181e",
+                  color: "#f4f4f5",
                   fontSize: "13px",
                   fontWeight: "600",
                   display: "flex",
@@ -628,7 +648,7 @@ export default function ShareSheetModal() {
                   cursor: "pointer"
                 }}
               >
-                <MessageCircle size={15} />
+                <MessageCircle size={15} strokeWidth={1.75} color="#d1d5db" />
                 <span>Send via Direct Message</span>
               </button>
             )}
@@ -638,8 +658,8 @@ export default function ShareSheetModal() {
         {/* Horizontal External Share Channels */}
         <div
           style={{
-            borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-            paddingTop: "14px",
+            borderTop: "none",
+            paddingTop: "6px",
             display: "flex",
             gap: "12px",
             overflowX: "auto",
@@ -668,10 +688,11 @@ export default function ShareSheetModal() {
             >
               <div
                 style={{
-                  width: "50px",
-                  height: "50px",
+                  width: "54px",
+                  height: "54px",
                   borderRadius: "50%",
                   backgroundColor: ch.bg,
+                  border: "none",
                   color: ch.color,
                   display: "flex",
                   alignItems: "center",
@@ -680,7 +701,7 @@ export default function ShareSheetModal() {
               >
                 {ch.icon}
               </div>
-              <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#d4d4d8" }}>
+              <span style={{ fontSize: "11.5px", fontWeight: "500", color: "#d1d5db" }}>
                 {ch.label}
               </span>
             </button>
@@ -698,6 +719,54 @@ export default function ShareSheetModal() {
           }
         `}</style>
       </div>
+  );
+
+  return createPortal(
+    <div
+      data-bottom-sheet-overlay="true"
+      style={{
+        position: "fixed",
+        inset: 0,
+        height: "100dvh",
+        zIndex: 2000200,
+        backgroundColor: isPlayerSideAnchor ? "transparent" : "rgba(0, 0, 0, 0.34)",
+        backdropFilter: "none",
+        WebkitBackdropFilter: "none",
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: isPlayerSideAnchor ? "center" : (isDesktop && middlePaneRect ? "flex-start" : "center"),
+        overscrollBehavior: "contain",
+        touchAction: "none"
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        handleSafeClose();
+      }}
+    >
+      {isPlayerSideAnchor ? (
+        <div
+          style={{
+            position: "fixed",
+            top: `${middlePaneRect.top ?? 0}px`,
+            left: `${middlePaneRect.left}px`,
+            width: `${middlePaneRect.width}px`,
+            height: `${middlePaneRect.height ?? "100%"}px`,
+            borderRadius: "0 20px 20px 0",
+            overflow: "hidden",
+            backgroundColor: "rgba(9, 10, 14, 0.34)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "flex-end",
+            pointerEvents: "auto"
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) handleSafeClose();
+          }}
+        >
+          {shareSheetCard}
+        </div>
+      ) : shareSheetCard}
     </div>,
     document.body
   );

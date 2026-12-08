@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Search, X, ArrowLeft, Flame, TrendingUp, Play, Clock, Users, Bell } from "lucide-react";
+import { Search, X, ArrowLeft, Flame, TrendingUp, Play, Clock } from "lucide-react";
+import {
+  AtelierWordmark,
+  AtelierSearchGlyph,
+  AtelierBellGlyph,
+  AtelierStarUnlockTag
+} from "./AtelierIdentity";
+import { getPremiumVideoUnlockStars } from "../utils/stars";
+import { isUserSubscribedToCreator } from "../utils/subscription";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
@@ -9,8 +17,10 @@ import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 import { APP_CONFIG } from "../config";
 import { getPostDisplayName } from "../utils/date";
 import { useScrollLock } from "../utils/scrollLock";
-import { getAuthAndViewerHeaders } from "../utils/viewer";
+import { getAuthAndViewerHeaders, dispatchPauseAllMedia } from "../utils/viewer";
 import { promptLogin } from "../utils/toast";
+import { getNextOverlayZIndex } from "../utils/zIndex";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function AppHeader({ 
   isDesktop, searchTerm, setSearchTerm, 
@@ -32,6 +42,7 @@ export default function AppHeader({
       (!tab || currentTab === tab)
     );
   });
+  const [searchZIndex, setSearchZIndex] = useState(() => getNextOverlayZIndex());
   const isLoggedIn = user && (user.id || user.email);
 
   const overlayContentRef = useRef(null);
@@ -90,8 +101,11 @@ export default function AppHeader({
   }, [isSearchOpen]);
 
   const handleOpenSearch = () => {
+    dispatchPauseAllMedia({ reason: "searchOpen" });
+    setSearchZIndex(getNextOverlayZIndex());
     setIsSearchOpen(true);
     isSearchOpenRef.current = true;
+    trackEvent("search_open", { target_type: "search", target_id: tab, dedupMs: 1000 });
     const currentState = window.history.state || {};
     if (currentState.commentModal) {
       window.history.replaceState(
@@ -159,6 +173,12 @@ export default function AppHeader({
     return () => window.removeEventListener("openSearchModal", handleOpenSearchModal);
   }, [tab]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    window.__isSearchModalOpen = Boolean(isSearchOpen);
+    window.dispatchEvent(new CustomEvent("searchModalState", { detail: { open: Boolean(isSearchOpen) } }));
+  }, [isSearchOpen]);
+
   useScrollLock(Boolean(isSearchOpen));
 
   useEffect(() => {
@@ -203,7 +223,9 @@ export default function AppHeader({
     
     try {
       // 🟢 THE FIX: Use dynamic API URL
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/search?q=${encodeURIComponent(searchTerm)}&page=${nextPage}&limit=15`);
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/search?q=${encodeURIComponent(searchTerm)}&page=${nextPage}&limit=15`, {
+        headers: getAuthAndViewerHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         setSearchResults(prev => {
@@ -254,6 +276,7 @@ export default function AppHeader({
 
   const handleExecuteSearch = (video, e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    dispatchPauseAllMedia({ reason: "searchSelectVideo" });
     saveSearchHistory(searchTerm);
     searchScrollPosRef.current = overlayContentRef.current?.scrollTop || 0;
     isSearchOpenRef.current = false;
@@ -265,6 +288,7 @@ export default function AppHeader({
 
   const handleCreatorClick = (creatorOrUname, e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    dispatchPauseAllMedia({ reason: "searchSelectCreator" });
     saveSearchHistory(searchTerm);
     searchScrollPosRef.current = overlayContentRef.current?.scrollTop || 0;
     isSearchOpenRef.current = false;
@@ -284,7 +308,7 @@ export default function AppHeader({
     localStorage.setItem("recent_searches", JSON.stringify(updated));
   };
 
-  const renderNotificationsButton = (iconSize, hitSize) => (
+  const renderNotificationsButton = (iconSize, hitSize, strokeWidth = 2.25) => (
     <button
       type="button"
       onClick={() => {
@@ -314,24 +338,24 @@ export default function AppHeader({
       aria-label="Notifications"
     >
       <span style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-        <Bell size={iconSize} strokeWidth={2.1} color="#d4d4d8" />
+        <AtelierBellGlyph size={iconSize} strokeWidth={strokeWidth} color="#ffffff" />
         {unreadNotificationsCount > 0 && (
-          <span style={{
+          <span className="nhm-tabular" style={{
             position: "absolute",
-            top: "-5px",
-            right: "-6px",
+            top: "-4px",
+            right: "-5px",
             minWidth: "17px",
             height: "17px",
             padding: "0 4px",
             borderRadius: "999px",
-            backgroundColor: "#e11d48",
+            backgroundColor: "#ef4444",
             color: "#ffffff",
-            fontSize: "10px",
+            fontSize: "9.5px",
             fontWeight: "800",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            border: "1.5px solid #09090b",
+            border: "1.5px solid #0a0b0d",
             lineHeight: 1
           }}>
             {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
@@ -344,13 +368,13 @@ export default function AppHeader({
   return (
     <>
       {isSearchOpen && createPortal(
-        <div style={searchOverlayStyle}>
+        <div style={{ ...searchOverlayStyle, zIndex: searchZIndex }}>
           <div style={overlayHeaderStyle}>
             <button onClick={handleCloseSearch} style={searchBackBtnStyle} title="Back" aria-label="Back">
               <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
             </button>
             <div style={activeSearchBarStyle}>
-              <Search size={16} color="#8e8e8e" />
+              <Search size={19} color="#8e8e8e" />
               <input 
                 autoFocus 
                 type="text" 
@@ -366,7 +390,16 @@ export default function AppHeader({
                 }}
                 style={inputStyle} 
               />
-              {searchTerm && <X size={16} color="#8e8e8e" style={{ cursor: "pointer" }} onClick={() => setSearchTerm("")} />}
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  aria-label="Clear search"
+                  style={{ background: "none", border: "none", width: "36px", height: "36px", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0 }}
+                >
+                  <X size={20} color="#8e8e8e" />
+                </button>
+              )}
             </div>
             <button onClick={handleSearchSubmit} style={searchActionBtnStyle}>Search</button>
           </div>
@@ -382,11 +415,11 @@ export default function AppHeader({
                       {recentSearches.map(term => (
                         <div key={term} onClick={() => handleKeywordClick(term)} style={recentSearchItemStyle}>
                           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                            <Clock size={16} color="#8e8e8e" />
+                            <Clock size={18} color="#8e8e8e" />
                             <span style={{ color: "#ddd", fontSize: "15px" }}>{term}</span>
                           </div>
-                          <button onClick={(e) => removeRecentSearch(term, e)} style={iconBtnStyle}>
-                            <X size={16} color="#8e8e8e" />
+                          <button onClick={(e) => removeRecentSearch(term, e)} style={iconBtnStyle} aria-label="Remove recent search">
+                            <X size={20} color="#8e8e8e" />
                           </button>
                         </div>
                       ))}
@@ -421,22 +454,13 @@ export default function AppHeader({
                           <div style={suggestedThumbWrapper(isDesktop)}>
                             <img src={v.thumbnail_url} style={suggestedThumb} alt="" />
                             {(v.category === "premium" || v.is_premium) ? (
-                              <div style={{
-                                position: "absolute",
-                                top: "6px",
-                                left: "6px",
-                                background: "rgba(0, 0, 0, 0.55)",
-                                color: "#d4d4d8",
-                                border: "1px solid rgba(255, 255, 255, 0.18)",
-                                padding: "2px 6px",
-                                borderRadius: "4px",
-                                fontSize: "9px",
-                                fontWeight: "800",
-                                letterSpacing: "0.5px",
-                                zIndex: 2
-                              }}>
-                                VIP
-                              </div>
+                              <AtelierStarUnlockTag
+                                stars={getPremiumVideoUnlockStars(v)}
+                                unlocked={isUserSubscribedToCreator(user, v)}
+                                starsOnly
+                                compact
+                                style={{ position: "absolute", top: "6px", left: "6px", zIndex: 2 }}
+                              />
                             ) : (
                               isDesktop && (
                                 <div style={viewsOverlay}>
@@ -509,22 +533,13 @@ export default function AppHeader({
                             <div style={suggestedThumbWrapper(isDesktop)}>
                               <img src={v.thumbnail_url} style={suggestedThumb} alt="" />
                               {(v.category === "premium" || v.is_premium) ? (
-                                <div style={{
-                                  position: "absolute",
-                                  top: "6px",
-                                  left: "6px",
-                                  background: "rgba(0, 0, 0, 0.55)",
-                                  color: "#d4d4d8",
-                                  border: "1px solid rgba(255, 255, 255, 0.18)",
-                                  padding: "2px 6px",
-                                  borderRadius: "4px",
-                                  fontSize: "9px",
-                                  fontWeight: "800",
-                                  letterSpacing: "0.5px",
-                                  zIndex: 2
-                                }}>
-                                  VIP
-                                </div>
+                                <AtelierStarUnlockTag
+                                  stars={getPremiumVideoUnlockStars(v)}
+                                  unlocked={isUserSubscribedToCreator(user, v)}
+                                  starsOnly
+                                  compact
+                                  style={{ position: "absolute", top: "6px", left: "6px", zIndex: 2 }}
+                                />
                               ) : (
                                 isDesktop && (
                                   <div style={viewsOverlay}>
@@ -552,22 +567,13 @@ export default function AppHeader({
                             <div style={submittedThumbWrapper}>
                               <img src={v.thumbnail_url} style={suggestedThumb} alt="" />
                               {(v.category === "premium" || v.is_premium) ? (
-                                <div style={{
-                                  position: "absolute",
-                                  top: "6px",
-                                  left: "6px",
-                                  background: "rgba(0, 0, 0, 0.55)",
-                                  color: "#d4d4d8",
-                                  border: "1px solid rgba(255, 255, 255, 0.18)",
-                                  padding: "2px 6px",
-                                  borderRadius: "4px",
-                                  fontSize: "9px",
-                                  fontWeight: "800",
-                                  letterSpacing: "0.5px",
-                                  zIndex: 2
-                                }}>
-                                  VIP
-                                </div>
+                                <AtelierStarUnlockTag
+                                  stars={getPremiumVideoUnlockStars(v)}
+                                  unlocked={isUserSubscribedToCreator(user, v)}
+                                  starsOnly
+                                  compact
+                                  style={{ position: "absolute", top: "6px", left: "6px", zIndex: 2 }}
+                                />
                               ) : (
                                 <div style={viewsOverlay}>
                                   <Play size={10} fill="#d4d4d8" strokeWidth={0} />
@@ -606,23 +612,34 @@ export default function AppHeader({
       {/* 🟢 DEFAULT DESKTOP HEADER */}
       {isDesktop && (
         <header style={desktopHeaderStyle}>
-          <div style={{ userSelect: "none" }}>
-            {/* 🟢 THE FIX: Dynamic App Logo */}
-            <h1 style={logoStyle}>
-              {APP_CONFIG.appNamePrefix}
-              <span style={{ color: "var(--primary-color)" }}>{APP_CONFIG.appNameSuffix}</span>
-            </h1>
+          <div style={{ userSelect: "none", display: "flex", alignItems: "center", flexShrink: 0 }}>
+            <AtelierWordmark variant="desktop" showCrest={false} />
           </div>
           
-          <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-            <div style={searchBarStyle} onClick={handleOpenSearch}>
-              <Search size={18} color="#8e8e8e" />
-              <div style={{ ...inputStyle, color: searchTerm ? "#d4d4d8" : "#8e8e8e", cursor: "text" }}>
-                {searchTerm || APP_CONFIG.searchPlaceholder}
-              </div>
+          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "16px", paddingLeft: "24px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
+              {renderNotificationsButton(24, 42, 2.25)}
             </div>
 
-            {renderNotificationsButton(24, 44)}
+            <div style={searchBarStyle} onClick={handleOpenSearch}>
+              <AtelierSearchGlyph size={20} color="#d1d5db" strokeWidth={2.25} />
+              <div style={{ ...inputStyle, color: searchTerm ? "#f3f4f6" : "#6b7280", cursor: "text" }}>
+                {searchTerm || APP_CONFIG.searchPlaceholder}
+              </div>
+              <span style={{
+                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                fontSize: "11px",
+                fontWeight: "600",
+                color: "#6b7280",
+                background: "#0a0b0d",
+                border: "1px solid #22252c",
+                borderRadius: "6px",
+                padding: "3px 7px",
+                flexShrink: 0
+              }}>
+                /
+              </span>
+            </div>
           </div>
         </header>
       )}
@@ -630,12 +647,8 @@ export default function AppHeader({
       {/* 🟢 DEFAULT MOBILE HEADER */}
       {!isDesktop && (
         <div style={mobileHeaderStyle}>
-          {/* 🟢 THE FIX: Dynamic App Logo */}
-          <h1 style={{ color: "#d4d4d8", fontSize: "18px", fontWeight: "900", margin: 0 }}>
-            {APP_CONFIG.appNamePrefix}
-            <span style={{ color: "var(--primary-color)" }}>{APP_CONFIG.appNameSuffix}</span>
-          </h1>
-          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          <AtelierWordmark variant="mobile" showCrest={false} />
+          <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
             <button
               type="button"
               onClick={handleOpenSearch}
@@ -643,9 +656,9 @@ export default function AppHeader({
               aria-label="Search"
               title="Search"
             >
-              <Search size={23} strokeWidth={2.1} color="#d4d4d8" />
+              <AtelierSearchGlyph size={24} strokeWidth={2.35} color="#ffffff" />
             </button>
-            {renderNotificationsButton(26, 46)}
+            {renderNotificationsButton(24, 40, 2.3)}
           </div>
         </div>
       )}
@@ -653,27 +666,27 @@ export default function AppHeader({
   );
 }
 
-// 🎨 Styles (Remain exactly the same!)
-const desktopHeaderStyle = { position: "sticky", top: 0, zIndex: 100, height: "70px", background: "rgba(9, 9, 11, 0.85)", backdropFilter: "blur(12px)", borderBottom: "1px solid rgba(255, 255, 255, 0.08)", padding: "0 40px", display: "flex", alignItems: "center", justifyContent: "space-between" };
-const logoStyle = { color: "#d4d4d8", fontSize: "24px", fontWeight: "900", letterSpacing: "-1px", margin: 0 };
-const searchBarStyle = { display: "flex", alignItems: "center", background: "var(--bg-color, #09090b)", borderRadius: "9999px", padding: "0 16px", width: "400px", height: "42px", border: "1px solid rgba(255, 255, 255, 0.08)", cursor: "text", boxSizing: "border-box", transition: "border-color 0.2s ease, background 0.2s ease" };
-const inputStyle = { background: "none", border: "none", color: "#d4d4d8", padding: "10px", width: "100%", outline: "none", fontSize: "14px" };
-const mobileSearchBtnStyle = { background: "none", border: "none", padding: 0, minWidth: "42px", minHeight: "42px", width: "42px", height: "42px", borderRadius: "50%", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
-const mobileHeaderStyle = { zIndex: 100, padding: "6px 8px 6px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "#09090b", borderBottom: "1px solid rgba(255, 255, 255, 0.08)" };
+// 🎨 Styles
+const desktopHeaderStyle = { position: "sticky", top: 0, zIndex: 100, height: "60px", background: "var(--bg-color, #0a0b0d)", borderBottom: "none", padding: "0 18px 0 28px", display: "flex", alignItems: "center", justifyContent: "space-between", boxSizing: "border-box" };
+const logoStyle = { color: "#f3f4f6", fontSize: "24px", fontWeight: "900", letterSpacing: "-1px", margin: 0 };
+const searchBarStyle = { display: "flex", alignItems: "center", gap: "10px", background: "#111215", borderRadius: "9999px", padding: "0 18px", width: "clamp(420px, 44vw, 660px)", maxWidth: "100%", height: "44px", border: "1px solid #22252c", cursor: "text", boxSizing: "border-box", transition: "border-color 0.2s ease, background 0.2s ease" };
+const inputStyle = { background: "none", border: "none", color: "#e5e7eb", padding: "8px 2px", width: "100%", outline: "none", fontSize: "14px", fontWeight: "500" };
+const mobileSearchBtnStyle = { background: "none", border: "none", padding: 0, minWidth: "40px", minHeight: "40px", width: "40px", height: "40px", borderRadius: "50%", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
+const mobileHeaderStyle = { zIndex: 100, height: "44px", padding: "0 8px 0 14px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--bg-color, #0a0b0d)", borderBottom: "none", boxSizing: "border-box" };
 
 const searchOverlayStyle = { position: "fixed", inset: 0, height: "100dvh", minHeight: "100%", zIndex: 1000100, background: "var(--bg-color)", display: "flex", flexDirection: "column", overflow: "hidden", overscrollBehavior: "contain", touchAction: "pan-y" };
 const overlayHeaderStyle = { display: "flex", alignItems: "center", gap: "8px", padding: "10px 15px", borderBottom: "1px solid #222" };
 const searchBackBtnStyle = { background: "none", border: "none", cursor: "pointer", minWidth: "48px", minHeight: "48px", width: "48px", height: "48px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, margin: "0 0 0 -8px", outline: "none", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
-const iconBtnStyle = { background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex" };
-const activeSearchBarStyle = { display: "flex", alignItems: "center", background: "var(--bg-color, #09090b)", borderRadius: "8px", padding: "0 12px", flex: 1, height: "42px", border: "1px solid rgba(255, 255, 255, 0.12)" };
+const iconBtnStyle = { background: "none", border: "none", padding: 0, minWidth: "40px", minHeight: "40px", width: "40px", height: "40px", borderRadius: "50%", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" };
+const activeSearchBarStyle = { display: "flex", alignItems: "center", background: "var(--bg-color, #09090b)", borderRadius: "9999px", padding: "0 14px", flex: 1, height: "42px", border: "1px solid rgba(255, 255, 255, 0.12)" };
 const searchActionBtnStyle = { background: "none", border: "none", color: "var(--primary-color)", fontWeight: "700", fontSize: "14px", cursor: "pointer" };
 const overlayContentStyle = { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", overscrollBehaviorY: "contain", WebkitOverflowScrolling: "touch", touchAction: "pan-y", padding: "20px" };
 const sectionStyle = { marginBottom: "20px" };
 const sectionTitleStyle = { display: "flex", alignItems: "center", gap: "8px", color: "#d4d4d8", fontSize: "16px", fontWeight: "800", margin: "0 0 15px 0" };
 const keywordGridStyle = { display: "flex", flexWrap: "wrap", gap: "10px" };
-const keywordPillStyle = { display: "flex", alignItems: "center", gap: "6px", background: "#1c1c1e", color: "#ddd", border: "none", padding: "10px 16px", borderRadius: "8px", fontSize: "14px", fontWeight: "600", cursor: "pointer", transition: "0.2s" };
+const keywordPillStyle = { display: "flex", alignItems: "center", gap: "6px", background: "#1c1c1e", color: "#ddd", border: "none", padding: "10px 16px", borderRadius: "9999px", fontSize: "14px", fontWeight: "600", cursor: "pointer", transition: "0.2s" };
 const recentSearchItemStyle = { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 0", cursor: "pointer", borderBottom: "1px solid #1c1c1e" };
-const showMoreButtonStyle = { display: "block", margin: "30px auto", background: "#1c1c1e", color: "#d4d4d8", padding: "12px 30px", borderRadius: "35px", border: "1px solid #333", fontWeight: "800", cursor: "pointer" };
+const showMoreButtonStyle = { display: "block", margin: "30px auto", background: "#181a20", color: "#d4d4d8", padding: "12px 30px", borderRadius: "9999px", border: "none", fontWeight: "800", cursor: "pointer" };
 
 // Live Suggestion Styles (List view)
 const suggestedContentGrid = (isDesktop) => ({ display: isDesktop ? "grid" : "flex", flexDirection: isDesktop ? "row" : "column", gridTemplateColumns: isDesktop ? "repeat(auto-fill, minmax(150px, 1fr))" : "none", gap: isDesktop ? "15px" : "0" });

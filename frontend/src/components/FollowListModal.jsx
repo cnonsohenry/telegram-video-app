@@ -5,7 +5,8 @@
 ============================================================================ */
 import React, { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Users } from "lucide-react";
+import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
 import DesktopRightSidebar from "./DesktopRightSidebar";
 import { APP_CONFIG } from "../config";
@@ -13,6 +14,7 @@ import { promptLogin, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { useScrollLock } from "../utils/scrollLock";
+import { navigateSpa } from "../utils/viewer";
 
 const API_BASE_URL = APP_CONFIG.apiUrl || "";
 const getAuthHeaders = (json = false) => {
@@ -41,7 +43,8 @@ export default function FollowListModal({
   onClose,
   onTabChange,
   onSelectUser,
-  onCountsChange
+  onCountsChange,
+  zIndex = 1000250
 }) {
   const cleanUname = String(username || "").replace(/^@/, "").trim().toLowerCase();
   const [activeTab, setActiveTab] = useState(initialTab === "following" ? "following" : "followers");
@@ -281,11 +284,11 @@ export default function FollowListModal({
           className="follow-tab-btn"
           style={{
             ...styles.tabBtn,
-            color: activeTab === "followers" ? "#f4f4f5" : "#71717a",
-            borderBottom: activeTab === "followers" ? "2px solid #f4f4f5" : "2px solid transparent"
+            color: activeTab === "followers" ? "#f4f4f5" : "#8e929c",
+            borderBottom: activeTab === "followers" ? "2px solid #f3f4f6" : "2px solid transparent"
           }}
         >
-          <span style={{ fontWeight: "800", color: activeTab === "followers" ? "#f4f4f5" : "#a1a1aa" }}>
+          <span className="nhm-tabular" style={{ fontWeight: "700", color: activeTab === "followers" ? "#f4f4f5" : "#8e929c" }}>
             {activeTab === "followers" && !loading && !isPrivate ? totalCount : followersCount}
           </span>{" "}
           Followers
@@ -295,11 +298,11 @@ export default function FollowListModal({
           className="follow-tab-btn"
           style={{
             ...styles.tabBtn,
-            color: activeTab === "following" ? "#f4f4f5" : "#71717a",
-            borderBottom: activeTab === "following" ? "2px solid #f4f4f5" : "2px solid transparent"
+            color: activeTab === "following" ? "#f4f4f5" : "#8e929c",
+            borderBottom: activeTab === "following" ? "2px solid #f3f4f6" : "2px solid transparent"
           }}
         >
-          <span style={{ fontWeight: "800", color: activeTab === "following" ? "#f4f4f5" : "#a1a1aa" }}>
+          <span className="nhm-tabular" style={{ fontWeight: "700", color: activeTab === "following" ? "#f4f4f5" : "#8e929c" }}>
             {activeTab === "following" && !loading && !isPrivate ? totalCount : followingCount}
           </span>{" "}
           Following
@@ -361,11 +364,19 @@ export default function FollowListModal({
           </div>
         ) : users.length === 0 ? (
           <div style={styles.centerState}>
-            <div style={{ fontSize: 32, marginBottom: 8, opacity: 0.6 }}>👥</div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: "#e4e4e7" }}>
+            <div style={{ ...styles.lockCircle, marginBottom: 14 }}>
+              <Users size={24} strokeWidth={1.5} color="#8a877f" />
+            </div>
+            <div style={{
+              fontFamily: "inherit",
+              fontSize: 18,
+              fontWeight: 700,
+              letterSpacing: "-0.02em",
+              color: "#f4f4f5"
+            }}>
               {searchQuery ? "No matching accounts found" : activeTab === "followers" ? "No followers yet" : "Not following anyone yet"}
             </div>
-            <div style={{ fontSize: 12, color: "#71717a", marginTop: 4 }}>
+            <div style={{ fontSize: 12.5, color: "var(--atelier-muted, #8a877f)", marginTop: 6 }}>
               {searchQuery
                 ? "Try searching for a different username or name."
                 : activeTab === "followers"
@@ -402,14 +413,7 @@ export default function FollowListModal({
                         <span style={styles.displayName}>
                           {u.display_name || u.username}
                         </span>
-                        {u.is_verified && (
-                          <span style={styles.verifiedBadge} title="Verified">
-                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none">
-                              <circle cx="12" cy="12" r="10" fill="#3897f0" />
-                              <path d="M8 12.5L10.8 15.3L16 9.5" stroke="#d4d4d8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                          </span>
-                        )}
+                        {u.is_verified && <TwitterVerifiedBadge size={13} />}
                       </div>
                       <div style={styles.handleRow}>
                         <span style={styles.handleText}>@{u.username}</span>
@@ -470,7 +474,7 @@ export default function FollowListModal({
   );
 
   return createPortal(
-    <div style={styles.pageContainer}>
+    <div style={{ ...styles.pageContainer, zIndex }}>
       {isDesktop ? (
         /* 🌟 DESKTOP 3-PANE MODULAR LAYOUT (Twitter/X Inspired) */
         <div style={styles.desktopContainerStyle}>
@@ -481,11 +485,11 @@ export default function FollowListModal({
               activeNav={isOwner ? "profile" : "creators"}
               onNavigateHome={() => {
                 onClose?.();
-                window.location.href = "/";
+                navigateSpa("home", "/?tab=home");
               }}
               onProfileClick={() => {
                 onClose?.();
-                window.location.href = "/?tab=profile";
+                navigateSpa("profile", "/?tab=profile");
               }}
               onOpenDiscover={() => {
                 onClose?.();
@@ -494,17 +498,24 @@ export default function FollowListModal({
               onPostClick={onClose}
               onSelectCategory={(catId) => {
                 onClose?.();
-                window.location.href = `/?tab=explore&category=${catId}`;
+                navigateSpa(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`
+                );
               }}
               onTabSwitch={(tab) => {
                 onClose?.();
-                if (tab === "community") window.location.href = "/?tab=explore&sub=community";
-                else window.location.href = "/?tab=explore";
+                if (tab === "community") {
+                  navigateSpa({ tab: "explore", exploreTab: "community" }, "/?tab=explore&sub=community");
+                } else {
+                  navigateSpa({ tab: "explore", exploreTab: tab || "for_you" }, "/?tab=explore");
+                }
               }}
             />
 
             {/* 2. MIDDLE COLUMN: Follow List Rail */}
             <div
+              data-desktop-middle-pane="true"
               className="custom-scrollbar"
               style={styles.desktopCenterRailStyle}
             >
@@ -564,11 +575,17 @@ export default function FollowListModal({
               }}
               onSelectTopic={(catId) => {
                 onClose?.();
-                window.location.href = `/?tab=explore&category=${catId}`;
+                navigateSpa(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`
+                );
               }}
               onSearchSubmit={(q) => {
                 onClose?.();
-                window.location.href = `/?tab=explore&q=${encodeURIComponent(q)}`;
+                navigateSpa(
+                  { tab: "explore", searchQuery: q },
+                  `/?tab=explore&q=${encodeURIComponent(q)}`
+                );
               }}
             />
           </div>
@@ -660,12 +677,13 @@ const styles = {
     minWidth: 0,
     height: "100vh",
     overflowY: "auto",
-    borderLeft: "1px solid rgba(255, 255, 255, 0.08)",
-    borderRight: "1px solid rgba(255, 255, 255, 0.08)",
+    borderLeft: "1px solid var(--border-color, #22252c)",
+    borderRight: "1px solid var(--border-color, #22252c)",
     display: "flex",
     flexDirection: "column",
     position: "relative",
-    backgroundColor: "#09090b"
+    boxSizing: "border-box",
+    backgroundColor: "#0a0b0d"
   },
   desktopStickyHeaderStyle: {
     position: "sticky",
@@ -675,28 +693,29 @@ const styles = {
     alignItems: "center",
     justifyContent: "space-between",
     padding: "10px 20px",
-    backgroundColor: "rgba(9, 9, 11, 0.85)",
+    backgroundColor: "rgba(10, 11, 13, 0.88)",
     backdropFilter: "blur(16px)",
     WebkitBackdropFilter: "blur(16px)",
-    borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+    borderBottom: "none",
     minHeight: "53px",
     boxSizing: "border-box"
   },
   desktopHeaderTitleStyle: {
+    fontFamily: "inherit",
     fontSize: "18px",
-    fontWeight: "800",
+    fontWeight: "700",
     color: "#f4f4f5",
-    letterSpacing: "-0.3px",
+    letterSpacing: "-0.02em",
     margin: 0
   },
   desktopBackBtnStyle: {
-    background: "rgba(255, 255, 255, 0.06)",
-    border: "1px solid rgba(255, 255, 255, 0.1)",
+    background: "#16181e",
+    border: "none",
     borderRadius: "50%",
-    minWidth: "42px",
-    minHeight: "42px",
-    width: "42px",
-    height: "42px",
+    minWidth: "48px",
+    minHeight: "48px",
+    width: "48px",
+    height: "48px",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -711,8 +730,8 @@ const styles = {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#09090b",
-    borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+    backgroundColor: "#0a0b0d",
+    borderBottom: "none",
     flexShrink: 0,
     zIndex: 10
   },
@@ -794,10 +813,10 @@ const styles = {
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    background: "#18181b",
+    background: "#111114",
     borderRadius: "10px",
     padding: "9px 12px",
-    border: "1px solid rgba(255, 255, 255, 0.08)"
+    border: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))"
   },
   searchInput: {
     flex: 1,
@@ -963,8 +982,8 @@ const styles = {
     flexShrink: 0
   },
   followBtn: {
-    background: "#f4f4f5",
-    color: "#09090b",
+    background: "#f3f4f6",
+    color: "#0a0b0d",
     border: "none",
     borderRadius: "9999px",
     height: "36px",
@@ -976,13 +995,13 @@ const styles = {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    letterSpacing: "-0.2px",
+    letterSpacing: "-0.01em",
     transition: "all 0.15s ease",
     userSelect: "none"
   },
   followBackBtn: {
-    background: "#f4f4f5",
-    color: "#09090b",
+    background: "#f3f4f6",
+    color: "#0a0b0d",
     border: "none",
     borderRadius: "9999px",
     height: "36px",
@@ -994,14 +1013,14 @@ const styles = {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    letterSpacing: "-0.2px",
+    letterSpacing: "-0.01em",
     transition: "all 0.15s ease",
     userSelect: "none"
   },
   followingBtn: {
-    background: "rgba(255, 255, 255, 0.06)",
-    color: "#f4f4f5",
-    border: "1px solid rgba(255, 255, 255, 0.2)",
+    background: "#16181e",
+    color: "#e5e7eb",
+    border: "none",
     borderRadius: "9999px",
     height: "36px",
     minWidth: "96px",
@@ -1012,14 +1031,14 @@ const styles = {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    letterSpacing: "-0.2px",
+    letterSpacing: "-0.01em",
     transition: "all 0.15s ease",
     userSelect: "none"
   },
   removeBtn: {
-    background: "#27272a",
-    color: "#a1a1aa",
-    border: "1px solid rgba(255, 255, 255, 0.08)",
+    background: "#16181e",
+    color: "#9ca3af",
+    border: "none",
     borderRadius: "9999px",
     height: "36px",
     padding: "0 14px",

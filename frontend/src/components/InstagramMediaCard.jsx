@@ -2,6 +2,11 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Play, Copy, Lock, Heart, MessageCircle, Film } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { loadedThumbnailsCache } from "./VideoCard";
+import { AtelierStarUnlockTag } from "./AtelierIdentity";
+import { isUserSubscribedToCreator } from "../utils/subscription";
+import { getPremiumVideoUnlockStars } from "../utils/stars";
+import { buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
+import { pauseMediaElement } from "../utils/viewer";
 
 function InstagramMediaCard({ 
   video, 
@@ -15,6 +20,7 @@ function InstagramMediaCard({
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const cardRef = useRef(null);
+  const thumbImgRef = useRef(null);
 
   const thumbSrc = useMemo(() => {
     let url = video.thumbnail_url;
@@ -41,16 +47,36 @@ function InstagramMediaCard({
     return url;
   }, [video.thumbnail_url, video.chat_id, video.message_id]);
 
+  const [thumbOverrideSrc, setThumbOverrideSrc] = useState(null);
+  const activeThumbSrc = thumbOverrideSrc || thumbSrc;
+
   const [isImgLoaded, setIsImgLoaded] = useState(() => {
-    if (!thumbSrc) return false;
-    return loadedThumbnailsCache.has(thumbSrc);
+    if (!activeThumbSrc) return false;
+    return loadedThumbnailsCache.has(activeThumbSrc);
   });
 
   useEffect(() => {
-    if (thumbSrc && loadedThumbnailsCache.has(thumbSrc)) {
-      setIsImgLoaded(true);
-    }
+    setThumbOverrideSrc(null);
+    setHasError(false);
+    setIsImgLoaded(Boolean(thumbSrc && loadedThumbnailsCache.has(thumbSrc)));
   }, [thumbSrc]);
+
+  useEffect(() => {
+    const imgEl = thumbImgRef.current;
+    if (!imgEl || !imgEl.complete) return;
+    if (imgEl.naturalWidth > 0) {
+      if (activeThumbSrc) loadedThumbnailsCache.add(activeThumbSrc);
+      setIsImgLoaded(true);
+    } else if (activeThumbSrc && !hasError) {
+      const repairUrl = buildRepairThumbnailUrl(video, activeThumbSrc);
+      if (repairUrl && !thumbOverrideSrc) {
+        setThumbOverrideSrc(repairUrl);
+      } else {
+        setIsImgLoaded(true);
+        setHasError(true);
+      }
+    }
+  }, [activeThumbSrc, hasError, thumbOverrideSrc, video]);
 
   useEffect(() => {
     const el = cardRef.current;
@@ -70,36 +96,39 @@ function InstagramMediaCard({
     const el = videoRef.current;
     if (!el || !video.video_url || !isDesktop) return;
 
-    if (isVisible && isHovered) {
+    const stopHoverPreview = () => {
+      pauseMediaElement(el);
+      setIsVideoReady(false);
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+
+    if (isVisible && isHovered && !document.hidden) {
       if (video.video_url.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
         if (!hlsRef.current) {
           hlsRef.current = new window.Hls({ startLevel: 0 });
           hlsRef.current.loadSource(video.video_url);
           hlsRef.current.attachMedia(el);
           hlsRef.current.on(window.Hls.Events.MANIFEST_PARSED, () => {
-            el.play().catch(() => {});
+            if (!document.hidden) safePlay(el);
           });
         } else {
-          el.play().catch(() => {});
+          safePlay(el);
         }
       } else {
         if (el.src !== video.video_url) el.src = video.video_url;
-        el.play().catch(() => {});
+        safePlay(el);
       }
     } else {
-      el.pause();
-      setIsVideoReady(false);
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
+      stopHoverPreview();
     }
 
+    window.addEventListener("pauseAllMedia", stopHoverPreview);
     return () => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
+      window.removeEventListener("pauseAllMedia", stopHoverPreview);
+      stopHoverPreview();
     };
   }, [isVisible, isHovered, video.video_url, isDesktop]);
 
@@ -113,7 +142,21 @@ function InstagramMediaCard({
     maximumFractionDigits: 1
   }).format(Number(video.likes || Math.max(1, Math.round(Number(video.views || 0) * 0.12))));
 
-  const isLocked = video.category === "premium" || Boolean(video.is_premium);
+  const isPremium = video.category === "premium" || Boolean(video.is_premium);
+  const [unlockTick, setUnlockTick] = useState(0);
+  useEffect(() => {
+    if (!isPremium) return;
+    const onUnlock = () => setUnlockTick((t) => t + 1);
+    window.addEventListener("videoUnlocked", onUnlock);
+    window.addEventListener("refreshUser", onUnlock);
+    return () => {
+      window.removeEventListener("videoUnlocked", onUnlock);
+      window.removeEventListener("refreshUser", onUnlock);
+    };
+  }, [isPremium]);
+
+  const isLocked = isPremium && unlockTick >= 0 && !isUserSubscribedToCreator(null, video);
+  const unlockStars = isLocked ? getPremiumVideoUnlockStars(video) : 0;
 
   return (
     <div
@@ -154,7 +197,7 @@ function InstagramMediaCard({
       )}
 
       {/* Fallback placeholder if thumbnail is missing or fails to load */}
-      {(!thumbSrc || hasError) && (
+      {(!activeThumbSrc || hasError) && (
         <div
           style={{
             position: "absolute",
@@ -171,18 +214,26 @@ function InstagramMediaCard({
       )}
 
       {/* Thumbnail */}
-      {thumbSrc && !hasError && (
+      {activeThumbSrc && !hasError && (
         <img
-          src={thumbSrc}
+          ref={thumbImgRef}
+          src={activeThumbSrc}
           alt=""
           aria-label="Post thumbnail"
+          referrerPolicy="no-referrer-when-downgrade"
           loading="lazy"
           decoding="async"
           onLoad={() => {
-            loadedThumbnailsCache.add(thumbSrc);
+            loadedThumbnailsCache.add(activeThumbSrc);
             setIsImgLoaded(true);
           }}
-          onError={() => {
+          onError={(e) => {
+            const failedUrl = e.currentTarget.currentSrc || e.currentTarget.getAttribute("src") || "";
+            const repairUrl = buildRepairThumbnailUrl(video, failedUrl);
+            if (repairUrl && !thumbOverrideSrc) {
+              setThumbOverrideSrc(repairUrl);
+              return;
+            }
             setIsImgLoaded(true);
             setHasError(true);
           }}
@@ -194,7 +245,7 @@ function InstagramMediaCard({
             inset: 0,
             zIndex: 2,
             opacity: isImgLoaded ? 1 : 0,
-            transition: loadedThumbnailsCache.has(thumbSrc) ? "none" : "opacity 0.2s ease-out, transform 0.25s ease",
+            transition: loadedThumbnailsCache.has(activeThumbSrc) ? "none" : "opacity 0.2s ease-out, transform 0.25s ease",
             transform: isHovered && isDesktop ? "scale(1.02) translateZ(0)" : "scale(1) translateZ(0)",
             WebkitTransform: isHovered && isDesktop ? "scale(1.02) translateZ(0)" : "scale(1) translateZ(0)",
             backfaceVisibility: "hidden",
@@ -225,7 +276,22 @@ function InstagramMediaCard({
         />
       )}
 
-      {/* Top-Right Badge (Instagram multi-post or reel or lock) */}
+      {/* Top-Left Star Unlock Badge on Premium tiles */}
+      {isPremium && (
+        <AtelierStarUnlockTag
+          stars={unlockStars}
+          unlocked={!isLocked}
+          compact
+          style={{
+            position: "absolute",
+            top: "8px",
+            left: "8px",
+            zIndex: 5
+          }}
+        />
+      )}
+
+      {/* Top-Right Badge (Instagram multi-post or reel) */}
       <div
         style={{
           position: "absolute",
@@ -241,10 +307,6 @@ function InstagramMediaCard({
           <div style={badgeStyle}>
             <Copy size={13} color="#d4d4d8" />
           </div>
-        ) : isLocked ? (
-          <div style={{ ...badgeStyle, backgroundColor: "rgba(0,0,0,0.65)", border: "1px solid rgba(255,215,0,0.4)" }}>
-            <Lock size={12} color="#FFD700" />
-          </div>
         ) : (
           <div style={badgeStyle}>
             <Film size={12} color="#d4d4d8" />
@@ -252,8 +314,8 @@ function InstagramMediaCard({
         )}
       </div>
 
-      {/* Bottom-Left View Count (always visible on mobile, or subtle bottom shadow) */}
-      {!isLocked && (
+      {/* Bottom-Left View Count (hidden on premium videos) */}
+      {!isPremium && (
         <div
           style={{
             position: "absolute",
@@ -296,10 +358,12 @@ function InstagramMediaCard({
             <Heart size={18} fill="#d4d4d8" color="#d4d4d8" />
             <span>{formattedLikes}</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: "700", fontSize: "14px" }}>
-            <MessageCircle size={18} fill="#d4d4d8" color="#d4d4d8" />
-            <span>{formattedViews}</span>
-          </div>
+          {!isPremium && (
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: "700", fontSize: "14px" }}>
+              <MessageCircle size={18} fill="#d4d4d8" color="#d4d4d8" />
+              <span>{formattedViews}</span>
+            </div>
+          )}
         </div>
       )}
     </div>

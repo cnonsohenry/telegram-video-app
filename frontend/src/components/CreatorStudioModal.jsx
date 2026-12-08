@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   Users,
-  DollarSign,
   Heart,
   Eye,
   Film,
@@ -13,15 +12,26 @@ import {
   CheckCircle2,
   Loader2,
   AlertCircle,
-  Trash2
+  Trash2,
+  Star,
+  Gift,
+  Sparkles,
+  Camera,
+  Pencil,
+  Clock
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import { APP_CONFIG } from "../config";
 import CreatorUploadModal from "./CreatorUploadModal";
+import StoryComposerModal from "./StoryComposerModal";
+import StoryArchiveModal from "./StoryArchiveModal";
 import NativeSelectSheet from "./NativeSelectSheet";
-import { showToast } from "../utils/toast";
+import { showToast, showConfirm } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { CREATOR_STAR_PRESETS, formatStars, starsToUsd } from "../utils/stars";
+import { StarMark, StarAmount, GiftEmblem } from "./StarEmblems";
 
 function formatCompact(num) {
   const n = Number(num || 0);
@@ -32,6 +42,18 @@ function formatCompact(num) {
 
 export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "creatorStudio");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 1024 : false
+  );
+  const scrollAreaRef = useRef(null);
+  useSmoothWheelScroll(scrollAreaRef, { enabled: isDesktop });
+
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth > 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   const [activeSubView, setActiveSubView] = useState(null); // null | 'subscribers' | 'tips' | 'videos' | 'pricing'
   const handleCloseSubView = useModalHistory(
     Boolean(isOpen && activeSubView),
@@ -48,6 +70,14 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
   const [uploadDefaultCategory, setUploadDefaultCategory] = useState("community");
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(null);
   const [deletingMessageId, setDeletingMessageId] = useState(null);
+
+  // Stories & Highlights Manager state
+  const [storyManageData, setStoryManageData] = useState({ active_stories: [], archived_count: 0, highlights: [] });
+  const [storyManageLoading, setStoryManageLoading] = useState(false);
+  const [showStoryComposer, setShowStoryComposer] = useState(false);
+  const [showHighlightArchive, setShowHighlightArchive] = useState(false);
+  const [editingHighlight, setEditingHighlight] = useState(null);
+  const [deletingStoryId, setDeletingStoryId] = useState(null);
 
   // Pricing & Profile form state
   const [editPrice, setEditPrice] = useState(0);
@@ -89,14 +119,103 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     }
   }, []);
 
+  const fetchStoryManage = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    setStoryManageLoading(true);
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/manage`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setStoryManageData({
+          active_stories: json.active_stories || [],
+          archived_count: Number(json.archived_count || 0),
+          highlights: json.highlights || []
+        });
+      }
+    } catch (_) {}
+    finally {
+      setStoryManageLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) {
       setActiveSubView(null);
       setConfirmDeleteVideo(null);
+      setShowStoryComposer(false);
+      setShowHighlightArchive(false);
+      setEditingHighlight(null);
       return;
     }
     fetchStudioInsights();
-  }, [isOpen, fetchStudioInsights]);
+    fetchStoryManage();
+  }, [isOpen, fetchStudioInsights, fetchStoryManage]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onStoryOrHlChange = () => fetchStoryManage();
+    window.addEventListener("storiesUpdated", onStoryOrHlChange);
+    window.addEventListener("highlightsUpdated", onStoryOrHlChange);
+    return () => {
+      window.removeEventListener("storiesUpdated", onStoryOrHlChange);
+      window.removeEventListener("highlightsUpdated", onStoryOrHlChange);
+    };
+  }, [isOpen, fetchStoryManage]);
+
+  const handleDeleteStudioStory = async (storyItem) => {
+    if (!storyItem?.id || deletingStoryId) return;
+    const ok = await showConfirm({
+      title: "Delete story slide?",
+      message: "Remove this story slide from your live 24h story and any Highlights?",
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (!ok) return;
+    setDeletingStoryId(storyItem.id);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/${storyItem.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error("Failed to delete story");
+      showToast("Story deleted", "info");
+      window.dispatchEvent(new CustomEvent("storiesUpdated", { detail: { action: "deleted", deletedId: storyItem.id, username: user?.username } }));
+      fetchStoryManage();
+    } catch (err) {
+      showToast(err.message || "Failed to delete story", "error");
+    } finally {
+      setDeletingStoryId(null);
+    }
+  };
+
+  const handleDeleteStudioHighlight = async (hl) => {
+    const uname = data?.creator?.username || user?.username;
+    if (!hl?.id || !uname) return;
+    const ok = await showConfirm({
+      title: "Delete highlight?",
+      message: `Remove "${hl.title}" from your profile highlights?`,
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (!ok) return;
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(uname)}/highlights/${hl.id}`,
+        { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) throw new Error("Failed to delete highlight");
+      showToast("Highlight removed", "info");
+      window.dispatchEvent(new CustomEvent("highlightsUpdated", { detail: { action: "deleted", deletedId: hl.id, username: uname } }));
+      fetchStoryManage();
+    } catch (err) {
+      showToast(err.message || "Failed to delete highlight", "error");
+    }
+  };
 
   const handleConfirmDeleteVideo = async () => {
     if (!confirmDeleteVideo) return;
@@ -196,15 +315,17 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
   const tipsList = data?.tips || [];
   const videosList = data?.top_videos || [];
 
-  const mrrValue = Number(stats.estimated_mrr ?? stats.estimated_mrr_ngn ?? 0);
-  const tipsTotal = Number(stats.tips_total ?? stats.tips_total_ngn ?? 0);
-  const subRevenue = Number(stats.subscription_revenue_usd || 0);
+  const mrrValue = Number(stats.estimated_mrr_stars ?? stats.estimated_mrr ?? stats.estimated_mrr_ngn ?? 0);
+  const tipsTotal = Number(stats.gifts_total_stars ?? stats.tips_total_stars ?? stats.tips_total ?? stats.tips_total_ngn ?? 0);
+  const subRevenueStars = Number(stats.subscription_revenue_stars ?? Math.round(Number(stats.subscription_revenue_usd || 0) * 100));
+  const earnedStars = Number(stats.earned_stars ?? creator.earned_stars ?? 0);
   const monthlyRate = Number(creator.subscription_price || 0);
 
   const subViewTitles = {
     subscribers: "VIP subscribers",
-    tips: "Fan tips and gifts",
+    tips: "Fan gifts & Stars",
     videos: "Content performance",
+    stories: "Stories & Highlights",
     pricing: "Monetization and pricing"
   };
 
@@ -235,19 +356,19 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
 
   return createPortal(
     <div style={fullscreenContainerStyle}>
-      {/* TOP NAVIGATION HEADER (Instagram Professional Dashboard Style) */}
+      {/* TOP NAVIGATION HEADER */}
       <div style={navBarStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "4px", minWidth: 0, flex: 1 }}>
           <button onClick={handleBackNavigation} style={navBackBtnStyle} aria-label="Back">
-            <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
+            <ArrowLeft size={22} strokeWidth={2.2} color="#f4f4f5" />
           </button>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <h2 style={headerTitleStyle}>
-                {activeSubView ? subViewTitles[activeSubView] : "Professional dashboard"}
+                {activeSubView ? subViewTitles[activeSubView] : "Creator Studio"}
               </h2>
               {!activeSubView && creator.is_verified && (
-                <TwitterVerifiedBadge size={16} style={{ flexShrink: 0 }} />
+                <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />
               )}
             </div>
           </div>
@@ -256,6 +377,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
           <button
             type="button"
+            className="nhm-tactile"
             onClick={() => {
               setUploadDefaultCategory("community");
               setShowUploadModal(true);
@@ -263,35 +385,36 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
             style={headerActionPillStyle}
             title="Upload video or reel"
           >
-            <Plus size={18} strokeWidth={2.5} color="#09090b" />
+            <Plus size={16} strokeWidth={2.4} color="#0a0b0d" />
             <span>Create</span>
           </button>
 
           <button
             type="button"
+            className="nhm-tactile"
             onClick={handleOpenPublicProfile}
             style={headerIconCircleStyle}
             title="View public profile"
             aria-label="View public profile"
           >
-            <ExternalLink size={18} strokeWidth={2.2} color="#f4f4f5" />
+            <ExternalLink size={16} strokeWidth={2} color="#d4d4d8" />
           </button>
         </div>
       </div>
 
       {/* SCROLLABLE BODY */}
-      <div className="custom-scrollbar" style={scrollAreaStyle}>
+      <div ref={scrollAreaRef} className="custom-scrollbar" style={scrollAreaStyle}>
         <div style={innerWrapperStyle}>
           {loading ? (
             <div style={loaderCenterStyle}>
-              <Loader2 size={32} className="animate-spin" color="#e11d48" />
-              <span style={{ marginTop: "12px", color: "#a1a1aa", fontSize: "14px", fontWeight: "500" }}>
+              <Loader2 size={28} className="spin" color="#e5c16c" />
+              <span style={{ marginTop: "12px", color: "#71717a", fontSize: "13.5px", fontWeight: "500" }}>
                 Loading insights...
               </span>
             </div>
           ) : error && !data ? (
             <div style={errorCenterStyle}>
-              <AlertCircle size={34} color="#f43f5e" />
+              <AlertCircle size={30} color="#fca5a5" />
               <p style={{ color: "#f4f4f5", marginTop: "10px", fontSize: "14.5px", fontWeight: "600" }}>
                 {error}
               </p>
@@ -300,8 +423,8 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
               </button>
             </div>
           ) : !activeSubView ? (
-            /* ==================== MAIN INSTAGRAM DASHBOARD OVERVIEW ==================== */
-            <div key="studio-overview" style={{ animation: "studioFadeIn 0.18s ease-out" }}>
+            /* ==================== MAIN STUDIO OVERVIEW ==================== */
+            <div key="studio-overview" style={{ animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)" }}>
               {/* Creator Identity Row */}
               <div style={creatorIdentityRowStyle} onClick={handleOpenPublicProfile} role="button" tabIndex={0}>
                 <img
@@ -341,7 +464,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                   </div>
                 </div>
                 <span style={rateChipStyle}>
-                  {monthlyRate > 0 ? `$${monthlyRate.toLocaleString()}/mo` : "Free"}
+                  {monthlyRate > 0 ? <StarAmount amount={monthlyRate} size={11} suffix="/mo" /> : "Free"}
                 </span>
               </div>
 
@@ -353,8 +476,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                       <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5" }}>
                         Insights
                       </div>
-                      <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
-                        Revenue & audience overview
+                      <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "3px", display: "flex", alignItems: "center", gap: "5px" }}>
+                        <span>Earned Vault:</span>
+                        <StarAmount amount={earnedStars} size={12} style={{ color: "#e4e4e7", fontWeight: "700" }} />
+                        <span>({starsToUsd(earnedStars)})</span>
                       </div>
                     </div>
                     <button
@@ -375,11 +500,11 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                       tabIndex={0}
                     >
                       <span style={insightLabelStyle}>Monthly run rate</span>
-                      <span style={{ ...insightNumberStyle, color: "#f43f5e" }}>
-                        ${mrrValue.toLocaleString()}
+                      <span style={{ ...insightNumberStyle, color: "#f4f4f5" }}>
+                        <StarAmount amount={mrrValue} size={17} />
                       </span>
                       <span style={insightMetaStyle}>
-                        ${subRevenue.toFixed(0)} active subs
+                        {subRevenueStars.toLocaleString()} Stars earned subs
                       </span>
                     </div>
 
@@ -394,7 +519,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                         {formatCompact(stats.active_subscribers || 0)}
                       </span>
                       <span style={insightMetaStyle}>
-                        {monthlyRate > 0 ? `$${monthlyRate}/mo pass` : "Free tier"}
+                        {monthlyRate > 0 ? `${monthlyRate.toLocaleString()} Stars/mo` : "Free tier"}
                       </span>
                     </div>
 
@@ -404,12 +529,12 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                       role="button"
                       tabIndex={0}
                     >
-                      <span style={insightLabelStyle}>Fan tips</span>
-                      <span style={insightNumberStyle}>
-                        ${tipsTotal.toLocaleString()}
+                      <span style={insightLabelStyle}>Fan gifts</span>
+                      <span style={{ ...insightNumberStyle, color: "#f4f4f5" }}>
+                        <StarAmount amount={tipsTotal} size={17} />
                       </span>
                       <span style={insightMetaStyle}>
-                        {stats.tips_count || 0} tips sent
+                        {stats.gifts_count ?? stats.tips_count ?? 0} gifts received
                       </span>
                     </div>
 
@@ -437,10 +562,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
               <div style={sectionHeaderStyle}>Your tools</div>
 
               <StudioMenuRow
-                icon={DollarSign}
+                icon={Star}
                 label="Monetization and VIP pricing"
-                value={monthlyRate > 0 ? `$${monthlyRate.toLocaleString()}/mo` : "Free"}
-                valueColor={monthlyRate > 0 ? "#f43f5e" : "#a1a1aa"}
+                value={monthlyRate > 0 ? `${monthlyRate.toLocaleString()} Stars/mo` : "Free"}
+                valueColor={monthlyRate > 0 ? "#f4f4f5" : "#9ca3af"}
                 onClick={() => setActiveSubView("pricing")}
               />
               <StudioMenuRow
@@ -450,9 +575,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                 onClick={() => setActiveSubView("subscribers")}
               />
               <StudioMenuRow
-                icon={Heart}
-                label="Fan tips and gifts"
-                value={`$${tipsTotal.toLocaleString()}`}
+                icon={Gift}
+                label="Fan gifts"
+                value={`${tipsTotal.toLocaleString()} Stars`}
+                valueColor="#f4f4f5"
                 onClick={() => setActiveSubView("tips")}
               />
               <StudioMenuRow
@@ -460,6 +586,17 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                 label="Content performance"
                 value={`${stats.posts_count || 0} posts`}
                 onClick={() => setActiveSubView("videos")}
+              />
+              <StudioMenuRow
+                icon={Sparkles}
+                label="Stories & Highlights"
+                value={`${(storyManageData.active_stories || []).length} live · ${(storyManageData.highlights || []).length} reels`}
+                onClick={() => setActiveSubView("stories")}
+              />
+              <StudioMenuRow
+                icon={Plus}
+                label="Post 24h Story"
+                onClick={() => setShowStoryComposer(true)}
               />
               <StudioMenuRow
                 icon={Plus}
@@ -523,15 +660,16 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                           style={rowAvatarStyle}
                         />
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
-                            @{t.sender_username || "Anonymous"} tipped you
+                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <GiftEmblem giftId={t.gift_id || "rose"} size={16} />
+                            <span>@{t.sender_username || "Anonymous"} · {Number(t.quantity || 1) > 1 ? `${t.quantity}x ` : ""}{t.gift_name || "Gift"}</span>
                           </div>
                           <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                             {t.message ? `"${t.message}"` : new Date(t.created_at).toLocaleDateString()}
                           </div>
                         </div>
-                        <span style={{ fontSize: "14.5px", fontWeight: "800", color: "#f43f5e", flexShrink: 0 }}>
-                          +${Number(t.amount || 0).toLocaleString()}
+                        <span style={{ fontSize: "14px", fontWeight: "700", color: "#e4e4e7", flexShrink: 0 }}>
+                          <StarAmount amount={t.stars_amount ?? t.amount ?? 0} size={12} prefix="+" />
                         </span>
                       </div>
                     ))}
@@ -635,21 +773,21 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                 </div>
               )}
 
-              {/* SUB-VIEW 2: FAN TIPS */}
+              {/* SUB-VIEW 2: FAN GIFTS */}
               {activeSubView === "tips" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                   <div style={{ fontSize: "13px", color: "#a1a1aa", fontWeight: "600", marginBottom: "4px" }}>
-                    Total earned: ${tipsTotal.toLocaleString()} ({tipsList.length} tips)
+                    Total earned: {tipsTotal.toLocaleString()} Stars ({starsToUsd(tipsTotal)}) · {tipsList.length} {tipsList.length === 1 ? "gift" : "gifts"}
                   </div>
 
                   {tipsList.length === 0 ? (
                     <div style={emptyCardStyle}>
-                      <Heart size={30} strokeWidth={2} color="#71717a" />
+                      <Gift size={28} strokeWidth={1.8} color="#a1a1aa" />
                       <div style={{ fontSize: "15.5px", fontWeight: "700", color: "#f4f4f5", marginTop: "12px" }}>
-                        No fan tips yet
+                        No fan gifts yet
                       </div>
                       <p style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "6px", marginBottom: 0, maxWidth: "280px", lineHeight: "1.45" }}>
-                        Fans can send tips directly from your profile with optional support notes.
+                        Fans can send collectible Star gifts directly from your profile with personal DM notes.
                       </p>
                     </div>
                   ) : (
@@ -673,15 +811,16 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                             style={rowAvatarStyle}
                           />
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
-                              @{t.sender_username || "Anonymous"}
+                            <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f4f4f5", display: "flex", alignItems: "center", gap: "6px" }}>
+                              <GiftEmblem giftId={t.gift_id || "rose"} size={18} />
+                              <span>@{t.sender_username || "Anonymous"} · {Number(t.quantity || 1) > 1 ? `${t.quantity}x ` : ""}{t.gift_name || "Gift"}</span>
                             </div>
-                            <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "2px" }}>
+                            <div style={{ fontSize: "12px", color: "#71717a", marginTop: "2px" }}>
                               {new Date(t.created_at).toLocaleString()}
                             </div>
                           </div>
-                          <div style={{ fontSize: "16px", fontWeight: "800", color: "#f43f5e", flexShrink: 0 }}>
-                            +${Number(t.amount || 0).toLocaleString()}
+                          <div style={{ fontSize: "15px", fontWeight: "700", color: "#e4e4e7", flexShrink: 0 }}>
+                            <StarAmount amount={t.stars_amount ?? t.amount ?? 0} size={13} prefix="+" />
                           </div>
                         </div>
                         {t.message && (
@@ -739,7 +878,11 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                         return (
                           <div key={vid.id} style={listCardStyle}>
                             <div style={videoBadgeBoxStyle(isVipPost)}>
-                              <Film size={20} strokeWidth={2.2} color={isVipPost ? "#f43f5e" : "#f4f4f5"} />
+                              {isVipPost ? (
+                                <StarMark size={18} tone="gold" />
+                              ) : (
+                                <Film size={19} strokeWidth={2} color="#d4d4d8" />
+                              )}
                             </div>
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div
@@ -776,17 +919,18 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                               onClick={() => setConfirmDeleteVideo(vid)}
                               disabled={deletingMessageId === vid.message_id}
                               style={{
-                                background: "#27272a",
+                                backgroundColor: "#16181e",
                                 border: "none",
                                 color: "#a1a1aa",
-                                width: "34px",
-                                height: "34px",
+                                width: "36px",
+                                height: "36px",
                                 borderRadius: "50%",
                                 display: "flex",
                                 alignItems: "center",
                                 justifyContent: "center",
                                 cursor: "pointer",
-                                flexShrink: 0
+                                flexShrink: 0,
+                                transition: "background-color 0.18s ease"
                               }}
                               title="Delete post"
                               aria-label="Delete post"
@@ -805,6 +949,267 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                 </div>
               )}
 
+              {/* SUB-VIEW 3B: STORIES & HIGHLIGHTS MANAGER */}
+              {activeSubView === "stories" && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "20px",
+                    animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                  }}
+                >
+                  {/* Active 24h Stories */}
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
+                      <span style={{ fontSize: "12.5px", color: "#9ca3af", fontWeight: "600", letterSpacing: "0.01em" }}>
+                        Active 24h Stories ({storyManageData.active_stories.length})
+                      </span>
+                      <button
+                        type="button"
+                        className="nhm-tactile"
+                        onClick={() => setShowStoryComposer(true)}
+                        style={inlineActionPillStyle}
+                      >
+                        + Post Story
+                      </button>
+                    </div>
+
+                    {storyManageLoading && storyManageData.active_stories.length === 0 ? (
+                      <div style={emptyCardStyle}>
+                        <Loader2 size={22} className="nhm-spin" color="#9ca3af" />
+                      </div>
+                    ) : storyManageData.active_stories.length === 0 ? (
+                      <div style={emptyCardStyle}>
+                        <Camera size={28} strokeWidth={1.7} color="#71717a" />
+                        <div style={{ fontSize: "15px", fontWeight: "700", color: "#f3f4f6", marginTop: "10px" }}>
+                          No live stories right now
+                        </div>
+                        <p style={{ fontSize: "12.5px", color: "#9ca3af", marginTop: "5px", marginBottom: "14px", maxWidth: "280px", lineHeight: "1.48" }}>
+                          Post a quick photo or clip up to 90s to appear on the Explore stories bar for 24 hours.
+                        </p>
+                        <button
+                          type="button"
+                          className="nhm-tactile"
+                          onClick={() => setShowStoryComposer(true)}
+                          style={primaryLightBtnStyle}
+                        >
+                          Post 24h Story
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        {storyManageData.active_stories.map((st) => {
+                          const hrsLeft = st.expires_at
+                            ? Math.max(1, Math.ceil((new Date(st.expires_at).getTime() - Date.now()) / 3600000))
+                            : 24;
+                          return (
+                            <div
+                              key={st.id}
+                              className="nhm-tactile"
+                              style={{ ...listCardStyle, cursor: "pointer" }}
+                              onClick={() =>
+                                window.dispatchEvent(
+                                  new CustomEvent("openStoryPlayer", {
+                                    detail: {
+                                      stories: storyManageData.active_stories,
+                                      story: st,
+                                      creator
+                                    }
+                                  })
+                                )
+                              }
+                            >
+                              <img
+                                src={st.thumbnail_url || "/assets/default-avatar.png"}
+                                alt=""
+                                style={{
+                                  width: "42px",
+                                  height: "58px",
+                                  borderRadius: "10px",
+                                  objectFit: "cover",
+                                  backgroundColor: "#16181e",
+                                  flexShrink: 0
+                                }}
+                              />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: "14px", fontWeight: "600", color: "#f3f4f6", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {st.caption || st.sound_title || (st.media_type === "image" ? "Photo Story" : "Video Story")}
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "4px", fontSize: "12px", color: "#9ca3af" }}>
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    <Eye size={13} /> {st.views_count || 0} views
+                                  </span>
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    <Clock size={12} /> {hrsLeft}h left
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="nhm-tactile"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteStudioStory(st);
+                                }}
+                                disabled={deletingStoryId === st.id}
+                                style={{
+                                  backgroundColor: "#16181e",
+                                  border: "none",
+                                  color: "#fca5a5",
+                                  width: "34px",
+                                  height: "34px",
+                                  borderRadius: "50%",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "pointer",
+                                  flexShrink: 0
+                                }}
+                                title="Delete story"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Permanent Profile Highlights */}
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
+                      <span style={{ fontSize: "12.5px", color: "#9ca3af", fontWeight: "600", letterSpacing: "0.01em" }}>
+                        Profile Highlights ({storyManageData.highlights.length})
+                      </span>
+                      <button
+                        type="button"
+                        className="nhm-tactile"
+                        onClick={() => {
+                          setEditingHighlight(null);
+                          setShowHighlightArchive(true);
+                        }}
+                        style={inlineActionPillStyle}
+                      >
+                        + New Highlight
+                      </button>
+                    </div>
+
+                    {storyManageData.highlights.length === 0 ? (
+                      <div style={{ ...emptyCardStyle, padding: "24px 16px" }}>
+                        <Sparkles size={26} strokeWidth={1.7} color="#71717a" />
+                        <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f3f4f6", marginTop: "8px" }}>
+                          No curated Highlights yet
+                        </div>
+                        <p style={{ fontSize: "12.5px", color: "#9ca3af", marginTop: "4px", marginBottom: "12px", maxWidth: "280px", lineHeight: "1.45" }}>
+                          Keep your best stories permanently pinned at the top of your profile ({storyManageData.archived_count} saved in archive).
+                        </p>
+                        <button
+                          type="button"
+                          className="nhm-tactile"
+                          onClick={() => {
+                            setEditingHighlight(null);
+                            setShowHighlightArchive(true);
+                          }}
+                          style={primaryLightBtnStyle}
+                        >
+                          Curate Highlight
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        {storyManageData.highlights.map((hl) => (
+                          <div
+                            key={hl.id}
+                            className="nhm-tactile"
+                            style={{ ...listCardStyle, cursor: "pointer" }}
+                            onClick={() =>
+                              window.dispatchEvent(
+                                new CustomEvent("openStoryPlayer", {
+                                  detail: { stories: hl.stories || [], creator }
+                                })
+                              )
+                            }
+                          >
+                            <img
+                              src={hl.cover_url || hl.stories?.[0]?.thumbnail_url || "/assets/default-avatar.png"}
+                              alt=""
+                              style={{
+                                width: "44px",
+                                height: "44px",
+                                borderRadius: "50%",
+                                objectFit: "cover",
+                                border: "1.5px solid rgba(255,255,255,0.12)",
+                                backgroundColor: "#16181e",
+                                flexShrink: 0
+                              }}
+                            />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f3f4f6", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                {hl.title}
+                              </div>
+                              <div style={{ fontSize: "12px", color: "#9ca3af", marginTop: "2px" }}>
+                                {hl.story_count || hl.stories?.length || 0} {(hl.story_count || hl.stories?.length || 0) === 1 ? "slide" : "slides"}
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className="nhm-tactile"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingHighlight(hl);
+                                  setShowHighlightArchive(true);
+                                }}
+                                style={{
+                                  backgroundColor: "#16181e",
+                                  border: "none",
+                                  color: "#e5e7eb",
+                                  width: "34px",
+                                  height: "34px",
+                                  borderRadius: "50%",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "pointer"
+                                }}
+                                title="Edit highlight"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="nhm-tactile"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteStudioHighlight(hl);
+                                }}
+                                style={{
+                                  backgroundColor: "#16181e",
+                                  border: "none",
+                                  color: "#fca5a5",
+                                  width: "34px",
+                                  height: "34px",
+                                  borderRadius: "50%",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  cursor: "pointer"
+                                }}
+                                title="Delete highlight"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* SUB-VIEW 4: MONETIZATION & PRICING SETTINGS */}
               {activeSubView === "pricing" && (
                 <form onSubmit={handleSaveSettings} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -818,21 +1223,46 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                   {error && <div style={errorBannerStyle}>{error}</div>}
 
                   <div style={formCardStyle}>
-                    <label style={fieldLabelStyle}>Monthly VIP price (USD)</label>
+                    <label style={fieldLabelStyle}>Monthly VIP price (Stars · 100 Stars = $1)</label>
                     <div style={{ position: "relative", marginTop: "8px" }}>
-                      <span style={priceSymbolStyle}>$</span>
+                      <span style={{ ...priceSymbolStyle, display: "inline-flex", alignItems: "center" }}>
+                        <StarMark size={14} />
+                      </span>
                       <input
                         type="number"
                         min={0}
-                        step={1}
+                        step={100}
                         value={editPrice}
                         onChange={(e) => setEditPrice(e.target.value)}
-                        style={{ ...inputStyle, paddingLeft: "34px" }}
+                        style={{ ...inputStyle, paddingLeft: "36px" }}
                         placeholder="0"
                       />
                     </div>
-                    <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "6px", lineHeight: "1.4" }}>
-                      Set to 0 for free access, or set a monthly USD rate for crypto VIP unlock.
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "10px" }}>
+                      {CREATOR_STAR_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setEditPrice(preset)}
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "9999px",
+                            border: "none",
+                            backgroundColor: Number(editPrice) === preset ? "#f3f4f6" : "#16181e",
+                            color: Number(editPrice) === preset ? "#0a0b0d" : "#d4d4d8",
+                            fontSize: "12px",
+                            fontWeight: "700",
+                            cursor: "pointer"
+                          }}
+                        >
+                          <StarAmount amount={preset} size={11} tone={Number(editPrice) === preset ? "mono" : "muted"} />
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "8px", lineHeight: "1.4" }}>
+                      {Number(editPrice) > 0
+                        ? `Fans spend ${Number(editPrice).toLocaleString()} Stars/month (${starsToUsd(editPrice)} USD) to unlock your VIP releases.`
+                        : "Set to 0 for free access, or choose a monthly Star rate."}
                     </div>
                   </div>
 
@@ -879,7 +1309,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                     />
                   </div>
 
-                  <button type="submit" disabled={savingSettings} style={primarySaveBtnStyle}>
+                  <button type="submit" className="nhm-tactile" disabled={savingSettings} style={primarySaveBtnStyle}>
                     {savingSettings ? "Saving..." : "Save changes"}
                   </button>
                 </form>
@@ -889,7 +1319,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
         </div>
       </div>
 
-      {/* DELETE CONFIRMATION BOTTOM SHEET (Calm Dark Zinc Modal) */}
+      {/* DELETE CONFIRMATION BOTTOM SHEET (Calm Obsidian Drawer) */}
       {confirmDeleteVideo && (
         <div
           style={sheetOverlayStyle}
@@ -899,46 +1329,50 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
             <div style={dragHandleWrapper}>
               <div style={dragHandlePill} />
             </div>
-            <h3 style={{ margin: "0 0 8px 0", fontSize: "18px", fontWeight: "800", color: "#f4f4f5" }}>
+            <h3 style={{ margin: "0 0 8px 0", fontSize: "17.5px", fontWeight: "700", color: "#f4f4f5", letterSpacing: "-0.015em" }}>
               Delete this post?
             </h3>
-            <p style={{ margin: "0 0 20px 0", fontSize: "13.5px", color: "#a1a1aa", lineHeight: "1.45" }}>
+            <p style={{ margin: "0 0 20px 0", fontSize: "13px", color: "#a1a1aa", lineHeight: "1.48" }}>
               "{confirmDeleteVideo.caption || "Untitled Post"}" will be permanently removed from your profile and feed.
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <button
                 type="button"
+                className="nhm-tactile"
                 disabled={Boolean(deletingMessageId)}
                 onClick={handleConfirmDeleteVideo}
                 style={{
                   width: "100%",
-                  padding: "13px",
+                  padding: "13px 18px",
                   borderRadius: "9999px",
                   border: "none",
-                  backgroundColor: "#e11d48",
-                  color: "#ffffff",
-                  fontWeight: "800",
-                  fontSize: "15px",
+                  backgroundColor: "rgba(239, 68, 68, 0.16)",
+                  color: "#fca5a5",
+                  fontWeight: "700",
+                  fontSize: "14px",
                   cursor: "pointer",
-                  opacity: deletingMessageId ? 0.6 : 1
+                  opacity: deletingMessageId ? 0.6 : 1,
+                  transition: "background-color 0.18s ease"
                 }}
               >
                 {deletingMessageId ? "Deleting..." : "Delete post"}
               </button>
               <button
                 type="button"
+                className="nhm-tactile"
                 disabled={Boolean(deletingMessageId)}
                 onClick={() => setConfirmDeleteVideo(null)}
                 style={{
                   width: "100%",
-                  padding: "13px",
+                  padding: "13px 18px",
                   borderRadius: "9999px",
                   border: "none",
-                  backgroundColor: "#27272a",
+                  backgroundColor: "#16181e",
                   color: "#f4f4f5",
-                  fontWeight: "700",
-                  fontSize: "15px",
-                  cursor: "pointer"
+                  fontWeight: "600",
+                  fontSize: "14px",
+                  cursor: "pointer",
+                  transition: "background-color 0.18s ease"
                 }}
               >
                 Cancel
@@ -961,6 +1395,33 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
           }}
           defaultCategory={uploadDefaultCategory}
           user={user}
+        />
+      )}
+
+      {/* Creator 24h Story Composer Modal */}
+      {showStoryComposer && (
+        <StoryComposerModal
+          isOpen={showStoryComposer}
+          onClose={() => setShowStoryComposer(false)}
+          user={user}
+          onSuccess={() => fetchStoryManage()}
+        />
+      )}
+
+      {/* Creator Story Highlight Archive / Editor Modal */}
+      {showHighlightArchive && (
+        <StoryArchiveModal
+          isOpen={showHighlightArchive}
+          onClose={() => {
+            setShowHighlightArchive(false);
+            setEditingHighlight(null);
+          }}
+          username={data?.creator?.username || user?.username}
+          user={user}
+          editingHighlight={editingHighlight}
+          onPostStory={() => setShowStoryComposer(true)}
+          onHighlightCreated={() => fetchStoryManage()}
+          onHighlightUpdated={() => fetchStoryManage()}
         />
       )}
 
@@ -1012,26 +1473,28 @@ const StudioMenuRow = ({
   </div>
 );
 
-// STYLES (Calm Black #09090b / Elevated #18181b / Surface #27272a / Accent #e11d48)
+// STYLES (Calm Fluid Obsidian Hierarchy)
 const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
   zIndex: 100003,
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   color: "#f4f4f5",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
-  animation: "studioFadeIn 0.16s ease-out"
+  animation: "nhmCommentFadeIn 0.2s ease-out"
 };
 
 const navBarStyle = {
   height: "54px",
-  padding: "0 16px",
+  padding: "0 14px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  backgroundColor: "#09090b",
+  backgroundColor: "rgba(10, 11, 13, 0.88)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
   flexShrink: 0,
   gap: "10px"
 };
@@ -1041,24 +1504,25 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "42px",
-  minHeight: "42px",
-  width: "42px",
-  height: "42px",
+  minWidth: "48px",
+  minHeight: "48px",
+  width: "48px",
+  height: "48px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   padding: 0,
-  marginLeft: "-10px",
+  marginLeft: "-6px",
+  borderRadius: "9999px",
   outline: "none",
   touchAction: "manipulation"
 };
 
 const headerTitleStyle = {
   margin: 0,
-  fontSize: "19.5px",
-  fontWeight: "800",
-  letterSpacing: "-0.35px",
+  fontSize: "17px",
+  fontWeight: "700",
+  letterSpacing: "-0.02em",
   color: "#f4f4f5",
   whiteSpace: "nowrap",
   overflow: "hidden",
@@ -1069,26 +1533,28 @@ const headerActionPillStyle = {
   display: "flex",
   alignItems: "center",
   gap: "5px",
-  backgroundColor: "#e4e4e7",
-  color: "#09090b",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  borderRadius: "18px",
-  padding: "7px 13px",
-  fontSize: "13px",
-  fontWeight: "800",
-  cursor: "pointer"
+  borderRadius: "9999px",
+  padding: "8px 14px",
+  fontSize: "12.5px",
+  fontWeight: "700",
+  cursor: "pointer",
+  transition: "background-color 0.18s ease, transform 0.16s ease"
 };
 
 const headerIconCircleStyle = {
-  width: "36px",
-  height: "36px",
+  width: "38px",
+  height: "38px",
   borderRadius: "50%",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  cursor: "pointer"
+  cursor: "pointer",
+  transition: "background-color 0.18s ease"
 };
 
 const scrollAreaStyle = {
@@ -1105,7 +1571,7 @@ const scrollAreaStyle = {
 
 const innerWrapperStyle = {
   width: "100%",
-  maxWidth: "600px",
+  maxWidth: "560px",
   margin: "0 auto",
   boxSizing: "border-box",
   paddingBottom: "48px"
@@ -1123,35 +1589,37 @@ const identityAvatarStyle = {
   height: "46px",
   borderRadius: "50%",
   objectFit: "cover",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   flexShrink: 0
 };
 
 const rateChipStyle = {
-  padding: "5px 12px",
-  borderRadius: "14px",
-  backgroundColor: "#27272a",
+  padding: "6px 12px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
   color: "#f4f4f5",
-  fontSize: "12.5px",
+  fontSize: "12px",
   fontWeight: "700",
   flexShrink: 0
 };
 
 const insightsCardStyle = {
-  backgroundColor: "#18181b",
-  borderRadius: "18px",
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
   padding: "16px"
 };
 
 const inlineActionPillStyle = {
-  padding: "6px 12px",
-  borderRadius: "14px",
-  backgroundColor: "#27272a",
+  padding: "7px 13px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
   border: "none",
   color: "#f4f4f5",
-  fontSize: "12.5px",
-  fontWeight: "700",
-  cursor: "pointer"
+  fontSize: "12px",
+  fontWeight: "600",
+  cursor: "pointer",
+  transition: "background-color 0.18s ease"
 };
 
 const insightsGridStyle = {
@@ -1161,26 +1629,29 @@ const insightsGridStyle = {
 };
 
 const insightCellStyle = {
-  backgroundColor: "#27272a",
-  borderRadius: "14px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "16px",
   padding: "13px 14px",
   display: "flex",
   flexDirection: "column",
-  cursor: "pointer"
+  cursor: "pointer",
+  transition: "background-color 0.18s ease"
 };
 
 const insightLabelStyle = {
-  fontSize: "12.5px",
+  fontSize: "12px",
   fontWeight: "600",
   color: "#a1a1aa"
 };
 
 const insightNumberStyle = {
-  fontSize: "21px",
+  fontSize: "20px",
   fontWeight: "800",
   color: "#f4f4f5",
   marginTop: "4px",
-  letterSpacing: "-0.3px"
+  letterSpacing: "-0.02em",
+  fontVariantNumeric: "tabular-nums"
 };
 
 const insightMetaStyle = {
@@ -1192,15 +1663,16 @@ const insightMetaStyle = {
 
 const sectionSpacerStyle = {
   height: "6px",
-  backgroundColor: "#141417",
-  marginTop: "6px"
+  backgroundColor: "transparent",
+  marginTop: "4px"
 };
 
 const sectionHeaderStyle = {
-  padding: "14px 18px 6px 18px",
-  fontSize: "13.5px",
+  padding: "12px 18px 6px 18px",
+  fontSize: "12.5px",
   fontWeight: "700",
-  color: "#a1a1aa"
+  letterSpacing: "0.02em",
+  color: "#71717a"
 };
 
 const menuRowStyle = {
@@ -1208,13 +1680,14 @@ const menuRowStyle = {
   alignItems: "center",
   padding: "14px 18px",
   cursor: "pointer",
-  transition: "background-color 0.15s ease"
+  borderRadius: "14px",
+  transition: "background-color 0.16s ease"
 };
 
 const menuRowLabelStyle = {
   flex: 1,
   marginLeft: "16px",
-  fontSize: "15.5px",
+  fontSize: "15px",
   fontWeight: "600",
   color: "#f4f4f5"
 };
@@ -1224,8 +1697,9 @@ const activityRowCardStyle = {
   alignItems: "center",
   gap: "12px",
   padding: "12px 14px",
-  backgroundColor: "#18181b",
-  borderRadius: "14px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "18px"
 };
 
 const listCardStyle = {
@@ -1233,8 +1707,9 @@ const listCardStyle = {
   alignItems: "center",
   gap: "12px",
   padding: "13px 14px",
-  backgroundColor: "#18181b",
-  borderRadius: "16px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "18px"
 };
 
 const rowAvatarStyle = {
@@ -1242,34 +1717,36 @@ const rowAvatarStyle = {
   height: "42px",
   borderRadius: "50%",
   objectFit: "cover",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   flexShrink: 0
 };
 
 const activeStatusPillStyle = {
-  backgroundColor: "rgba(225, 29, 72, 0.14)",
-  color: "#f43f5e",
-  borderRadius: "12px",
+  backgroundColor: "rgba(16, 185, 129, 0.14)",
+  color: "#34d399",
+  border: "none",
+  borderRadius: "9999px",
   padding: "4px 10px",
-  fontSize: "12px",
+  fontSize: "11.5px",
   fontWeight: "700",
   flexShrink: 0
 };
 
 const tipMessageBubbleStyle = {
-  backgroundColor: "#27272a",
-  borderRadius: "12px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "14px",
   padding: "10px 12px",
   fontSize: "13px",
   color: "#e4e4e7",
-  lineHeight: "1.4"
+  lineHeight: "1.45"
 };
 
 const videoBadgeBoxStyle = (isVip) => ({
   width: "44px",
   height: "44px",
-  borderRadius: "12px",
-  backgroundColor: isVip ? "rgba(225, 29, 72, 0.14)" : "#27272a",
+  borderRadius: "14px",
+  backgroundColor: isVip ? "rgba(229, 193, 108, 0.14)" : "#16181e",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -1277,11 +1754,11 @@ const videoBadgeBoxStyle = (isVip) => ({
 });
 
 const postCategoryTagStyle = (isVip) => ({
-  backgroundColor: isVip ? "rgba(225, 29, 72, 0.14)" : "#27272a",
-  color: isVip ? "#f43f5e" : "#d4d4d8",
-  borderRadius: "8px",
-  padding: "2px 8px",
-  fontSize: "11px",
+  backgroundColor: isVip ? "rgba(229, 193, 108, 0.14)" : "#16181e",
+  color: isVip ? "#e5c16c" : "#d4d4d8",
+  borderRadius: "9999px",
+  padding: "2px 9px",
+  fontSize: "10.5px",
   fontWeight: "700",
   textTransform: isVip ? "uppercase" : "capitalize"
 });
@@ -1293,31 +1770,33 @@ const emptyCardStyle = {
   justifyContent: "center",
   textAlign: "center",
   padding: "44px 20px",
-  backgroundColor: "#18181b",
-  borderRadius: "18px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px"
 };
 
 const primaryLightBtnStyle = {
-  backgroundColor: "#e4e4e7",
-  color: "#09090b",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  borderRadius: "18px",
-  padding: "10px 20px",
-  fontSize: "14px",
-  fontWeight: "800",
+  borderRadius: "9999px",
+  padding: "11px 22px",
+  fontSize: "13.5px",
+  fontWeight: "700",
   cursor: "pointer"
 };
 
 const formCardStyle = {
-  backgroundColor: "#18181b",
-  borderRadius: "16px",
-  padding: "14px 16px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  padding: "15px 16px"
 };
 
 const fieldLabelStyle = {
-  fontSize: "13.5px",
-  fontWeight: "700",
-  color: "#f4f4f5",
+  fontSize: "12.5px",
+  fontWeight: "600",
+  color: "#a1a1aa",
   display: "block"
 };
 
@@ -1326,17 +1805,17 @@ const priceSymbolStyle = {
   left: "14px",
   top: "50%",
   transform: "translateY(-50%)",
-  color: "#a1a1aa",
+  color: "#e5c16c",
   fontWeight: "700",
   fontSize: "15px"
 };
 
 const inputStyle = {
   width: "100%",
-  backgroundColor: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
-  borderRadius: "12px",
-  padding: "11px 14px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "14px",
+  padding: "12px 14px",
   color: "#f4f4f5",
   fontSize: "14.5px",
   outline: "none",
@@ -1345,10 +1824,10 @@ const inputStyle = {
 
 const textareaStyle = {
   width: "100%",
-  backgroundColor: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
-  borderRadius: "12px",
-  padding: "11px 14px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "14px",
+  padding: "12px 14px",
   color: "#f4f4f5",
   fontSize: "14px",
   outline: "none",
@@ -1359,15 +1838,16 @@ const textareaStyle = {
 
 const primarySaveBtnStyle = {
   width: "100%",
-  backgroundColor: "#e4e4e7",
-  color: "#09090b",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  borderRadius: "18px",
-  padding: "13px",
-  fontWeight: "800",
-  fontSize: "15px",
+  borderRadius: "9999px",
+  padding: "14px 20px",
+  fontWeight: "700",
+  fontSize: "14px",
   cursor: "pointer",
-  marginTop: "4px"
+  marginTop: "4px",
+  transition: "background-color 0.18s ease, transform 0.16s ease"
 };
 
 const successBannerStyle = {
@@ -1375,19 +1855,21 @@ const successBannerStyle = {
   alignItems: "center",
   gap: "8px",
   padding: "12px 14px",
-  backgroundColor: "rgba(16, 185, 129, 0.14)",
+  backgroundColor: "rgba(16, 185, 129, 0.12)",
+  border: "none",
   borderRadius: "14px",
-  color: "#f4f4f5",
-  fontSize: "13.5px",
+  color: "#d1fae5",
+  fontSize: "13px",
   fontWeight: "600"
 };
 
 const errorBannerStyle = {
   padding: "12px 14px",
-  backgroundColor: "rgba(225, 29, 72, 0.14)",
+  backgroundColor: "rgba(239, 68, 68, 0.12)",
+  border: "none",
   borderRadius: "14px",
-  color: "#f43f5e",
-  fontSize: "13.5px",
+  color: "#fca5a5",
+  fontSize: "13px",
   fontWeight: "600"
 };
 
@@ -1411,40 +1893,41 @@ const errorCenterStyle = {
 
 const retryBtnStyle = {
   marginTop: "14px",
-  padding: "9px 18px",
-  borderRadius: "16px",
+  padding: "10px 20px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   color: "#f4f4f5",
-  fontSize: "13.5px",
-  fontWeight: "700",
+  fontSize: "13px",
+  fontWeight: "600",
   cursor: "pointer"
 };
 
 const sheetOverlayStyle = {
   position: "fixed",
   inset: 0,
-  backgroundColor: "rgba(0, 0, 0, 0.72)",
-  backdropFilter: "blur(8px)",
-  WebkitBackdropFilter: "blur(8px)",
+  backgroundColor: "rgba(0, 0, 0, 0.44)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   flexDirection: "column",
   justifyContent: "flex-end",
   alignItems: "center",
   zIndex: 100005,
-  animation: "studioFadeIn 0.18s ease"
+  animation: "nhmCommentFadeIn 0.2s ease-out"
 };
 
 const sheetCardStyle = {
   width: "100%",
   maxWidth: "460px",
-  backgroundColor: "#18181b",
+  backgroundColor: "#0e0f13",
+  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
   borderRadius: "24px 24px 0 0",
   padding: "10px 18px max(24px, env(safe-area-inset-bottom, 24px))",
   textAlign: "center",
   boxSizing: "border-box",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)",
-  animation: "studioSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+  boxShadow: "0 -14px 44px rgba(0, 0, 0, 0.54)",
+  animation: "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
 };
 
 const dragHandleWrapper = {

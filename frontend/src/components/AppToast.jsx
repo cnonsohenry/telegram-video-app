@@ -62,9 +62,9 @@ export default function AppToast() {
     >
       <div style={toastCardStyle}>
         <div style={iconBoxStyle}>
-          {isSuccess && <CheckCircle2 size={17} color="#34d399" />}
-          {isError && <AlertCircle size={17} color="#fb7185" />}
-          {!isSuccess && !isError && <Info size={17} color="#38bdf8" />}
+          {isSuccess && <CheckCircle2 size={17} strokeWidth={1.75} color="#34d399" />}
+          {isError && <AlertCircle size={17} strokeWidth={1.75} color="#fb7185" />}
+          {!isSuccess && !isError && <Info size={17} strokeWidth={1.75} color="#d1d5db" />}
         </div>
 
         <div style={textStyle}>
@@ -79,13 +79,13 @@ export default function AppToast() {
               startExit();
             }}
             style={{
-              background: "rgba(228, 228, 231, 0.14)",
+              background: "#20232c",
               color: "#f4f4f5",
               border: "none",
               borderRadius: "9999px",
-              padding: "4px 10px",
+              padding: "5px 11px",
               fontSize: "12px",
-              fontWeight: "700",
+              fontWeight: "600",
               cursor: "pointer",
               flexShrink: 0
             }}
@@ -122,16 +122,16 @@ const toastWrapperStyle = {
 
 const toastCardStyle = {
   pointerEvents: "auto",
-  background: "rgba(24, 24, 27, 0.94)",
-  backdropFilter: "blur(16px)",
-  WebkitBackdropFilter: "blur(16px)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+  background: "rgba(14, 15, 19, 0.94)",
+  backdropFilter: "blur(18px)",
+  WebkitBackdropFilter: "blur(18px)",
+  border: "none",
   borderRadius: "9999px",
   padding: "9px 16px",
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3)",
+  boxShadow: "0 12px 34px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.35)",
   boxSizing: "border-box"
 };
 

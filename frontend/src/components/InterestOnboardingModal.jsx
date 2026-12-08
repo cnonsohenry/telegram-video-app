@@ -7,6 +7,7 @@ import { showToast } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import useModalHistory from "../hooks/useModalHistory";
+import { trackEvent } from "../utils/behaviorTracker";
 
 const INTEREST_OPTIONS = [
   { id: "knacks", label: "Knacks", desc: "Short viral moments" },
@@ -129,6 +130,11 @@ export default function InterestOnboardingModal({
         }
       }
       window.dispatchEvent(new CustomEvent("personalizationUpdated", { detail: { preferred_categories: catsToSave } }));
+      trackEvent("onboarding_complete", {
+        target_type: "preferences",
+        target_id: skipped ? "skipped" : catsToSave.join(","),
+        metadata: { categories: catsToSave, skipped, followed_count: followedSet.size }
+      });
       if (!skipped) {
         showToast("Your For You feed is now personalized", "success");
       }
@@ -148,9 +154,9 @@ export default function InterestOnboardingModal({
         position: "fixed",
         inset: 0,
         zIndex,
-        backgroundColor: "rgba(0, 0, 0, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
+        backgroundColor: "rgba(0, 0, 0, 0.34)",
+        backdropFilter: "none",
+        WebkitBackdropFilter: "none",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -169,9 +175,10 @@ export default function InterestOnboardingModal({
           maxHeight: "88dvh",
           overflowY: "auto",
           backgroundColor: "#18181b",
+          border: "1px solid rgba(255, 255, 255, 0.08)",
           borderRadius: "22px",
           padding: "22px 20px 20px 20px",
-          boxShadow: "0 20px 50px rgba(0, 0, 0, 0.85)",
+          boxShadow: "0 12px 34px rgba(0, 0, 0, 0.34)",
           color: "#f4f4f5",
           boxSizing: "border-box",
           display: "flex",

@@ -1,47 +1,212 @@
 import React, { useState, useEffect, useRef } from "react";
 import { 
-  Heart, MessageCircle, Share2, Eye, Play, Lock, 
+  Heart, MessageCircle, Eye, Play, Lock, 
   ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2 
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
+import { getPremiumVideoUnlockStars, openPremiumUnlockModal, formatStars, starsToUsd } from "../utils/stars";
 import { renderClickableCaption } from "./ClickableCaption";
 import { promptLogin, showToast, openShareSheet, promptEmailVerification } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
+import { AtelierStarUnlockTag, AtelierShareGlyph } from "./AtelierIdentity";
+import { StarMark } from "./StarEmblems";
 import { loadedThumbnailsCache } from "./VideoCard";
 import { cacheVideoDimensions } from "../utils/videoDimensions";
 import {
   getPlaybackPrefs,
   reportWatchProgress,
-  getSavedResumePosition
+  getSavedResumePosition,
+  getAuthAndViewerHeaders,
+  pauseMediaElement
 } from "../utils/viewer";
+import { trackEvent, reportPlaybackError } from "../utils/behaviorTracker";
+import { recoverMediaElementWithR2Fallback, buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
+
+// Single-active feed autoplay coordinator: guarantees strictly one FeedPost plays at a time
+const feedPlayCandidates = new Map();
+let nextFeedCandidateSeq = 0;
+let currentActiveFeedId = null;
+let feedEvalThrottleTimer = null;
+let feedEvalRafId = null;
+let lastFeedEvalAt = 0;
+let feedListenersBound = false;
+
+function stopAllActiveFeedPosts() {
+  if (feedEvalThrottleTimer) {
+    clearTimeout(feedEvalThrottleTimer);
+    feedEvalThrottleTimer = null;
+  }
+  if (feedEvalRafId) {
+    cancelAnimationFrame(feedEvalRafId);
+    feedEvalRafId = null;
+  }
+  if (currentActiveFeedId !== null) {
+    currentActiveFeedId = null;
+  }
+  for (const cand of feedPlayCandidates.values()) {
+    cand.onActiveChange(false);
+  }
+}
+
+function evaluateActiveFeedPost() {
+  lastFeedEvalAt = Date.now();
+  if (typeof window === "undefined" || document.hidden) {
+    stopAllActiveFeedPosts();
+    return;
+  }
+
+  const vw = window.innerWidth || 390;
+  const vh = window.innerHeight || 844;
+  const topBound = Math.min(vh * 0.16, 68);
+  const bottomBound = vh - Math.min(vh * 0.14, 58);
+  const focalY = topBound + Math.max(120, bottomBound - topBound) * 0.42;
+
+  let bestId = null;
+  let bestScore = Infinity;
+
+  for (const cand of feedPlayCandidates.values()) {
+    const el = cand.getContainerEl();
+    if (!el || !cand.isEligible()) continue;
+    if (el.offsetParent === null) continue;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) continue;
+    if (rect.right <= 20 || rect.left >= vw - 20) continue;
+
+    const visTop = Math.max(rect.top, topBound);
+    const visBottom = Math.min(rect.bottom, bottomBound);
+    const visibleH = visBottom - visTop;
+    if (visibleH < 72) continue;
+
+    const visibleRatio = visibleH / rect.height;
+    if (visibleRatio < 0.35 && visibleH < Math.max(180, (bottomBound - topBound) * 0.45)) continue;
+
+    const cx = Math.min(vw - 8, Math.max(8, rect.left + rect.width * 0.5));
+    const cy = Math.min(vh - 8, Math.max(8, (visTop + visBottom) * 0.5));
+    const hit = document.elementFromPoint(cx, cy);
+    if (!hit || (!el.contains(hit) && hit !== el)) continue;
+
+    const centerY = rect.top + rect.height * 0.5;
+    let score = Math.abs(centerY - focalY);
+    if (visibleRatio < 0.65) {
+      score += (0.65 - visibleRatio) * 180;
+    }
+    if (cand.id === currentActiveFeedId) {
+      score -= 48;
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      bestId = cand.id;
+    }
+  }
+
+  if (bestId !== currentActiveFeedId) {
+    currentActiveFeedId = bestId;
+    for (const cand of feedPlayCandidates.values()) {
+      cand.onActiveChange(cand.id === currentActiveFeedId);
+    }
+  }
+}
+
+function scheduleFeedPlayEval(immediate = false) {
+  if (feedEvalThrottleTimer) {
+    clearTimeout(feedEvalThrottleTimer);
+    feedEvalThrottleTimer = null;
+  }
+
+  if (immediate) {
+    if (feedEvalRafId) cancelAnimationFrame(feedEvalRafId);
+    feedEvalRafId = requestAnimationFrame(() => {
+      feedEvalRafId = null;
+      evaluateActiveFeedPost();
+    });
+    return;
+  }
+
+  // Avoid getBoundingClientRect/elementFromPoint layout thrash mid-fling; evaluate once scroll settles
+  feedEvalThrottleTimer = setTimeout(() => {
+    feedEvalThrottleTimer = null;
+    if (feedEvalRafId) cancelAnimationFrame(feedEvalRafId);
+    feedEvalRafId = requestAnimationFrame(() => {
+      feedEvalRafId = null;
+      evaluateActiveFeedPost();
+    });
+  }, 140);
+}
+
+function onGlobalFeedScroll() {
+  scheduleFeedPlayEval(false);
+}
+
+function onGlobalFeedVisibility() {
+  if (typeof document !== "undefined" && document.hidden) {
+    stopAllActiveFeedPosts();
+    return;
+  }
+  scheduleFeedPlayEval(true);
+}
+
+function onGlobalFeedPauseMedia(e) {
+  if (e?.detail?.except === "feed") return;
+  stopAllActiveFeedPosts();
+}
+
+function ensureGlobalFeedListeners() {
+  if (feedListenersBound || typeof window === "undefined") return;
+  feedListenersBound = true;
+  window.addEventListener("scroll", onGlobalFeedScroll, { capture: true, passive: true });
+  window.addEventListener("resize", onGlobalFeedScroll, { passive: true });
+  document.addEventListener("visibilitychange", onGlobalFeedVisibility);
+  window.addEventListener("pauseAllMedia", onGlobalFeedPauseMedia);
+}
+
+function cleanupGlobalFeedListenersIfEmpty() {
+  if (!feedListenersBound || feedPlayCandidates.size > 0 || typeof window === "undefined") return;
+  feedListenersBound = false;
+  currentActiveFeedId = null;
+  if (feedEvalThrottleTimer) {
+    clearTimeout(feedEvalThrottleTimer);
+    feedEvalThrottleTimer = null;
+  }
+  if (feedEvalRafId) {
+    cancelAnimationFrame(feedEvalRafId);
+    feedEvalRafId = null;
+  }
+  window.removeEventListener("scroll", onGlobalFeedScroll, { capture: true });
+  window.removeEventListener("resize", onGlobalFeedScroll);
+  document.removeEventListener("visibilitychange", onGlobalFeedVisibility);
+  window.removeEventListener("pauseAllMedia", onGlobalFeedPauseMedia);
+}
 
 export const postStyle = { 
-  padding: "10px 14px 8px 14px", 
-  borderBottom: "1px solid var(--border-color, #262626)", 
+  padding: "13px 16px 10px 16px", 
+  borderBottom: "1px solid #22252c", 
   display: "flex", 
   flexDirection: "row", 
+  contain: "layout style",
   animation: "fadeIn 0.3s ease-out" 
 };
 
-export const avatarColumnStyle = { marginRight: "10px", flexShrink: 0 };
+export const avatarColumnStyle = { marginRight: "11px", flexShrink: 0 };
 export const contentColumnStyle = { flex: 1, display: "flex", flexDirection: "column", minWidth: 0 };
-const postHeaderStyle = { display: "flex", alignItems: "center", gap: "4px", marginBottom: "1px", lineHeight: "18px" };
-const avatarStyle = { width: "40px", height: "40px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#18181b" };
-const usernameStyle = { fontSize: "15px", fontWeight: "700", color: "#d4d4d8", lineHeight: "18px" };
-const timeStyle = { fontSize: "14px", color: "#71767b", lineHeight: "18px", textTransform: "none", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
-const captionStyle = { fontSize: "14.5px", lineHeight: "19px", letterSpacing: "-0.01em", color: "#c4c4c8", margin: "0 0 5px 0", wordBreak: "break-word", overflowWrap: "break-word", whiteSpace: "pre-line" };
+const postHeaderStyle = { display: "flex", alignItems: "center", gap: "4px", marginBottom: "2px", lineHeight: "18px" };
+const avatarStyle = { width: "40px", height: "40px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#17191d", border: "1px solid #2e323b" };
+const usernameStyle = { fontSize: "15.5px", fontWeight: "700", color: "#f3f4f6", lineHeight: "18px" };
+const timeStyle = { fontSize: "13px", color: "#9ca3af", lineHeight: "18px", textTransform: "none", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
+const captionStyle = { fontSize: "14.2px", lineHeight: "19.5px", letterSpacing: "-0.008em", color: "#e5e7eb", margin: "0 0 7px 0", wordBreak: "break-word", overflowWrap: "break-word", whiteSpace: "pre-line" };
 
 const videoContainerStyle = { 
   position: "relative", 
   width: "100%",
-  borderRadius: "16px", 
+  borderRadius: "8px 8px 0 0", 
   overflow: "hidden", 
-  background: "#161616", 
-  border: "1px solid rgba(255, 255, 255, 0.12)", 
+  background: "#0a0b0d", 
+  border: "none", 
   cursor: "pointer", 
   maxHeight: "560px",
   minHeight: "220px",
@@ -57,17 +222,16 @@ const playOverlayStyle = {
   top: "50%", 
   left: "50%", 
   transform: "translate(-50%, -50%)", 
-  width: "48px", 
-  height: "48px", 
+  width: "54px", 
+  height: "54px", 
   borderRadius: "50%", 
-  background: "rgba(0, 0, 0, 0.6)", 
-  color: "#d4d4d8", 
+  background: "rgba(9, 9, 11, 0.68)", 
+  color: "#f2efe9", 
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center", 
-  boxShadow: "0 4px 16px rgba(0,0,0,0.5)", 
-  border: "1.5px solid rgba(255,255,255,0.25)", 
-  backdropFilter: "blur(4px)",
+  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.45)", 
+  border: "none", 
   zIndex: 2 
 };
 
@@ -75,24 +239,27 @@ const groupBadgeStyle = {
   position: "absolute", 
   top: "12px", 
   right: "12px", 
-  background: "rgba(0,0,0,0.6)", 
-  color: "#d4d4d8", 
-  fontSize: "11px", 
-  fontWeight: "700", 
-  padding: "3px 8px", 
-  borderRadius: "12px", 
-  border: "1px solid rgba(255, 255, 255, 0.15)", 
+  background: "rgba(10, 11, 13, 0.78)", 
+  color: "#f4f4f5", 
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: "10px", 
+  fontWeight: "600", 
+  letterSpacing: "0.08em",
+  textTransform: "uppercase",
+  padding: "4px 10px", 
+  borderRadius: "9999px", 
+  border: "none", 
   zIndex: 11 
 };
 
-const actionBarStyle = { display: "flex", justifyContent: "space-between", marginTop: "8px", maxWidth: "425px" };
-const actionItemStyle = { display: "flex", alignItems: "center", gap: "6px", color: "#71767b", fontSize: "13px", cursor: "pointer", transition: "color 0.2s ease" };
+const actionBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", marginTop: "4px", boxSizing: "border-box" };
+const actionItemStyle = { display: "flex", alignItems: "center", justifyContent: "center", gap: "5px", minWidth: "36px", minHeight: "34px", padding: "3px 6px", borderRadius: "9999px", color: "#d4d4d8", fontSize: "13px", fontWeight: "600", lineHeight: "1", fontVariantNumeric: "tabular-nums", cursor: "pointer", filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))", transition: "color 0.2s ease, transform 0.15s ease", WebkitTapHighlightColor: "transparent", touchAction: "manipulation" };
 
 const vipLockedOverlayStyle = {
   position: "absolute",
   inset: 0,
   zIndex: 10,
-  background: "rgba(0, 0, 0, 0.45)",
+  background: "rgba(9, 9, 11, 0.72)",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -106,18 +273,17 @@ const vipBadgePillStyle = {
   position: "absolute",
   top: "12px",
   left: "12px",
-  background: "rgba(0, 0, 0, 0.55)",
-  color: "#d4d4d8",
-  border: "1px solid rgba(255, 255, 255, 0.18)",
-  padding: "3px 8px",
-  borderRadius: "6px",
-  fontSize: "10px",
-  fontWeight: "800",
-  letterSpacing: "0.5px",
+  background: "rgba(10, 11, 13, 0.85)",
+  color: "#d1d5db",
+  border: "none",
+  padding: "4px 10px",
+  borderRadius: "9999px",
+  fontSize: "9.5px",
+  fontWeight: "600",
+  letterSpacing: "0.14em",
   display: "flex",
   alignItems: "center",
-  zIndex: 11,
-  boxShadow: "0 2px 8px rgba(0,0,0,0.3)"
+  zIndex: 11
 };
 
 const vipLockCenterStyle = {
@@ -129,30 +295,31 @@ const vipLockCenterStyle = {
 };
 
 const vipLockCircleStyle = {
-  width: "52px",
-  height: "52px",
+  width: "54px",
+  height: "54px",
   borderRadius: "50%",
-  background: "rgba(0, 0, 0, 0.5)",
-  border: "1px solid rgba(255, 215, 0, 0.4)",
+  background: "rgba(10, 11, 13, 0.85)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.4)"
+  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.45)"
 };
 
 const vipSubscribeButtonStyle = {
-  background: "#e11d48",
-  color: "#d4d4d8",
+  background: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  borderRadius: "100px",
-  padding: "10px 18px",
+  borderRadius: "9999px",
+  padding: "9px 18px",
   fontSize: "12.5px",
   fontWeight: "700",
+  letterSpacing: "0.02em",
   display: "flex",
   alignItems: "center",
   gap: "8px",
   cursor: "pointer",
-  boxShadow: "0 2px 12px rgba(225, 29, 72, 0.25)",
+  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.35)",
   transition: "transform 0.15s ease",
   marginTop: "4px"
 };
@@ -163,7 +330,7 @@ const vipUnlockedBadgeStyle = {
   left: "12px",
   background: "rgba(0, 0, 0, 0.55)",
   color: "#d4d4d8",
-  border: "1px solid rgba(255, 255, 255, 0.18)",
+  border: "none",
   padding: "3px 8px",
   borderRadius: "6px",
   fontSize: "10px",
@@ -178,7 +345,7 @@ const vipUnlockedBadgeStyle = {
 const albumWrapperStyle = {
   position: "relative",
   width: "100%",
-  margin: "0 0 8px 0"
+  margin: "0 0 2px 0"
 };
 
 const albumRowTrackStyle = {
@@ -187,11 +354,13 @@ const albumRowTrackStyle = {
   gap: "12px",
   overflowX: "auto",
   overflowY: "hidden",
-  scrollSnapType: "x mandatory",
+  scrollSnapType: "x proximity",
+  overscrollBehaviorX: "contain",
+  touchAction: "pan-x pan-y",
   WebkitOverflowScrolling: "touch",
   scrollbarWidth: "none",
   msOverflowStyle: "none",
-  padding: "4px 2px 8px 2px",
+  padding: "4px 0 6px 0",
   width: "100%"
 };
 
@@ -199,12 +368,12 @@ const albumVideoCardStyle = {
   flex: "0 0 min(260px, 80%)",
   width: "min(260px, 80%)",
   height: "360px",
-  borderRadius: "16px",
+  borderRadius: "14px 14px 0 0",
   overflow: "hidden",
   position: "relative",
-  background: "#0e0e0e",
-  border: "1.5px solid rgba(255, 255, 255, 0.16)",
-  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.45)",
+  background: "#09090b",
+  border: "none",
+  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.42)",
   scrollSnapAlign: "start",
   scrollSnapStop: "normal",
   cursor: "pointer",
@@ -218,22 +387,24 @@ const albumCardCounterStyle = {
   position: "absolute",
   top: "10px",
   right: "10px",
-  background: "rgba(0, 0, 0, 0.65)",
-  color: "#d4d4d8",
-  fontSize: "10.5px",
-  fontWeight: "700",
-  padding: "3px 8px",
-  borderRadius: "10px",
-  letterSpacing: "0.5px",
+  background: "rgba(10, 11, 13, 0.8)",
+  color: "#f4f4f5",
+  fontFamily: "var(--font-mono, monospace)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "10px",
+  fontWeight: "600",
+  padding: "4px 9px",
+  borderRadius: "9999px",
+  letterSpacing: "0.06em",
   zIndex: 11,
   pointerEvents: "none",
-  border: "1px solid rgba(255, 255, 255, 0.16)"
+  border: "none"
 };
 
 const albumLockedCardOverlayStyle = {
   position: "absolute",
   inset: 0,
-  background: "rgba(0, 0, 0, 0.38)",
+  background: "rgba(9, 9, 11, 0.64)",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -243,15 +414,15 @@ const albumLockedCardOverlayStyle = {
 };
 
 const albumLockCircleStyle = {
-  width: "46px",
-  height: "46px",
+  width: "48px",
+  height: "48px",
   borderRadius: "50%",
-  background: "rgba(0, 0, 0, 0.65)",
-  border: "1.5px solid rgba(255, 215, 0, 0.45)",
+  background: "rgba(10, 11, 13, 0.85)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.5)"
+  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.45)"
 };
 
 const albumSubscribeBarBtnStyle = {
@@ -262,14 +433,13 @@ const albumSubscribeBarBtnStyle = {
   width: "100%",
   marginTop: "10px",
   padding: "10px 16px",
-  borderRadius: "24px",
-  background: "#e11d48",
+  borderRadius: "9999px",
+  background: "#f3f4f6",
   border: "none",
-  color: "#d4d4d8",
+  color: "#0a0b0d",
   fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",
-  boxShadow: "0 2px 12px rgba(225, 29, 72, 0.22)",
   transition: "all 0.18s ease"
 };
 
@@ -278,18 +448,18 @@ const albumDotsContainerStyle = {
   justifyContent: "center",
   alignItems: "center",
   gap: "6px",
-  marginTop: "8px"
+  marginTop: "6px"
 };
 
 const carouselNavBtnStyle = {
   position: "absolute",
   top: "50%",
   transform: "translateY(-50%)",
-  width: "32px",
-  height: "32px",
+  width: "40px",
+  height: "40px",
   borderRadius: "50%",
   background: "rgba(0, 0, 0, 0.75)",
-  border: "1px solid rgba(255, 255, 255, 0.25)",
+  border: "none",
   color: "#d4d4d8",
   display: "flex",
   alignItems: "center",
@@ -302,6 +472,7 @@ const carouselNavBtnStyle = {
 function FeedPost({ 
   video, 
   isLast = false, 
+  hideBottomBorder = false,
   lastElementRef = null, 
   priority = false,
   onVideoClick, 
@@ -315,6 +486,15 @@ function FeedPost({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNear, setIsNear] = useState(false);
   const [videoUrl, setVideoUrl] = useState(video.video_url || null);
+  const [fallbackVideoUrl, setFallbackVideoUrl] = useState(null);
+  const activeVideoUrl = fallbackVideoUrl || videoUrl;
+
+  useEffect(() => {
+    setFallbackVideoUrl(null);
+    if (videoRef.current?.dataset?.r2FallbackAttemptedFor) {
+      delete videoRef.current.dataset.r2FallbackAttemptedFor;
+    }
+  }, [video?.message_id, video?.video_url]);
   const [videoFrameReady, setVideoFrameReady] = useState(false);
   const [streamDelayElapsed, setStreamDelayElapsed] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState(() => getPlaybackPrefs());
@@ -366,15 +546,46 @@ function FeedPost({
     return url;
   }, [video.thumbnail_url, video.chat_id, video.message_id]);
 
-  const [imgLoaded, setImgLoaded] = useState(() => loadedThumbnailsCache.has(thumbSrc));
+  const [thumbOverrideSrc, setThumbOverrideSrc] = useState(null);
+  const [imgError, setImgError] = useState(false);
+  const [albumThumbOverrides, setAlbumThumbOverrides] = useState({});
+  const [albumThumbErrors, setAlbumThumbErrors] = useState({});
+  const thumbImgRef = useRef(null);
+  const activeThumbSrc = thumbOverrideSrc || thumbSrc;
+
+  const [imgLoaded, setImgLoaded] = useState(() => Boolean(activeThumbSrc && loadedThumbnailsCache.has(activeThumbSrc)));
   const [albumSlideLoaded, setAlbumSlideLoaded] = useState(() => {
     const firstAlbumThumb = Array.isArray(video.group_videos) && video.group_videos[0]?.thumbnail_url;
     return Boolean(firstAlbumThumb && loadedThumbnailsCache.has(firstAlbumThumb));
   });
 
   useEffect(() => {
+    setThumbOverrideSrc(null);
+    setImgError(false);
     setImgLoaded(Boolean(thumbSrc && loadedThumbnailsCache.has(thumbSrc)));
   }, [thumbSrc]);
+
+  useEffect(() => {
+    setAlbumThumbOverrides({});
+    setAlbumThumbErrors({});
+  }, [video.message_id]);
+
+  useEffect(() => {
+    const imgEl = thumbImgRef.current;
+    if (!imgEl || !imgEl.complete) return;
+    if (imgEl.naturalWidth > 0) {
+      if (activeThumbSrc) loadedThumbnailsCache.add(activeThumbSrc);
+      setImgLoaded(true);
+    } else if (activeThumbSrc && !imgError) {
+      const repairUrl = buildRepairThumbnailUrl(video, activeThumbSrc);
+      if (repairUrl && !thumbOverrideSrc) {
+        setThumbOverrideSrc(repairUrl);
+      } else {
+        setImgError(true);
+        setImgLoaded(true);
+      }
+    }
+  }, [activeThumbSrc, imgError, thumbOverrideSrc, video]);
   
   const [likesCount, setLikesCount] = useState(Number(video.likes_count || 0));
   const [isLiked, setIsLiked] = useState(Boolean(video.is_liked));
@@ -412,8 +623,63 @@ function FeedPost({
   }, [video.message_id]);
 
   const isPremium = video.category === "premium" || video.is_premium === true;
-  const isUnlocked = !isPremium || isUserSubscribedToCreator(user, video);
+  const [localUnlocked, setLocalUnlocked] = useState(false);
+
+  useEffect(() => {
+    if (!isPremium) return;
+    const onUnlockOrRefresh = (e) => {
+      const d = e?.detail;
+      if (
+        e.type === "refreshUser" ||
+        !d?.message_id ||
+        String(d.message_id) === String(video.message_id) ||
+        (video.media_group_id && d.media_group_id === video.media_group_id)
+      ) {
+        if (d?.message_id && String(d.message_id) === String(video.message_id)) {
+          setLocalUnlocked(true);
+        } else {
+          setLocalUnlocked((prev) => prev || isUserSubscribedToCreator(user, video));
+        }
+      }
+    };
+    window.addEventListener("videoUnlocked", onUnlockOrRefresh);
+    window.addEventListener("refreshUser", onUnlockOrRefresh);
+    return () => {
+      window.removeEventListener("videoUnlocked", onUnlockOrRefresh);
+      window.removeEventListener("refreshUser", onUnlockOrRefresh);
+    };
+  }, [isPremium, video, user]);
+
+  const isUnlocked = !isPremium || localUnlocked || isUserSubscribedToCreator(user, video);
   const creatorHandle = getVideoCreatorHandle(video);
+  const unlockStars = isPremium ? getPremiumVideoUnlockStars(video) : 0;
+  const unlockUsdText = unlockStars > 0 ? starsToUsd(unlockStars) : "";
+  const creatorSubPrice = Math.max(0, Math.round(Number(video.subscription_price || 0)));
+
+  const triggerLockedUnlock = (e, targetVideo = video) => {
+    if (e) e.stopPropagation();
+    openPremiumUnlockModal({
+      video: targetVideo,
+      onUnlocked: (unlockedVid) => {
+        setLocalUnlocked(true);
+        if (unlockedVid?.video_url) setVideoUrl(unlockedVid.video_url);
+        if (onVideoClick) {
+          onVideoClick(unlockedVid, e);
+        }
+      },
+      onOpenCreator: (uname, opts) => {
+        if (onCreatorClick) {
+          onCreatorClick(uname || creatorHandle, opts || { autoSubscribe: true });
+        } else {
+          window.dispatchEvent(
+            new CustomEvent("openCreatorProfile", {
+              detail: { username: uname || creatorHandle, ...(opts || { autoSubscribe: true }) }
+            })
+          );
+        }
+      }
+    });
+  };
   
   const isAlbum = Boolean(video.is_group);
   const [albumVideos, setAlbumVideos] = useState(() => (Array.isArray(video.group_videos) && video.group_videos.length > 0 ? video.group_videos : (isAlbum ? [video] : [])));
@@ -423,7 +689,9 @@ function FeedPost({
   useEffect(() => {
     if (isAlbum && video.media_group_id && video.media_group_id !== 'none' && albumVideos.length <= 1) {
       let isMounted = true;
-      fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`)
+      fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`, {
+        headers: getAuthAndViewerHeaders()
+      })
         .then(res => res.ok ? res.json() : [])
         .then(groupItems => {
           if (isMounted && Array.isArray(groupItems) && groupItems.length > 0) {
@@ -496,13 +764,31 @@ function FeedPost({
   const containerRef = useRef(null);
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
+  const feedCandidateIdRef = useRef(`fp_${++nextFeedCandidateSeq}`);
   const isPlayingRef = useRef(isPlaying);
   const isAnyModalOpenRef = useRef(isAnyModalOpen);
+  const isEligibleRef = useRef(false);
+
+  isEligibleRef.current = Boolean(shouldAutoplayFeed && isUnlocked && !isAnyModalOpen);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
     isAnyModalOpenRef.current = isAnyModalOpen;
+    if (isAnyModalOpen) {
+      pauseMediaElement(videoRef.current);
+      if (currentActiveFeedId === feedCandidateIdRef.current) {
+        currentActiveFeedId = null;
+      }
+      if (isPlaying) {
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+      }
+    }
   }, [isPlaying, isAnyModalOpen]);
+
+  useEffect(() => {
+    scheduleFeedPlayEval(true);
+  }, [shouldAutoplayFeed, isUnlocked, isAnyModalOpen]);
 
   const thumbnailReady = isAlbum ? albumSlideLoaded : (!thumbSrc || imgLoaded);
   const canAttachVideoStream = Boolean(
@@ -510,7 +796,7 @@ function FeedPost({
     !isAnyModalOpen &&
     shouldAutoplayFeed &&
     isUnlocked &&
-    videoUrl &&
+    activeVideoUrl &&
     (thumbnailReady || streamDelayElapsed)
   );
 
@@ -561,25 +847,58 @@ function FeedPost({
     }
   }, [video.video_url, videoUrl]);
 
-  // Two-stage observer: resolve legacy stream JSON near viewport, play only when actually in view & thumbnail painted
+  // Two-stage observer: resolve legacy stream JSON near viewport; coordinate strictly one active playing FeedPost
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
+    const candId = feedCandidateIdRef.current;
+    ensureGlobalFeedListeners();
+    feedPlayCandidates.set(candId, {
+      id: candId,
+      getContainerEl: () => containerRef.current,
+      isEligible: () => isEligibleRef.current,
+      onActiveChange: (active) => {
+        isPlayingRef.current = active;
+        if (!active && videoRef.current) {
+          try {
+            videoRef.current.pause();
+          } catch {
+            // Ignore pause interruption
+          }
+        }
+        setIsPlaying((prev) => (prev === active ? prev : active));
+      }
+    });
+
     const nearObserver = new IntersectionObserver(
       ([entry]) => setIsNear(entry.isIntersecting),
-      { rootMargin: "500px 0px", threshold: 0.01 }
+      { rootMargin: "950px 0px", threshold: 0.01 }
     );
     const playObserver = new IntersectionObserver(
-      ([entry]) => setIsPlaying(entry.isIntersecting),
-      { threshold: 0.35 }
+      () => scheduleFeedPlayEval(true),
+      { threshold: [0, 0.25, 0.35, 0.55, 0.75, 1] }
     );
 
     nearObserver.observe(el);
     playObserver.observe(el);
+    scheduleFeedPlayEval(true);
+
+    const currentVideoEl = videoRef.current;
     return () => {
+      feedPlayCandidates.delete(candId);
+      if (currentActiveFeedId === candId) {
+        currentActiveFeedId = null;
+      }
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      pauseMediaElement(currentVideoEl, { detach: true });
       nearObserver.disconnect();
       playObserver.disconnect();
+      scheduleFeedPlayEval(true);
+      cleanupGlobalFeedListenersIfEmpty();
     };
   }, []);
 
@@ -657,7 +976,7 @@ function FeedPost({
       return;
     }
 
-    if (videoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
+    if (activeVideoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -667,12 +986,12 @@ function FeedPost({
         capLevelToPlayerSize: true 
       }); 
       hlsRef.current = hls;
-      hls.loadSource(videoUrl);
+      hls.loadSource(activeVideoUrl);
       hls.attachMedia(el);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        if (isPlayingRef.current && !isAnyModalOpenRef.current && videoRef.current) {
+        if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden && videoRef.current) {
           videoRef.current.muted = true;
-          videoRef.current.play().catch(() => {});
+          safePlay(videoRef.current);
         }
       });
       hls.on(window.Hls.Events.ERROR, (event, data) => {
@@ -692,19 +1011,19 @@ function FeedPost({
         }
       });
     } else {
-      if (el.src !== videoUrl) {
-        el.src = videoUrl;
+      if (el.src !== activeVideoUrl) {
+        el.src = activeVideoUrl;
       }
       const handleCanPlay = () => {
-        if (isPlayingRef.current && !isAnyModalOpenRef.current && videoRef.current) {
+        if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden && videoRef.current) {
           videoRef.current.muted = true;
-          videoRef.current.play().catch(() => {});
+          safePlay(videoRef.current);
         }
       };
       el.addEventListener('canplay', handleCanPlay, { once: true });
-      if (isPlayingRef.current && !isAnyModalOpenRef.current) {
+      if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden) {
         el.muted = true;
-        el.play().catch(() => {});
+        safePlay(el);
       }
     }
 
@@ -714,16 +1033,25 @@ function FeedPost({
         hlsRef.current = null;
       }
     };
-  }, [videoUrl, canAttachVideoStream, isNear]);
+  }, [activeVideoUrl, canAttachVideoStream, isNear]);
 
   // Control playback & feed dwell watch telemetry
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !videoUrl || !shouldAutoplayFeed) return;
+    if (!el || !activeVideoUrl || !shouldAutoplayFeed) return;
 
-    if (isPlaying && !isAnyModalOpen && canAttachVideoStream) {
+    if (isPlaying && !isAnyModalOpen && !document.hidden && canAttachVideoStream) {
       el.muted = true;
-      if (!playStartedAtRef.current) playStartedAtRef.current = Date.now();
+      if (!playStartedAtRef.current) {
+        playStartedAtRef.current = Date.now();
+        trackEvent("video_play", {
+          target_type: "video",
+          target_id: String(video.message_id),
+          category: video.category || "general",
+          metadata: { surface: "feed" },
+          dedupMs: 5000
+        });
+      }
       const playPromise = el.play();
       if (playPromise !== undefined) {
         playPromise.catch(() => {});
@@ -747,6 +1075,23 @@ function FeedPost({
           duration_seconds: dur,
           last_position_seconds: pos
         });
+        if (dur > 6 && pos / dur < 0.22 && watchedSec < 3.5) {
+          trackEvent("video_skip", {
+            target_type: "video",
+            target_id: String(video.message_id),
+            category: video.category || "general",
+            duration_ms: Math.round(watchedSec * 1000),
+            metadata: { surface: "feed" }
+          });
+        } else if (dur > 0 && pos / dur >= 0.85) {
+          trackEvent("video_complete", {
+            target_type: "video",
+            target_id: String(video.message_id),
+            category: video.category || "general",
+            duration_ms: Math.round(watchedSec * 1000),
+            metadata: { surface: "feed" }
+          });
+        }
       }
       if (!isPlaying) {
         try {
@@ -754,7 +1099,31 @@ function FeedPost({
         } catch (e) {}
       }
     }
-  }, [isPlaying, isAnyModalOpen, canAttachVideoStream, videoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
+  }, [isPlaying, isAnyModalOpen, canAttachVideoStream, activeVideoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
+
+  const handleFeedVideoError = async (e, componentName, targetItem = video) => {
+    const videoEl = e.currentTarget;
+    const errCode = videoEl?.error?.code;
+    const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || "";
+    if (!currentSrc || Number(errCode) === 1) return;
+
+    const recovered = await recoverMediaElementWithR2Fallback({
+      element: videoEl,
+      currentUrl: currentSrc,
+      chatId: targetItem?.chat_id || video?.chat_id,
+      messageId: targetItem?.message_id || video?.message_id,
+      onRecovered: (signedUrl) => setFallbackVideoUrl(signedUrl),
+    });
+    if (recovered) return;
+
+    reportPlaybackError({
+      component: componentName,
+      targetType: "video",
+      targetId: targetItem?.message_id || video?.message_id,
+      category: video?.category,
+      videoEl,
+    });
+  };
 
   const handleLike = async (e) => {
     e.stopPropagation();
@@ -873,12 +1242,17 @@ function FeedPost({
       thumbnailUrl: video.thumbnail_url,
       subtitle: `@${getVideoCreatorHandle(video) || getPostDisplayName(video)}`,
       messageId: video.message_id,
-      onShared: () => {
+      onShared: (channel) => {
         setSharesCount(prev => prev + 1);
         fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message_id: video.message_id })
+          headers: getAuthAndViewerHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            message_id: video.message_id,
+            target_type: 'video',
+            target_id: String(video.message_id),
+            channel: channel || 'native'
+          })
         }).catch(() => {});
       }
     });
@@ -888,6 +1262,7 @@ function FeedPost({
     e.stopPropagation();
     const token = localStorage.getItem("token");
     if (!token) return promptLogin("comment");
+    trackEvent("comment_open", { target_type: "video", target_id: String(video.message_id), category: video.category || "general" });
     
     if (onCommentClick) {
       onCommentClick(video);
@@ -935,7 +1310,7 @@ function FeedPost({
     : null;
 
   return (
-    <div ref={isLast ? lastElementRef : null} style={{ ...postStyle, flexDirection: "column", ...(priority ? { animation: "none" } : {}) }}>
+    <div ref={isLast ? lastElementRef : null} style={{ ...postStyle, flexDirection: "column", ...(hideBottomBorder ? { borderBottom: "none" } : {}), ...(priority ? { animation: "none" } : {}) }}>
       {reposter && (
         <div
           onClick={(e) => {
@@ -1005,8 +1380,10 @@ function FeedPost({
               {displayName}
             </span>
 
-            {/* Twitter Type Verified Badge */}
-            <TwitterVerifiedBadge size={14.5} style={{ flexShrink: 0 }} />
+            {/* Twitter Type Verified Badge (Creators & Verified accounts only) */}
+            {Boolean(video?.is_verified) && (
+              <TwitterVerifiedBadge size={14.5} style={{ flexShrink: 0 }} />
+            )}
 
             {/* Username (@handle) - Abbreviated when not enough space for date */}
             <span 
@@ -1051,15 +1428,16 @@ function FeedPost({
               border: "none",
               color: "#71767b",
               cursor: "pointer",
-              padding: "2px",
+              padding: "6px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               borderRadius: "50%",
               flexShrink: 0,
-              width: "22px",
-              height: "22px",
-              margin: "-1px 0",
+              width: "40px",
+              height: "40px",
+              margin: "-10px -8px -10px 0",
+              touchAction: "manipulation",
               transition: "background-color 0.15s ease, color 0.15s ease"
             }}
             title="More"
@@ -1073,7 +1451,7 @@ function FeedPost({
               e.currentTarget.style.color = "#71767b";
             }}
           >
-            <MoreVertical size={15} />
+            <MoreVertical size={20} />
           </button>
         </div>
 
@@ -1095,7 +1473,7 @@ function FeedPost({
                 style={{ ...carouselNavBtnStyle, left: "6px" }}
                 aria-label="Previous video"
               >
-                <ChevronLeft size={18} color="#d4d4d8" />
+                <ChevronLeft size={22} color="#d4d4d8" />
               </button>
             )}
 
@@ -1109,7 +1487,7 @@ function FeedPost({
                 style={{ ...carouselNavBtnStyle, right: "6px" }}
                 aria-label="Next video"
               >
-                <ChevronRight size={18} color="#d4d4d8" />
+                <ChevronRight size={22} color="#d4d4d8" />
               </button>
             )}
 
@@ -1125,50 +1503,67 @@ function FeedPost({
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!isUnlocked) {
-                      const token = localStorage.getItem("token");
-                      if (!token) {
-                        promptLogin("subscribe");
-                        return;
-                      }
-                      if (onCreatorClick) {
-                        onCreatorClick(creatorHandle, { autoSubscribe: true });
-                      } else {
-                        window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
-                          detail: { username: creatorHandle, autoSubscribe: true } 
-                        }));
-                      }
+                      triggerLockedUnlock(e, video);
                       return;
                     }
                     if (onVideoClick) {
-                      onVideoClick({ ...item, video_url: idx === 0 ? videoUrl : null }, e);
+                      onVideoClick({ ...item, video_url: idx === 0 ? activeVideoUrl : null }, e);
                     }
                   }}
                   style={albumVideoCardStyle}
                 >
                   {/* Thumbnail / Video (always keep crisp thumbnail underneath playing video) */}
-                  <img 
-                    src={item.thumbnail_url} 
-                    alt={`Video ${idx + 1}`} 
-                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", position: "absolute", inset: 0, zIndex: 1 }} 
-                    loading={priority && idx <= 1 ? "eager" : "lazy"}
-                    decoding={priority && idx === 0 ? "sync" : "async"}
-                    fetchPriority={priority && idx === 0 ? "high" : "auto"}
-                    onLoad={(e) => {
-                      loadedThumbnailsCache.add(item.thumbnail_url);
-                      if (idx === 0) setAlbumSlideLoaded(true);
-                      handleMediaLoad(e, item);
-                    }}
-                    onError={() => {
-                      if (idx === 0) setAlbumSlideLoaded(true);
-                    }}
-                  />
+                  {!albumThumbErrors[idx] ? (
+                    <img 
+                      src={albumThumbOverrides[idx] || item.thumbnail_url} 
+                      alt={`Video ${idx + 1}`} 
+                      referrerPolicy="no-referrer-when-downgrade"
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", position: "absolute", inset: 0, zIndex: 1, borderRadius: "inherit" }} 
+                      loading={priority && idx <= 1 ? "eager" : "lazy"}
+                      decoding={priority && idx === 0 ? "sync" : "async"}
+                      fetchPriority={priority && idx === 0 ? "high" : "auto"}
+                      onLoad={(e) => {
+                        const loadedUrl = albumThumbOverrides[idx] || item.thumbnail_url;
+                        if (loadedUrl) loadedThumbnailsCache.add(loadedUrl);
+                        if (idx === 0) setAlbumSlideLoaded(true);
+                        handleMediaLoad(e, item);
+                      }}
+                      onError={(e) => {
+                        const failedUrl = e.currentTarget.currentSrc || e.currentTarget.getAttribute("src") || "";
+                        const repairUrl = buildRepairThumbnailUrl(item, failedUrl);
+                        if (repairUrl && !albumThumbOverrides[idx]) {
+                          setAlbumThumbOverrides((prev) => ({ ...prev, [idx]: repairUrl }));
+                          return;
+                        }
+                        setAlbumThumbErrors((prev) => ({ ...prev, [idx]: true }));
+                        if (idx === 0) setAlbumSlideLoaded(true);
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        zIndex: 1,
+                        borderRadius: "inherit",
+                        background: "linear-gradient(180deg, #16171d 0%, #0f1014 100%)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center"
+                      }}
+                    >
+                      <Play size={34} color="rgba(255,255,255,0.28)" fill="rgba(255,255,255,0.08)" />
+                    </div>
+                  )}
                   {idx === 0 && isUnlocked && shouldAutoplayFeed && (
                     <video 
                       ref={videoRef} 
+                      referrerPolicy="no-referrer-when-downgrade"
                       style={{
                         width: "100%",
                         height: "100%",
                         objectFit: "cover",
+                        borderRadius: "inherit",
                         display: "block",
                         position: "absolute",
                         inset: 0,
@@ -1192,25 +1587,29 @@ function FeedPost({
                       onLoadedMetadata={(e) => handleMediaLoad(e, item)}
                       onLoadedData={() => setVideoFrameReady(true)}
                       onPlaying={() => setVideoFrameReady(true)}
+                      onError={(e) => handleFeedVideoError(e, "FeedPostAlbum", item)}
                     />
                   )}
 
-                  {/* VIP Badge on Top Left */}
+                  {/* Star Unlock Badge on Top Left */}
                   {isPremium && (
-                    <div style={vipBadgePillStyle}>
-                      <span>VIP</span>
-                    </div>
+                    <AtelierStarUnlockTag
+                      stars={unlockStars}
+                      unlocked={isUnlocked}
+                      compact
+                      style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
+                    />
                   )}
 
                   {/* Clip index counter on Top Right */}
                   <div style={albumCardCounterStyle}>
-                    {idx + 1} / {albumVideos.length}
+                    {String(idx + 1).padStart(2, "0")} / {String(albumVideos.length).padStart(2, "0")}
                   </div>
 
                   {/* Unlocked Play Icon Overlay */}
                   {isUnlocked && (!isPlaying || !shouldAutoplayFeed || idx !== 0 || isAnyModalOpen) && (
                     <div style={playOverlayStyle}>
-                      <Play size={24} fill="#d4d4d8" strokeWidth={0} />
+                      <Play size={24} fill="#f2efe9" strokeWidth={0} style={{ marginLeft: "2px" }} />
                     </div>
                   )}
 
@@ -1218,10 +1617,21 @@ function FeedPost({
                   {!isUnlocked && (
                     <div style={albumLockedCardOverlayStyle}>
                       <div style={albumLockCircleStyle}>
-                        <Lock size={20} color="#FFD700" />
+                        <Lock size={20} color="#d1d5db" strokeWidth={1.65} />
                       </div>
-                      <span style={{ color: "#d4d4d8", fontSize: "11px", fontWeight: "800", marginTop: "6px", letterSpacing: "0.5px" }}>
-                        Locked
+                      <span style={{
+                        color: "#f4f4f5",
+                        fontFamily: "inherit",
+                        fontSize: "12.5px",
+                        fontWeight: "700",
+                        marginTop: "6px",
+                        letterSpacing: "0.01em",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px"
+                      }}>
+                        <span>Unlock · {unlockStars}</span>
+                        <StarMark size={11} />
                       </span>
                     </div>
                   )}
@@ -1239,10 +1649,10 @@ function FeedPost({
                     scrollToSlide(dotIdx);
                   }}
                   style={{
-                    width: dotIdx === activeSlide ? "16px" : "6px",
-                    height: "6px",
-                    borderRadius: "3px",
-                    background: dotIdx === activeSlide ? "#d4d4d8" : "rgba(255, 255, 255, 0.3)",
+                    width: dotIdx === activeSlide ? "14px" : "4px",
+                    height: "3px",
+                    borderRadius: "2px",
+                    background: dotIdx === activeSlide ? "#d1d5db" : "rgba(255, 255, 255, 0.24)",
                     cursor: "pointer",
                     transition: "all 0.2s ease"
                   }}
@@ -1250,30 +1660,49 @@ function FeedPost({
               ))}
             </div>
 
-            {/* If Locked: Actionable subscribe button below row */}
+            {/* If Locked: Watch with Stars OR Subscribe below album row */}
             {!isUnlocked && (
-              <button
-                type="button"
-                style={albumSubscribeBarBtnStyle}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const token = localStorage.getItem("token");
-                  if (!token) {
-                    promptLogin("subscribe");
-                    return;
-                  }
-                  if (onCreatorClick) {
-                    onCreatorClick(creatorHandle, { autoSubscribe: true });
-                  } else {
-                    window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
-                      detail: { username: creatorHandle, autoSubscribe: true } 
-                    }));
-                  }
-                }}
-              >
-                <Lock size={14} color="#d4d4d8" />
-                <span>Subscribe</span>
-              </button>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "10px" }}>
+                <button
+                  type="button"
+                  style={{ ...albumSubscribeBarBtnStyle, marginTop: 0 }}
+                  onClick={(e) => triggerLockedUnlock(e, video)}
+                >
+                  <span>Watch Album · {unlockStars}</span>
+                  <StarMark size={13} tone="mono" />
+                </button>
+                {creatorSubPrice > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const token = localStorage.getItem("token");
+                      if (!token) {
+                        promptLogin("subscribe");
+                        return;
+                      }
+                      if (onCreatorClick) {
+                        onCreatorClick(creatorHandle, { autoSubscribe: true });
+                      } else {
+                        window.dispatchEvent(new CustomEvent("openCreatorProfile", {
+                          detail: { username: creatorHandle, autoSubscribe: true }
+                        }));
+                      }
+                    }}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "#a1a1aa",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      padding: "4px 8px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    or Subscribe ({formatStars(creatorSubPrice)} ⭐/mo)
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : (
@@ -1289,27 +1718,16 @@ function FeedPost({
             }} 
             onClick={(e) => {
               if (!isUnlocked) {
-                const token = localStorage.getItem("token");
-                if (!token) {
-                  promptLogin("subscribe");
-                  return;
-                }
-                if (onCreatorClick) {
-                  onCreatorClick(creatorHandle, { autoSubscribe: true });
-                } else {
-                  window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
-                    detail: { username: creatorHandle, autoSubscribe: true } 
-                  }));
-                }
+                triggerLockedUnlock(e, video);
                 return;
               }
               if (onVideoClick) {
-                onVideoClick({ ...video, video_url: videoUrl || video.video_url }, e);
+                onVideoClick({ ...video, video_url: activeVideoUrl || video.video_url }, e);
               }
             }}
           >
             {/* Shimmer skeleton placeholder before image loads */}
-            {!imgLoaded && !isPlaying && (
+            {!imgLoaded && !imgError && !isPlaying && (
               <div 
                 style={{
                   position: "absolute",
@@ -1323,46 +1741,88 @@ function FeedPost({
               />
             )}
 
+            {/* Clean fallback card if thumbnail is missing/unrecoverable (never show torn broken image icon) */}
+            {imgError && (
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  zIndex: 2,
+                  borderRadius: "inherit",
+                  background: "linear-gradient(180deg, #16171d 0%, #0f1014 100%)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center"
+                }}
+              >
+                <div
+                  style={{
+                    width: "52px",
+                    height: "52px",
+                    borderRadius: "50%",
+                    background: "rgba(255, 255, 255, 0.08)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center"
+                  }}
+                >
+                  <Play size={22} color="rgba(255,255,255,0.65)" fill="rgba(255,255,255,0.22)" />
+                </div>
+              </div>
+            )}
+
             {/* Permanent static thumbnail underneath */}
-            <img 
-              src={thumbSrc} 
-              alt="thumbnail" 
-              loading={priority ? "eager" : "lazy"} 
-              decoding={priority ? "sync" : "async"}
-              fetchPriority={priority ? "high" : "auto"}
-              onLoad={(e) => {
-                loadedThumbnailsCache.add(thumbSrc);
-                setImgLoaded(true);
-                handleMediaLoad(e);
-              }} 
-              onError={() => setImgLoaded(true)}
-              style={{
-                width: "100%", 
-                height: "100%", 
-                maxHeight: "560px", 
-                objectFit: "cover", 
-                display: "block",
-                position: "absolute",
-                inset: 0,
-                zIndex: 2,
-                opacity: imgLoaded ? 1 : 0,
-                transition: (priority || loadedThumbnailsCache.has(thumbSrc)) ? "none" : "opacity 0.16s ease-out",
-                transform: "translateZ(0)",
-                WebkitTransform: "translateZ(0)",
-                backfaceVisibility: "hidden",
-                WebkitBackfaceVisibility: "hidden"
-              }} 
-            />
+            {!imgError && activeThumbSrc && (
+              <img 
+                ref={thumbImgRef}
+                src={activeThumbSrc} 
+                alt="thumbnail" 
+                referrerPolicy="no-referrer-when-downgrade"
+                loading={priority ? "eager" : "lazy"} 
+                decoding={priority ? "sync" : "async"}
+                fetchPriority={priority ? "high" : "auto"}
+                onLoad={(e) => {
+                  loadedThumbnailsCache.add(activeThumbSrc);
+                  setImgLoaded(true);
+                  handleMediaLoad(e);
+                }} 
+                onError={(e) => {
+                  const failedUrl = e.currentTarget.currentSrc || e.currentTarget.getAttribute("src") || "";
+                  const repairUrl = buildRepairThumbnailUrl(video, failedUrl);
+                  if (repairUrl && !thumbOverrideSrc) {
+                    setThumbOverrideSrc(repairUrl);
+                    return;
+                  }
+                  setImgError(true);
+                  setImgLoaded(true);
+                }}
+                style={{
+                  width: "100%", 
+                  height: "100%", 
+                  maxHeight: "560px", 
+                  objectFit: "cover", 
+                  borderRadius: "inherit",
+                  display: "block",
+                  position: "absolute",
+                  inset: 0,
+                  zIndex: 2,
+                  opacity: imgLoaded ? 1 : 0,
+                  transition: (priority || loadedThumbnailsCache.has(activeThumbSrc)) ? "none" : "opacity 0.16s ease-out"
+                }} 
+              />
+            )}
 
             {/* Video preview layered smoothly on top of image once thumbnail & first frame are ready */}
             {isUnlocked && shouldAutoplayFeed && (
               <video 
                 ref={videoRef} 
+                referrerPolicy="no-referrer-when-downgrade"
                 style={{ 
                   width: "100%", 
                   height: "100%", 
                   maxHeight: "560px", 
                   objectFit: "cover", 
+                  borderRadius: "inherit",
                   display: "block",
                   position: "absolute",
                   inset: 0,
@@ -1386,55 +1846,87 @@ function FeedPost({
                 onLoadedMetadata={handleMediaLoad}
                 onLoadedData={() => setVideoFrameReady(true)}
                 onPlaying={() => setVideoFrameReady(true)}
+                onError={(e) => handleFeedVideoError(e, "FeedPost", video)}
               />
             )}
 
             {!isUnlocked ? (
               <div style={vipLockedOverlayStyle}>
-                <div style={vipBadgePillStyle}>
-                  <span>VIP</span>
-                </div>
+                <AtelierStarUnlockTag
+                  stars={unlockStars}
+                  unlocked={false}
+                  showUsd
+                  usdText={unlockUsdText}
+                  style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
+                />
                 <div style={vipLockCenterStyle}>
                   <div style={vipLockCircleStyle}>
-                    <Lock size={24} color="#FFD700" />
+                    <Lock size={23} color="#d1d5db" strokeWidth={1.75} />
                   </div>
-                  <div style={{ color: "#d4d4d8", fontSize: "13px", fontWeight: "800", textAlign: "center" }}>
-                    Locked Premium Release
+                  <div style={{
+                    color: "#f3f4f6",
+                    fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+                    fontSize: "16px",
+                    fontWeight: "700",
+                    letterSpacing: "-0.01em",
+                    textAlign: "center"
+                  }}>
+                    Locked VIP Release
                   </div>
                   <button
                     type="button"
                     style={vipSubscribeButtonStyle}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const token = localStorage.getItem("token");
-                      if (!token) {
-                        promptLogin("subscribe");
-                        return;
-                      }
-                      if (onCreatorClick) {
-                        onCreatorClick(creatorHandle, { autoSubscribe: true });
-                      } else {
-                        window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
-                          detail: { username: creatorHandle, autoSubscribe: true } 
-                        }));
-                      }
-                    }}
+                    onClick={(e) => triggerLockedUnlock(e, video)}
                   >
-                    <span>Subscribe</span>
+                    <span>Watch · {unlockStars}</span>
+                    <StarMark size={13} tone="mono" />
                   </button>
+                  {creatorSubPrice > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const token = localStorage.getItem("token");
+                        if (!token) {
+                          promptLogin("subscribe");
+                          return;
+                        }
+                        if (onCreatorClick) {
+                          onCreatorClick(creatorHandle, { autoSubscribe: true });
+                        } else {
+                          window.dispatchEvent(new CustomEvent("openCreatorProfile", {
+                            detail: { username: creatorHandle, autoSubscribe: true }
+                          }));
+                        }
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "#d4d4d8",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        padding: "2px 8px",
+                        cursor: "pointer"
+                      }}
+                    >
+                      or Subscribe ({formatStars(creatorSubPrice)} ⭐/mo)
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
               <>
                 {(!isPlaying || !shouldAutoplayFeed || isAnyModalOpen) && (
                   <div style={playOverlayStyle}>
-                    <Play size={24} fill="#d4d4d8" strokeWidth={0} />
+                    <Play size={24} fill="#f2efe9" strokeWidth={0} style={{ marginLeft: "2px" }} />
                   </div>
                 )}
                 {isPremium && (
-                  <div style={vipUnlockedBadgeStyle}>
-                    <span>VIP</span>
-                  </div>
+                  <AtelierStarUnlockTag
+                    stars={unlockStars}
+                    unlocked
+                    style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
+                  />
                 )}
                 {resumeRatio > 0 && (
                   <div style={{
@@ -1442,15 +1934,15 @@ function FeedPost({
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: "3px",
-                    background: "rgba(255, 255, 255, 0.16)",
+                    height: "2px",
+                    background: "rgba(255, 255, 255, 0.14)",
                     zIndex: 12,
                     pointerEvents: "none"
                   }}>
                     <div style={{
                       height: "100%",
                       width: `${Math.round(resumeRatio * 100)}%`,
-                      background: "#e11d48"
+                      background: "#4b5563"
                     }} />
                   </div>
                 )}
@@ -1462,60 +1954,74 @@ function FeedPost({
         )}
 
         {!isPremium && (
-          <div style={actionBarStyle}>
-            <div style={actionItemStyle}>
-              <Eye size={18} />
+          <div
+            data-feed-action-bar="true"
+            style={{
+              ...actionBarStyle,
+              maxWidth: (!isAlbum && isPortrait) ? "min(380px, 100%)" : "100%",
+              transition: "max-width 0.2s ease"
+            }}
+          >
+            <div style={{ ...actionItemStyle, justifyContent: "flex-start", padding: "3px 8px 3px 0", minWidth: "auto", cursor: "default" }}>
+              <Eye size={20} strokeWidth={2.25} />
               <span>{Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0))}</span>
             </div>
             
             <div className="nhm-tactile" style={actionItemStyle} onClick={handleCommentClick}>
-              <MessageCircle size={18} />
-              <span>{commentsCount > 0 ? commentsCount : ''}</span>
+              <MessageCircle size={20} strokeWidth={2.25} />
+              {commentsCount > 0 && <span>{commentsCount}</span>}
             </div>
 
             <div
               className="nhm-tactile"
-              style={{ ...actionItemStyle, color: isReposted ? "#10b981" : "#71767b" }}
+              style={{ ...actionItemStyle, color: isReposted ? "#10b981" : "#d4d4d8" }}
               onClick={handleRepost}
               aria-label="Repost"
             >
               <Repeat2
-                size={18}
-                strokeWidth={isReposted ? 2.4 : 2}
+                size={20}
+                strokeWidth={isReposted ? 2.5 : 2.25}
                 className={repostPopping ? "nhm-icon-pop" : undefined}
               />
-              <span>{repostsCount > 0 ? repostsCount : ''}</span>
+              {repostsCount > 0 && <span>{repostsCount}</span>}
             </div>
 
             <div
               className="nhm-tactile nhm-heart-btn"
-              style={{ ...actionItemStyle, color: isLiked ? "#f91880" : "#71767b" }}
+              style={{ ...actionItemStyle, color: isLiked ? "#f43f5e" : "#d4d4d8" }}
               onClick={handleLike}
             >
               <Heart
-                size={18}
-                fill={isLiked ? "#f91880" : "none"}
+                size={20}
+                strokeWidth={2.25}
+                fill={isLiked ? "#f43f5e" : "none"}
                 className={likePopping ? "nhm-icon-pop" : undefined}
               />
-              <span>{likesCount > 0 ? likesCount : ''}</span>
+              {likesCount > 0 && <span>{likesCount}</span>}
             </div>
 
             <div
               className="nhm-tactile"
-              style={{ ...actionItemStyle, color: isSaved ? "#d4d4d8" : "#71767b" }}
+              style={{ ...actionItemStyle, color: isSaved ? "#ffffff" : "#d4d4d8" }}
               onClick={handleSave}
             >
               <Bookmark
-                size={18}
-                fill={isSaved ? "#d4d4d8" : "none"}
+                size={20}
+                strokeWidth={2.25}
+                fill={isSaved ? "#ffffff" : "none"}
                 className={savePopping ? "nhm-icon-pop" : undefined}
               />
-              <span>{savesCount > 0 ? savesCount : ''}</span>
+              {savesCount > 0 && <span>{savesCount}</span>}
             </div>
 
-            <div className="nhm-tactile" style={actionItemStyle} onClick={handleShare}>
-              <Share2 size={18} />
-              <span>{sharesCount > 0 ? sharesCount : ''}</span>
+            <div
+              className="nhm-tactile"
+              style={{ ...actionItemStyle, justifyContent: "flex-end", padding: "3px 0 3px 10px", color: "#d4d4d8" }}
+              onClick={handleShare}
+              aria-label="Share video"
+            >
+              <AtelierShareGlyph size={20} color="currentColor" />
+              {sharesCount > 0 && <span>{sharesCount}</span>}
             </div>
           </div>
         )}
@@ -1537,9 +2043,13 @@ export default React.memo(FeedPost, (prevProps, nextProps) => {
     prevProps.video.is_reposted === nextProps.video.is_reposted &&
     prevProps.video.reposted_by?.username === nextProps.video.reposted_by?.username &&
     prevProps.isLast === nextProps.isLast &&
+    prevProps.hideBottomBorder === nextProps.hideBottomBorder &&
     prevProps.priority === nextProps.priority &&
     prevProps.isAnyModalOpen === nextProps.isAnyModalOpen &&
     prevProps.user?.id === nextProps.user?.id &&
+    prevProps.user?.subscriptions?.length === nextProps.user?.subscriptions?.length &&
+    prevProps.user?.unlocked_video_ids?.length === nextProps.user?.unlocked_video_ids?.length &&
+    prevProps.video.is_unlocked === nextProps.video.is_unlocked &&
     prevProps.video.thumbnail_url === nextProps.video.thumbnail_url &&
     prevProps.video.video_url === nextProps.video.video_url
   );

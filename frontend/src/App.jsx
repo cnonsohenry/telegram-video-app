@@ -2,36 +2,67 @@ import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react"
 import { createPortal } from "react-dom";
 import AppToast from "./components/AppToast";
 import DirectMessageIcon from "./components/DirectMessageIcon";
+import {
+  AtelierHomeGlyph,
+  AtelierExploreGlyph,
+  AtelierProfileGlyph
+} from "./components/AtelierIdentity";
 import TapLiveEffect from "./components/TapLiveEffect";
 import { useAdZapper } from "./hooks/useAdZapper";
-import { Home as HomeIcon, Compass, User, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 
-const Home = lazy(() => import("./pages/Home"));
-const Explore = lazy(() => import("./pages/Explore"));
-const Profile = lazy(() => import("./pages/Profile"));
-const AdminDashboard = lazy(() => import("./components/AdminDashboard"));
-const AuthForm = lazy(() => import("./components/AuthForm"));
-const FullscreenPlayer = lazy(() => import("./components/FullscreenPlayer"));
-const PaywallModal = lazy(() => import("./components/PaywallModal"));
-const LegalPages = lazy(() => import("./pages/LegalPages"));
-const CommentSectionModal = lazy(() => import("./components/CommentSectionModal"));
-const CreatorProfileModal = lazy(() => import("./components/CreatorProfileModal"));
-const ConfirmDialogModal = lazy(() => import("./components/ConfirmDialogModal"));
-const ShareSheetModal = lazy(() => import("./components/ShareSheetModal"));
-const LoginPromptModal = lazy(() => import("./components/LoginPromptModal"));
-const EmailVerificationModal = lazy(() => import("./components/EmailVerificationModal"));
-const DiscoverCreatorsModal = lazy(() => import("./components/DiscoverCreatorsModal"));
-const MessagesModal = lazy(() => import("./components/MessagesModal"));
-const NotificationsModal = lazy(() => import("./components/NotificationsModal"));
-const InterestOnboardingModal = lazy(() => import("./components/InterestOnboardingModal"));
+/**
+ * Retries transient mobile dynamic import() failures before surfacing to ErrorBoundary,
+ * preventing React.lazy from permanently caching a one-off network drop.
+ */
+const lazyWithRetry = (importer, retries = 2) =>
+  lazy(async () => {
+    let lastErr;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastErr;
+  });
+
+const Home = lazyWithRetry(() => import("./pages/Home"));
+const Explore = lazyWithRetry(() => import("./pages/Explore"));
+const Profile = lazyWithRetry(() => import("./pages/Profile"));
+const AdminDashboard = lazyWithRetry(() => import("./components/AdminDashboard"));
+const AuthForm = lazyWithRetry(() => import("./components/AuthForm"));
+const FullscreenPlayer = lazyWithRetry(() => import("./components/FullscreenPlayer"));
+const PaywallModal = lazyWithRetry(() => import("./components/PaywallModal"));
+const LegalPages = lazyWithRetry(() => import("./pages/LegalPages"));
+import CommentSectionModal from "./components/CommentSectionModal";
+const CreatorProfileModal = lazyWithRetry(() => import("./components/CreatorProfileModal"));
+const ConfirmDialogModal = lazyWithRetry(() => import("./components/ConfirmDialogModal"));
+const ShareSheetModal = lazyWithRetry(() => import("./components/ShareSheetModal"));
+const LoginPromptModal = lazyWithRetry(() => import("./components/LoginPromptModal"));
+const EmailVerificationModal = lazyWithRetry(() => import("./components/EmailVerificationModal"));
+const DiscoverCreatorsModal = lazyWithRetry(() => import("./components/DiscoverCreatorsModal"));
+const MessagesModal = lazyWithRetry(() => import("./components/MessagesModal"));
+const NotificationsModal = lazyWithRetry(() => import("./components/NotificationsModal"));
+const InterestOnboardingModal = lazyWithRetry(() => import("./components/InterestOnboardingModal"));
+const StarStoreModal = lazyWithRetry(() => import("./components/StarStoreModal"));
+const PremiumUnlockModal = lazyWithRetry(() => import("./components/PremiumUnlockModal"));
+const SupportFeedbackModal = lazyWithRetry(() => import("./components/SupportFeedbackModal"));
 
 import { APP_CONFIG } from "./config";
-import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "./utils/subscription";
+import { isUserSubscribedToCreator, getVideoCreatorHandle, isSessionAdExempt, syncStoredUnlocksFromUser } from "./utils/subscription";
+import { openPremiumUnlockModal } from "./utils/stars";
 import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManager";
-import { showToast, promptLogin } from "./utils/toast";
-import { acquireScrollLock, isBackgroundScrollLocked } from "./utils/scrollLock";
-import { claimAnonymousViewer, getAuthAndViewerHeaders } from "./utils/viewer";
+import { showToast, promptLogin, promptEmailVerification } from "./utils/toast";
+import { isBackgroundScrollLocked, acquireScrollLock, getLockedScrollY, updateLockedScrollY } from "./utils/scrollLock";
+import { claimAnonymousViewer, getAuthAndViewerHeaders, dispatchPauseAllMedia } from "./utils/viewer";
+import { initBehaviorTracker, trackEvent } from "./utils/behaviorTracker";
 import { resolveAvatar, handleAvatarError } from "./utils/avatar";
+import { getNextOverlayZIndex, TIER2_Z } from "./utils/zIndex";
 
 export default function App() {
   const [token, setToken] = useState(() => {
@@ -40,6 +71,8 @@ export default function App() {
       const redirectToken = params.get("auth_token");
       if (redirectToken) {
         localStorage.setItem("token", redirectToken);
+        localStorage.removeItem("user");
+        localStorage.removeItem("vip_ad_free");
         return redirectToken;
       }
     } catch (e) {}
@@ -94,12 +127,8 @@ export default function App() {
     return null;
   });
   const [creatorAutoSubscribe, setCreatorAutoSubscribe] = useState(false);
-  // 🟢 Dynamic Window Manager: Auto-incrementing Z-Index stacking
-  const topZIndexRef = useRef(1000030);
-  const getNextZIndex = useCallback(() => {
-    topZIndexRef.current += 2;
-    return topZIndexRef.current;
-  }, []);
+  // 🟢 Dynamic Window Manager: Shared two-tier monotonic Z-Index stacking
+  const getNextZIndex = useCallback(() => getNextOverlayZIndex(), []);
 
   const [videoZIndex, setVideoZIndex] = useState(1000030);
   const [creatorZIndex, setCreatorZIndex] = useState(1000040);
@@ -115,9 +144,14 @@ export default function App() {
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [showNotificationsModal, setShowNotificationsModal] = useState(false);
   const [notificationsZIndex, setNotificationsZIndex] = useState(1000180);
+  const [starStoreState, setStarStoreState] = useState({ isOpen: false, initialTab: "buy", shortfall: 0, recommendedBundleId: null });
+  const [starStoreZIndex, setStarStoreZIndex] = useState(1000190);
+  const [premiumUnlockState, setPremiumUnlockState] = useState({ isOpen: false, video: null, onUnlocked: null, onOpenCreator: null });
+  const [premiumUnlockZIndex, setPremiumUnlockZIndex] = useState(1000195);
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [loginPromptAction, setLoginPromptAction] = useState(null);
   const [emailVerificationState, setEmailVerificationState] = useState(null);
+  const [feedbackSheetState, setFeedbackSheetState] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalConfig, setAuthModalConfig] = useState({ mode: "welcome", accountType: "member" });
   const showAuthModalRef = useRef(false);
@@ -140,6 +174,9 @@ export default function App() {
     setShowAuthModal(false);
   }, []);
 
+  const [isSearchModalOpen, setIsSearchModalOpen] = useState(() =>
+    typeof window !== "undefined" ? Boolean(window.__isSearchModalOpen) : false
+  );
   const [showDiscoverCreators, setShowDiscoverCreators] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get("page") === "discover-creators" || params.get("discover") === "creators";
@@ -154,6 +191,7 @@ export default function App() {
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth <= 1024 : true
   );
+  const [homeGridRect, setHomeGridRect] = useState(null);
   const tabScrollPositionsRef = useRef({ home: 0, explore: 0, profile: 0, admin: 0 });
   const [appHeight, setAppHeight] = useState(() => {
     if (typeof window !== "undefined" && window.innerHeight > 0) {
@@ -166,6 +204,76 @@ export default function App() {
   useEffect(() => {
     setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
+
+  useEffect(() => {
+    if (isMobileViewport || activeTab !== "home" || typeof document === "undefined") {
+      return undefined;
+    }
+
+    let ro = null;
+    let mo = null;
+    let containerEl = null;
+    let rafId = 0;
+
+    const measure = () => {
+      const el = document.querySelector('[data-home-video-grid="true"]');
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const wrap = document.querySelector('[data-home-slide-container="true"]');
+      const wrapLeft = wrap ? wrap.getBoundingClientRect().left : 0;
+      const nextLeft = Math.round(rect.left - wrapLeft);
+      const nextWidth = Math.round(rect.width);
+      if (nextWidth > 120 && nextLeft >= 0 && nextLeft < window.innerWidth) {
+        setHomeGridRect((prev) =>
+          prev && prev.left === nextLeft && prev.width === nextWidth
+            ? prev
+            : { left: nextLeft, width: nextWidth }
+        );
+      }
+    };
+
+    const handleTransitionEnd = (e) => {
+      if (e.propertyName === "transform") measure();
+    };
+
+    const attach = () => {
+      const gridEl = document.querySelector('[data-home-video-grid="true"]');
+      if (!gridEl) return false;
+      measure();
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(measure);
+        ro.observe(gridEl);
+      }
+      containerEl = document.querySelector('[data-home-slide-container="true"]');
+      if (containerEl) {
+        containerEl.addEventListener("transitionend", handleTransitionEnd);
+      }
+      return true;
+    };
+
+    if (!attach()) {
+      rafId = requestAnimationFrame(() => {
+        if (!attach() && typeof MutationObserver !== "undefined") {
+          mo = new MutationObserver(() => {
+            if (attach() && mo) {
+              mo.disconnect();
+              mo = null;
+            }
+          });
+          mo.observe(document.body, { childList: true, subtree: true });
+        }
+      });
+    }
+
+    window.addEventListener("resize", measure, { passive: true });
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (mo) mo.disconnect();
+      if (ro) ro.disconnect();
+      if (containerEl) containerEl.removeEventListener("transitionend", handleTransitionEnd);
+      window.removeEventListener("resize", measure);
+    };
+  }, [isMobileViewport, activeTab]);
 
   // 🟢 1. Track the active tab in a Ref so our callbacks can check it without re-rendering
   const activeTabRef = useRef(activeTab);
@@ -192,16 +300,28 @@ export default function App() {
     return () => window.removeEventListener("scroll", trackTabScroll);
   }, []);
 
+  const pendingMobileTabScrollRef = useRef(null);
+
+  const saveMobileTabScroll = useCallback((tabName) => {
+    if (typeof window === "undefined" || window.innerWidth > 1024 || !tabName) return;
+    const y = isBackgroundScrollLocked()
+      ? getLockedScrollY()
+      : (window.scrollY || document.documentElement.scrollTop || 0);
+    tabScrollPositionsRef.current[tabName] = Math.max(0, Math.round(y || 0));
+  }, []);
+
   const restoreMobileTabScroll = useCallback((tabName) => {
     if (typeof window === "undefined" || window.innerWidth > 1024) return;
     const targetScrollY = tabScrollPositionsRef.current[tabName] || 0;
+    pendingMobileTabScrollRef.current = { tab: tabName, y: targetScrollY };
     const applyScroll = () => {
-      if (isBackgroundScrollLocked()) return;
+      if (isBackgroundScrollLocked()) return false;
       try {
         window.scrollTo({ top: targetScrollY, behavior: "instant" });
       } catch (_) {
         window.scrollTo(0, targetScrollY);
       }
+      return true;
     };
     requestAnimationFrame(() => {
       applyScroll();
@@ -211,26 +331,48 @@ export default function App() {
       if (activeTabRef.current === tabName && Math.abs((window.scrollY || 0) - targetScrollY) > 6) {
         applyScroll();
       }
-    }, 55);
+    }, 60);
+    setTimeout(() => {
+      if (activeTabRef.current === tabName && targetScrollY > 0 && Math.abs((window.scrollY || 0) - targetScrollY) > 6) {
+        applyScroll();
+      }
+      if (pendingMobileTabScrollRef.current?.tab === tabName) {
+        pendingMobileTabScrollRef.current = null;
+      }
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
+    }
+    const onSearchState = (e) => {
+      setIsSearchModalOpen(Boolean(e?.detail?.open));
+    };
+    window.addEventListener("searchModalState", onSearchState);
+    return () => {
+      window.removeEventListener("searchModalState", onSearchState);
+    };
   }, []);
 
   // 🟢 Switch footer tabs with browser history integration
   const handleTabSwitch = useCallback((tabName, fromHistory = false) => {
-    if (activeTabRef.current === tabName && !fromHistory) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      window.dispatchEvent(new CustomEvent("tabReselected", { detail: tabName }));
-      return;
+    const hadOpenOverlay = Boolean(
+      activeVideoRef.current ||
+      viewingCreatorRef.current ||
+      showDiscoverCreatorsRef.current ||
+      activeCommentVideoRef.current ||
+      showPaywallRef.current ||
+      messagesModalOpenRef.current ||
+      activeLegalPageRef.current
+    );
+
+    if (hadOpenOverlay || activeTabRef.current !== tabName) {
+      dispatchPauseAllMedia({ reason: "tabSwitch" });
     }
 
-    const prevTab = activeTabRef.current;
-    if (typeof window !== "undefined" && window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
-      tabScrollPositionsRef.current[prevTab] = window.scrollY || document.documentElement.scrollTop || 0;
-    }
-    activeTabRef.current = tabName;
-    setActiveTab(tabName);
-    restoreMobileTabScroll(tabName);
-
-    // 🟢 Close any active overlays when switching footer tabs
+    // 🟢 Close any active overlays when switching tabs
     if (activeVideoRef.current) {
       activeVideoRef.current = null;
       setActiveVideo(null);
@@ -238,6 +380,7 @@ export default function App() {
     }
     if (viewingCreatorRef.current) {
       viewingCreatorRef.current = null;
+      lastOpenCreatorTargetRef.current = null;
       setViewingCreator(null);
       setCreatorAutoSubscribe(false);
     }
@@ -253,9 +396,42 @@ export default function App() {
       showPaywallRef.current = false;
       setShowPaywall(false);
     }
+    if (messagesModalOpenRef.current) {
+      messagesModalOpenRef.current = false;
+      setMessagesModalState({ isOpen: false, partner: null });
+    }
+    if (activeLegalPageRef.current) {
+      activeLegalPageRef.current = null;
+      setActiveLegalPage(null);
+    }
+
+    if (activeTabRef.current === tabName && !fromHistory && !hadOpenOverlay) {
+      tabScrollPositionsRef.current[tabName] = 0;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.dispatchEvent(new CustomEvent("tabReselected", { detail: tabName }));
+      return;
+    }
+
+    const prevTab = activeTabRef.current;
+    if (prevTab !== tabName) {
+      saveMobileTabScroll(prevTab);
+    }
+    if (typeof window !== "undefined" && window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
+      updateLockedScrollY(tabScrollPositionsRef.current[tabName] || 0);
+    }
+    activeTabRef.current = tabName;
+    window.__activeTab = tabName;
+    setActiveTab(tabName);
+    trackEvent("tab_switch", {
+      target_type: "tab",
+      target_id: tabName,
+      category: tabName,
+      metadata: { from_tab: prevTab }
+    });
+    restoreMobileTabScroll(tabName);
 
     if (!fromHistory) {
-      let targetUrl = "/";
+      let targetUrl = "/?tab=home";
       const currentState = window.history.state || {};
       const stateData = { ...currentState, tab: tabName };
 
@@ -266,8 +442,12 @@ export default function App() {
       delete stateData.paywall;
       delete stateData.searchOpen;
       delete stateData.albumOpen;
+      delete stateData.creatorAlbumOpen;
       delete stateData.creatorProfile;
       delete stateData.creatorPushed;
+      delete stateData.profileFollowList;
+      delete stateData.creatorFollowList;
+      delete stateData.creatorFollowListUser;
       delete stateData.discoverCreators;
       delete stateData.authModal;
       delete stateData.loginPrompt;
@@ -277,6 +457,9 @@ export default function App() {
       delete stateData.logoutConfirm;
       delete stateData.notificationsModal;
       delete stateData.interestOnboarding;
+      delete stateData.messagesModal;
+      delete stateData.storyPlayer;
+      delete stateData.legal;
       setShowNotificationsModal(false);
 
       if (tabName === "home") {
@@ -284,7 +467,7 @@ export default function App() {
         if (cat) {
           targetUrl = `/?cat=${encodeURIComponent(cat)}`;
         } else {
-          targetUrl = "/";
+          targetUrl = "/?tab=home";
         }
       } else {
         targetUrl = `/?tab=${encodeURIComponent(tabName)}`;
@@ -308,7 +491,7 @@ export default function App() {
         window.history.replaceState(stateData, document.title, targetUrl);
       }
     }
-  }, []);
+  }, [restoreMobileTabScroll, saveMobileTabScroll]);
 
   // 🟢 Normalize initial history state on mount
   useEffect(() => {
@@ -365,7 +548,14 @@ export default function App() {
 
   useEffect(() => {
     showPaywallRef.current = showPaywall;
+    if (showPaywall) {
+      trackEvent("paywall_view", { target_type: "plan", target_id: "vip", dedupMs: 2500 });
+    }
   }, [showPaywall]);
+
+  useEffect(() => {
+    return initBehaviorTracker();
+  }, []);
 
   useEffect(() => {
     activeLegalPageRef.current = activeLegalPage;
@@ -378,6 +568,16 @@ export default function App() {
   // 🟢 Synchronize browser history when opening a video
   useEffect(() => {
     if (activeVideo && activeVideo.message_id) {
+      trackEvent("video_open", {
+        target_type: "video",
+        target_id: String(activeVideo.message_id),
+        category: activeVideo.category || "general",
+        metadata: {
+          uploader: activeVideo.uploader_handle || activeVideo.uploader_username || null,
+          is_premium: Boolean(activeVideo.category === "premium" || activeVideo.is_premium)
+        },
+        dedupMs: 1200
+      });
       const currentState = window.history.state;
       const targetPath = `/v/${activeVideo.message_id}`;
       const nextState = { ...(currentState || {}), videoPlayer: true, messageId: String(activeVideo.message_id) };
@@ -457,6 +657,7 @@ export default function App() {
 
       // 2. If video player was open and state no longer has videoPlayer, close video
       if (activeVideoRef.current && !state.videoPlayer) {
+        dispatchPauseAllMedia({ reason: "popstateCloseVideo" });
         activeVideoRef.current = null;
         setActiveVideo(null);
         setIsSharedVideoView(false);
@@ -482,18 +683,19 @@ export default function App() {
       }
 
       // 5. Creator Profile popstate sync
-      if (viewingCreatorRef.current && !state.creatorProfile) {
+      const popCreatorHandle = typeof state.creatorProfile === "string" ? state.creatorProfile.trim() : "";
+      if (viewingCreatorRef.current && !popCreatorHandle) {
         viewingCreatorRef.current = null;
         lastOpenCreatorTargetRef.current = null;
         setViewingCreator(null);
         setCreatorAutoSubscribe(false);
-      } else if (state.creatorProfile) {
-        const wasDifferentCreator = state.creatorProfile !== viewingCreatorRef.current;
+      } else if (popCreatorHandle) {
+        const wasDifferentCreator = popCreatorHandle !== viewingCreatorRef.current;
         if (wasDifferentCreator) {
-          viewingCreatorRef.current = state.creatorProfile;
-          lastOpenCreatorTargetRef.current = state.creatorProfile ? state.creatorProfile.toLowerCase() : null;
+          viewingCreatorRef.current = popCreatorHandle;
+          lastOpenCreatorTargetRef.current = popCreatorHandle.toLowerCase();
           lastOpenCreatorTimeRef.current = Date.now();
-          setViewingCreator(state.creatorProfile);
+          setViewingCreator(popCreatorHandle);
           setCreatorAutoSubscribe(false);
         }
         const coveredByTopOverlay = Boolean(
@@ -526,10 +728,12 @@ export default function App() {
       // 6. If search overlay or profile follow list was open, their popstate listeners handle it
       if (state.searchOpen || state.profileFollowList) {
         if (state.tab && state.tab !== activeTabRef.current) {
-          if (window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
-            tabScrollPositionsRef.current[activeTabRef.current] = window.scrollY || document.documentElement.scrollTop || 0;
+          saveMobileTabScroll(activeTabRef.current);
+          if (window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
+            updateLockedScrollY(tabScrollPositionsRef.current[state.tab] || 0);
           }
           activeTabRef.current = state.tab;
+          window.__activeTab = state.tab;
           setActiveTab(state.tab);
           restoreMobileTabScroll(state.tab);
         }
@@ -541,10 +745,13 @@ export default function App() {
       const targetTab = state.tab || params.get("tab") || (params.get("admin") === "true" ? "admin" : "home");
 
       if (targetTab !== activeTabRef.current) {
-        if (window.innerWidth <= 1024 && !isBackgroundScrollLocked()) {
-          tabScrollPositionsRef.current[activeTabRef.current] = window.scrollY || document.documentElement.scrollTop || 0;
+        dispatchPauseAllMedia({ reason: "popstateTabSwitch" });
+        saveMobileTabScroll(activeTabRef.current);
+        if (window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
+          updateLockedScrollY(tabScrollPositionsRef.current[targetTab] || 0);
         }
         activeTabRef.current = targetTab;
+        window.__activeTab = targetTab;
         setActiveTab(targetTab);
         restoreMobileTabScroll(targetTab);
       }
@@ -552,7 +759,7 @@ export default function App() {
 
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [getNextZIndex, restoreMobileTabScroll]);
+  }, [getNextZIndex, restoreMobileTabScroll, saveMobileTabScroll]);
 
   // 🟢 Seamless in-app legal page navigation
   const handleOpenLegal = useCallback((pageId) => {
@@ -662,14 +869,22 @@ export default function App() {
     lastOpenCreatorTargetRef.current = normalizedUname;
     lastOpenCreatorTimeRef.current = now;
 
+    dispatchPauseAllMedia({ reason: "openCreator" });
     setCreatorZIndex(getNextZIndex());
 
     const autoSub = Boolean(options.autoSubscribe || target.autoSubscribe);
     setCreatorAutoSubscribe(autoSub);
     setViewingCreator(username);
     viewingCreatorRef.current = username;
+    trackEvent("creator_profile_view", {
+      target_type: "creator",
+      target_id: username,
+      metadata: { auto_subscribe: autoSub },
+      dedupMs: 2000
+    });
     const currentState = window.history.state || {};
     const nextState = { ...currentState, creatorProfile: username, creatorPushed: true };
+    delete nextState.creatorProfilePending;
     delete nextState.searchOpen;
     delete nextState.storyPlayer;
     delete nextState.commentModal;
@@ -678,7 +893,10 @@ export default function App() {
     delete nextState.creatorFollowListUser;
 
     // If top of history state is already for this creator, replace instead of pushing
-    if (currentState.creatorProfile && currentState.creatorProfile.toLowerCase() === normalizedUname) {
+    const activeHistoryCreator = typeof currentState.creatorProfile === "string"
+      ? currentState.creatorProfile.toLowerCase()
+      : "";
+    if (activeHistoryCreator && activeHistoryCreator === normalizedUname) {
       window.history.replaceState(
         nextState,
         document.title,
@@ -721,6 +939,10 @@ export default function App() {
       });
       if (res.ok) {
         const data = await res.json();
+        syncStoredUnlocksFromUser(data);
+        try {
+          localStorage.setItem("user", JSON.stringify(data));
+        } catch (_) {}
         setUser((prev) => {
           if (!prev) return data;
           try {
@@ -748,7 +970,9 @@ export default function App() {
       }
     };
     const handleOpenLoginPrompt = (e) => {
-      setLoginPromptAction(e.detail?.action || "continue");
+      const reason = e.detail?.action || "continue";
+      trackEvent("login_prompt_shown", { target_type: "auth", target_id: reason, dedupMs: 1500 });
+      setLoginPromptAction(reason);
     };
     const handleOpenEmailVerification = (e) => {
       setEmailVerificationState(e.detail || { reason: "download" });
@@ -799,6 +1023,11 @@ export default function App() {
       }
       setMessagesZIndex(getNextZIndex());
       setMessagesModalState({ isOpen: true, partner });
+      trackEvent(partner ? "dm_thread_open" : "dm_inbox_open", {
+        target_type: "conversation",
+        target_id: partner?.username || "inbox",
+        dedupMs: 1200
+      });
     };
 
     const handleOpenSharedVideoEvent = async (e) => {
@@ -818,15 +1047,14 @@ export default function App() {
         } catch (_) {}
         const isPremium = videoData.category === "premium" || videoData.is_premium === true;
         if (isPremium && !isUserSubscribedToCreator(storedUser, videoData)) {
-          const tkn = localStorage.getItem("token");
-          if (!tkn) {
-            promptLogin("subscribe");
-            return;
-          }
           const creatorHandle = getVideoCreatorHandle(videoData);
-          window.dispatchEvent(new CustomEvent("openCreatorProfile", {
-            detail: { username: creatorHandle, autoSubscribe: true }
-          }));
+          openPremiumUnlockModal({
+            video: videoData,
+            onUnlocked: (unlockedVid) => {
+              handleOpenVideo(unlockedVid);
+            },
+            onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+          });
           return;
         }
         const tkn = localStorage.getItem("token");
@@ -855,12 +1083,97 @@ export default function App() {
       }
       setNotificationsZIndex(getNextZIndex());
       setShowNotificationsModal(true);
+      trackEvent("notification_open", { target_type: "notifications", target_id: "drawer", dedupMs: 1200 });
     };
 
     const handleOpenOnboardingEvent = () => {
       setShowOnboardingModal(true);
     };
 
+    const handleOpenStarStoreEvent = (e) => {
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        promptLogin("continue");
+        return;
+      }
+      const d = e?.detail || {};
+      setStarStoreZIndex(getNextZIndex());
+      setStarStoreState({
+        isOpen: true,
+        initialTab: d.initialTab || "buy",
+        shortfall: Number(d.shortfall || 0),
+        recommendedBundleId: d.recommendedBundleId || null
+      });
+      trackEvent("star_store_open", {
+        target_type: "star_pack",
+        target_id: d.recommendedBundleId || d.initialTab || "buy",
+        category: d.initialTab || "buy",
+        value_num: Number(d.shortfall || 0),
+        dedupMs: 1500
+      });
+    };
+
+    const handleOpenPremiumUnlockEvent = (e) => {
+      const d = e?.detail || {};
+      const targetVideo = d.video;
+      if (!targetVideo) return;
+
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        promptLogin("subscribe");
+        return;
+      }
+      let stored = null;
+      try {
+        stored = JSON.parse(localStorage.getItem("user") || "null");
+      } catch (_) {}
+      if (stored && !stored.email_verified && stored.role !== "admin") {
+        promptEmailVerification({ reason: "subscribe", email: stored.email || "" });
+        return;
+      }
+
+      setPremiumUnlockZIndex(getNextZIndex());
+      setPremiumUnlockState({
+        isOpen: true,
+        video: targetVideo,
+        onUnlocked: typeof d.onUnlocked === "function" ? d.onUnlocked : null,
+        onOpenCreator: typeof d.onOpenCreator === "function" ? d.onOpenCreator : null
+      });
+    };
+
+    const handleNavigateTabEvent = (e) => {
+      const targetTab = typeof e?.detail === "string" ? e.detail : e?.detail?.tab;
+      const adminTab = typeof e?.detail === "object" ? e?.detail?.adminTab : null;
+      const exploreTab = typeof e?.detail === "object" ? e?.detail?.exploreTab : null;
+      const category = typeof e?.detail === "object" ? e?.detail?.category : undefined;
+      const searchQuery = typeof e?.detail === "object" ? e?.detail?.searchQuery : undefined;
+      if (adminTab) {
+        window.__pendingAdminTab = adminTab;
+        window.dispatchEvent(new CustomEvent("openAdminTab", { detail: adminTab }));
+      }
+      if (targetTab && ["home", "explore", "profile", "admin"].includes(targetTab)) {
+        handleTabSwitch(targetTab);
+        if (targetTab === "explore" && (exploreTab || category !== undefined || searchQuery !== undefined)) {
+          requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent("exploreNavigate", {
+              detail: { exploreTab, category, searchQuery }
+            }));
+          });
+        }
+      }
+    };
+
+    const handleOpenFeedbackSheet = (e) => {
+      const d = e?.detail || {};
+      setFeedbackSheetState({
+        category: d.category || "other",
+        summary: d.summary || "",
+        context: d.context || null
+      });
+    };
+
+    window.__nhmSpaTabHandlerActive = true;
+    window.addEventListener("navigateToTab", handleNavigateTabEvent);
     window.addEventListener("openCreatorProfile", handleOpenCreatorEvent);
     window.addEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
     window.addEventListener("openDiscoverCreatorsModal", handleOpenDiscoverCreators);
@@ -872,8 +1185,13 @@ export default function App() {
     window.addEventListener("openMessages", handleOpenMessagesEvent);
     window.addEventListener("openNotifications", handleOpenNotificationsEvent);
     window.addEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
+    window.addEventListener("openStarStore", handleOpenStarStoreEvent);
+    window.addEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
     window.addEventListener("openSharedVideo", handleOpenSharedVideoEvent);
+    window.addEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
     return () => {
+      window.__nhmSpaTabHandlerActive = false;
+      window.removeEventListener("navigateToTab", handleNavigateTabEvent);
       window.removeEventListener("openCreatorProfile", handleOpenCreatorEvent);
       window.removeEventListener("openDiscoverCreators", handleOpenDiscoverCreators);
       window.removeEventListener("openDiscoverCreatorsModal", handleOpenDiscoverCreators);
@@ -886,8 +1204,11 @@ export default function App() {
       window.removeEventListener("openMessages", handleOpenMessagesEvent);
       window.removeEventListener("openNotifications", handleOpenNotificationsEvent);
       window.removeEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
+      window.removeEventListener("openStarStore", handleOpenStarStoreEvent);
+      window.removeEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
+      window.removeEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
     };
-  }, [handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
+  }, [handleTabSwitch, handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
 
   // 🟢 Sync unread direct messages & in-app notifications count globally
   useEffect(() => {
@@ -951,15 +1272,22 @@ export default function App() {
   }, []);
 
   const handleCloseVideo = useCallback(() => {
+    dispatchPauseAllMedia({ reason: "closeVideo" });
+    const hadCommentModal = Boolean(activeCommentVideoRef.current && window.history.state?.commentModal);
+    activeCommentVideoRef.current = null;
+    setActiveCommentVideo(null);
     activeVideoRef.current = null;
     setActiveVideo(null);
     setIsSharedVideoView(false);
-    if (window.history.state?.videoPlayer) {
+    if (hadCommentModal && window.history.state?.videoPlayer) {
+      window.history.go(-2);
+    } else if (window.history.state?.videoPlayer) {
       window.history.back();
     } else if (window.location.pathname.startsWith('/v/') || window.location.search.includes('v=')) {
       const remainingState = { ...(window.history.state || {}) };
       delete remainingState.videoPlayer;
       delete remainingState.messageId;
+      delete remainingState.commentModal;
       window.history.replaceState(remainingState, document.title, "/");
     }
   }, []);
@@ -1099,14 +1427,12 @@ export default function App() {
     document.title = `${APP_CONFIG.appNamePrefix}${APP_CONFIG.appNameSuffix}`;
   }, []);
 
-  // 🟢 Synchronize VIP Ad-Free status to localStorage and ad scripts
+  // 🟢 Synchronize Ad-Free status to localStorage and ad scripts
   useEffect(() => {
     syncVipAdFreeState(user, { isHydrating: Boolean(token && !user) });
   }, [user, token]);
 
-  const isVipExempt =
-    isUserAdExempt(user) ||
-    (!user && Boolean(token) && localStorage.getItem("vip_ad_free") === "true");
+  const isVipExempt = isSessionAdExempt(user);
   const isAdFreeZone = isVipExempt || activeTab === "profile" || activeTab === "admin" || (showPaywall && isLoggedIn) || !!activeLegalPage || !!viewingCreator || (!!activeVideo && !isSharedVideoView) || !!activeCommentVideo;
   
   useAdZapper(isAdFreeZone);
@@ -1162,15 +1488,53 @@ export default function App() {
     showNotificationsModal ||
     showAuthModal ||
     loginPromptAction ||
-    emailVerificationState
+    emailVerificationState ||
+    premiumUnlockState.isOpen ||
+    starStoreState.isOpen ||
+    showOnboardingModal ||
+    feedbackSheetState
   );
   hasFullscreenOverlayRef.current = hasFullscreenOverlay;
+
+  const isAnyRootOverlayOpen = Boolean(hasFullscreenOverlay || isSearchModalOpen);
+  const hasHigherOverlayAbove = (targetZ, { skipKey, includeComment = false } = {}) => Boolean(
+    (skipKey !== "video" && activeVideo && videoZIndex > targetZ) ||
+    (skipKey !== "creator" && viewingCreator && creatorZIndex > targetZ) ||
+    (includeComment && activeCommentVideo && commentZIndex > targetZ) ||
+    (showDiscoverCreators && discoverZIndex > targetZ) ||
+    (messagesModalState.isOpen && messagesZIndex > targetZ) ||
+    (showNotificationsModal && notificationsZIndex > targetZ) ||
+    (showPaywall && paywallZIndex > targetZ) ||
+    (premiumUnlockState.isOpen && premiumUnlockZIndex > targetZ) ||
+    (starStoreState.isOpen && starStoreZIndex > targetZ) ||
+    activeLegalPage ||
+    showAuthModal ||
+    loginPromptAction ||
+    emailVerificationState ||
+    showOnboardingModal ||
+    feedbackSheetState ||
+    isSearchModalOpen
+  );
+  const isPlayerCoveredByOverlay = hasHigherOverlayAbove(videoZIndex, { skipKey: "video" });
+  const isCreatorCoveredByOverlay = hasHigherOverlayAbove(creatorZIndex, { skipKey: "creator", includeComment: true });
 
   const [isGlobalScrollLocked, setIsGlobalScrollLocked] = useState(() => isBackgroundScrollLocked());
 
   useEffect(() => {
     const syncLockState = (e) => {
       const next = typeof e?.detail?.locked === "boolean" ? e.detail.locked : isBackgroundScrollLocked();
+      // When transitioning back to a tab while a lock is releasing, apply pending mobile tab scroll once unlocked
+      if (!next && pendingMobileTabScrollRef.current && typeof window !== "undefined" && window.innerWidth <= 1024) {
+        const pending = pendingMobileTabScrollRef.current;
+        if (pending.tab === activeTabRef.current) {
+          try {
+            window.scrollTo({ top: pending.y, behavior: "instant" });
+          } catch (_) {
+            window.scrollTo(0, pending.y);
+          }
+        }
+        pendingMobileTabScrollRef.current = null;
+      }
       // Skip root App re-renders when App's own hasFullscreenOverlay state already governs the lock
       if (hasFullscreenOverlayRef.current && next) return;
       setIsGlobalScrollLocked((prev) => (prev === next ? prev : next));
@@ -1194,30 +1558,56 @@ export default function App() {
     let touchStartX = 0;
     let touchStartY = 0;
     let lastTouchY = 0;
+    let cachedVerticalEl = null;
+    let cachedHorizontalEl = null;
+    let skipOverscrollCheck = false;
 
     const handleTouchStart = (e) => {
-      if (e.touches && e.touches.length === 1) {
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        lastTouchY = e.touches[0].clientY;
+      cachedVerticalEl = null;
+      cachedHorizontalEl = null;
+      skipOverscrollCheck = false;
+      if (!e.touches || e.touches.length !== 1) return;
+
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      lastTouchY = e.touches[0].clientY;
+
+      if (
+        activeTab === "admin" ||
+        e.target.closest?.('input[type="range"], .admin-dashboard-root, .admin-main-content, .content-area, .admin-sidebar, .admin-table-scroll') ||
+        document.querySelector('.admin-dashboard-root')
+      ) {
+        skipOverscrollCheck = true;
+        return;
+      }
+
+      // Resolve scrollable ancestors ONCE on touchstart instead of calling getComputedStyle on every touchmove frame
+      let el = e.target;
+      while (el && el !== document.body && el !== document.documentElement) {
+        if (el instanceof Element) {
+          const style = window.getComputedStyle(el);
+          if (
+            !cachedHorizontalEl &&
+            (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+            el.scrollWidth > el.clientWidth + 1
+          ) {
+            cachedHorizontalEl = el;
+          }
+          if (
+            !cachedVerticalEl &&
+            (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 1
+          ) {
+            cachedVerticalEl = el;
+          }
+          if (cachedHorizontalEl && cachedVerticalEl) break;
+        }
+        el = el.parentElement;
       }
     };
 
     const preventOverscroll = (e) => {
-      if (!e.touches || e.touches.length > 1) return;
-
-      // 🟢 Never block touch gestures inside Admin Dashboard or admin viewports
-      if (
-        activeTab === "admin" ||
-        e.target.closest('.admin-dashboard-root, .admin-main-content, .content-area, .admin-sidebar, .admin-table-scroll') ||
-        document.querySelector('.admin-dashboard-root')
-      ) {
-        return;
-      }
-
-      if (e.target.closest('input[type="range"]')) {
-        return;
-      }
+      if (skipOverscrollCheck || !e.touches || e.touches.length > 1) return;
 
       const touch = e.touches[0];
       const dx = touch.clientX - touchStartX;
@@ -1227,37 +1617,20 @@ export default function App() {
 
       const isHorizontalSwipe = Math.abs(dx) > Math.abs(totalDy) && Math.abs(dx) > 4;
 
-      // Inspect element tree up to document.body (never documentElement) for a container that can actually scroll in this direction
-      let el = e.target;
-      while (el && el !== document.body && el !== document.documentElement) {
-        const style = window.getComputedStyle(el);
-
-        if (isHorizontalSwipe) {
-          if (
-            (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
-            el.scrollWidth > el.clientWidth + 1
-          ) {
+      if (isHorizontalSwipe) {
+        if (cachedHorizontalEl) return;
+      } else if (cachedVerticalEl) {
+        if (isMobileViewport && isOverlayLocked) {
+          const atTop = cachedVerticalEl.scrollTop <= 0;
+          const atBottom =
+            cachedVerticalEl.scrollTop + cachedVerticalEl.clientHeight >=
+            cachedVerticalEl.scrollHeight - 1;
+          if ((dy > 0 && !atTop) || (dy < 0 && !atBottom) || dy === 0) {
             return;
           }
         } else {
-          if (
-            (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-            el.scrollHeight > el.clientHeight + 1
-          ) {
-            // Inside an open overlay on mobile, block overscroll-chaining past top/bottom bounds
-            if (isMobileViewport && isOverlayLocked) {
-              const atTop = el.scrollTop <= 0;
-              const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
-              if ((dy > 0 && !atTop) || (dy < 0 && !atBottom) || dy === 0) {
-                return;
-              }
-            } else {
-              return;
-            }
-          }
+          return;
         }
-
-        el = el.parentElement;
       }
 
       // Block bounce/scroll-chaining that would hit or scroll the background page
@@ -1322,15 +1695,12 @@ export default function App() {
             if (isPremium) {
               const hasAccess = isUserSubscribedToCreator(user, videoData);
               if (!hasAccess) {
-                const token = localStorage.getItem("token");
-                if (!token) {
-                  promptLogin("subscribe");
-                  return;
-                }
                 const creatorHandle = getVideoCreatorHandle(videoData);
-                window.dispatchEvent(new CustomEvent("openCreatorProfile", {
-                  detail: { username: creatorHandle, autoSubscribe: true }
-                }));
+                openPremiumUnlockModal({
+                  video: videoData,
+                  onUnlocked: (unlockedVid) => handleOpenVideo(unlockedVid),
+                  onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+                });
                 return;
               }
             }
@@ -1362,6 +1732,9 @@ export default function App() {
 
   const onLoginSuccess = (userData, userToken) => {
     localStorage.setItem("token", userToken);
+    try {
+      localStorage.setItem("user", JSON.stringify(userData));
+    } catch (_) {}
     setToken(userToken);
     setUser(userData);
     syncVipAdFreeState(userData);
@@ -1395,10 +1768,12 @@ export default function App() {
 
   const onLogout = useCallback(() => {
     localStorage.removeItem("token");
+    localStorage.removeItem("user");
     localStorage.removeItem("post_login_ad_free");
     localStorage.removeItem("last_login_timestamp");
     localStorage.removeItem("vip_ad_free");
     window.__isAdExemptUser = false;
+    syncStoredUnlocksFromUser(null);
     setToken(null);
     setUser(null);
     handleTabSwitch("home", true);
@@ -1413,12 +1788,17 @@ export default function App() {
       })
       .then(res => res.ok ? res.json() : Promise.reject())
       .then(data => {
+        syncStoredUnlocksFromUser(data);
+        try {
+          localStorage.setItem("user", JSON.stringify(data));
+        } catch (_) {}
         setUser(data);
         syncVipAdFreeState(data, { isHydrating: false });
         if (data.settings?.theme) applyTheme(data.settings.theme);
       })
       .catch(() => {
         localStorage.removeItem("token");
+        localStorage.removeItem("user");
         localStorage.removeItem("vip_ad_free");
         window.__isAdExemptUser = false;
         setToken(null);
@@ -1457,6 +1837,7 @@ export default function App() {
 
   const handleSetActiveVideo = useCallback((val) => {
     if (val) {
+      setIsSearchModalOpen(false);
       setVideoZIndex(getNextZIndex());
     }
     setActiveVideo(val);
@@ -1464,8 +1845,9 @@ export default function App() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
+      import("./pages/Home").catch(() => {});
       import("./components/FullscreenPlayer").catch(() => {});
-    }, 900);
+    }, 450);
     return () => clearTimeout(timer);
   }, []);
 
@@ -1475,15 +1857,14 @@ export default function App() {
       if (video.category === "premium" || video.is_premium) {
         const creatorPrice = video.subscription_price !== undefined ? Number(video.subscription_price) : null;
         const hasFee = creatorPrice === null ? true : creatorPrice > 0;
-        const hasAccess = Boolean(video.is_subscribed || !hasFee || isUserSubscribedToCreator(user, video));
+        const hasAccess = Boolean(video.is_subscribed || video.is_unlocked || !hasFee || isUserSubscribedToCreator(user, video));
         if (!hasAccess) {
-          const token = localStorage.getItem("token");
-          if (!token) {
-            promptLogin("subscribe");
-            return;
-          }
           const creatorHandle = getVideoCreatorHandle(video);
-          handleOpenCreator(creatorHandle, { autoSubscribe: true });
+          openPremiumUnlockModal({
+            video,
+            onUnlocked: (unlockedVid) => handleOpenVideo(unlockedVid, clickEvent),
+            onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+          });
           return;
         }
       } else {
@@ -1493,10 +1874,10 @@ export default function App() {
 
       activeCommentVideoRef.current = null;
       setActiveCommentVideo(null);
-      // Pause inline feed videos synchronously without cache-busting the stream URL
-      try {
-        document.querySelectorAll('video').forEach(el => el.pause());
-      } catch (_) {}
+      setIsSearchModalOpen(false);
+      // Pause background media synchronously on opening full player without clobbering target stream URL
+      dispatchPauseAllMedia({ reason: "openVideo" });
+      setVideoZIndex(getNextZIndex());
 
       const headers = getAuthAndViewerHeaders();
 
@@ -1515,7 +1896,10 @@ export default function App() {
       // Fallback for legacy Telegram-worker or gated premium items without pre-resolved URL
       setActiveVideo({ ...video, video_url: null });
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}`, { headers });
-      if (!res.ok) throw new Error("Server error");
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || "Server error");
+      }
       const data = await res.json();
       
       if (data.video_url) {
@@ -1558,20 +1942,24 @@ export default function App() {
           paddingBottom: "0px",
         }}
       > 
-        <div style={isMobileViewport ? {
-          display: activeTab === "home" ? "block" : "none",
-          width: "100%"
-        } : { 
-          ...slideContainerStyle,
-          transform: activeTab === "home" ? "translateX(0)" : "translateX(-100%)",
-          opacity: activeTab === "home" ? 1 : 0,
-          pointerEvents: activeTab === "home" ? "auto" : "none"
-        }}>
+        <div
+          data-home-slide-container="true"
+          style={isMobileViewport ? {
+            display: activeTab === "home" ? "block" : "none",
+            width: "100%"
+          } : { 
+            ...slideContainerStyle,
+            transform: activeTab === "home" ? "translateX(0)" : "translateX(-100%)",
+            opacity: activeTab === "home" ? 1 : 0,
+            pointerEvents: activeTab === "home" ? "auto" : "none"
+          }}
+        >
           {(visitedTabs.home || activeTab === "home") && (
             <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
               <Home 
                 user={user} 
                 isActive={activeTab === "home"}
+                isAnyModalOpen={isAnyRootOverlayOpen || activeTab !== "home"}
                 onProfileClick={() => handleTabSwitch("profile")}
                 setHideFooter={handleHomeHideFooter} // 🟢 UPDATED
                 setActiveVideo={handleSetActiveVideo}
@@ -1603,7 +1991,7 @@ export default function App() {
                 onCommentClick={handleOpenComments}
                 onCreatorClick={handleOpenCreator}
                 onOpenDiscoverCreators={handleOpenDiscoverCreators}
-                isAnyModalOpen={!!activeVideo || !!activeCommentVideo || showPaywall || !!activeLegalPage || !!viewingCreator || showDiscoverCreators || activeTab !== "explore"} 
+                isAnyModalOpen={isAnyRootOverlayOpen || activeTab !== "explore"} 
               />
             </Suspense>
           )}
@@ -1624,11 +2012,19 @@ export default function App() {
                 <Profile 
                   user={user} 
                   isActive={activeTab === "profile"}
+                  isRootModalOpen={isAnyRootOverlayOpen || activeTab !== "profile"}
                   onLogout={onLogout} 
+                  onNavigateTab={handleTabSwitch}
                   setActiveVideo={handleSetActiveVideo} 
                   setHideFooter={handleProfileHideFooter} 
                   setShowPaywall={handleSetShowPaywall} 
-                  onUpdateUser={(updated) => setUser(prev => ({ ...prev, ...updated }))}
+                  onUpdateUser={(updated) => setUser((prev) => {
+                    const next = { ...prev, ...updated };
+                    try {
+                      localStorage.setItem("user", JSON.stringify(next));
+                    } catch (_) {}
+                    return next;
+                  })}
                   onCreatorClick={handleOpenCreator}
                   onOpenDiscoverCreators={handleOpenDiscoverCreators}
                   onCommentClick={handleOpenComments}
@@ -1658,176 +2054,213 @@ export default function App() {
         </Suspense>
       )}
 
-      {activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && !messagesModalState.isOpen && (activeTab !== "profile" || isLoggedIn) && (
+      {(isMobileViewport || activeTab === "home") && activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && !messagesModalState.isOpen && (activeTab !== "profile" || isLoggedIn) && (
         <nav style={{
           ...navStyle,
+          ...(isMobileViewport ? {} : {
+            height: '62px',
+            justifyContent: 'center',
+            left: homeGridRect ? `${homeGridRect.left}px` : '105px',
+            right: homeGridRect ? 'auto' : '420px',
+            width: homeGridRect ? `${homeGridRect.width}px` : 'auto',
+            paddingLeft: 0,
+            paddingBottom: 0
+          }),
           transform: isFooterVisible ? "translateY(0)" : "translateY(100%)",
           opacity: isFooterVisible ? 1 : 0,
           pointerEvents: isFooterVisible ? "auto" : "none",
           transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease"
         }}>
-          <button 
-            className="nhm-tactile"
-            onClick={() => handleTabSwitch("home")} 
-            style={{...btnStyle, color: activeTab === 'home' ? '#f4f4f5' : '#71717a'}}
-          >
-            <HomeIcon size={24} strokeWidth={activeTab === 'home' ? 2.5 : 2} fill={activeTab === 'home' ? 'currentColor' : 'none'} />
-            <span style={labelStyle}>Home</span>
-          </button>
-
-          <button 
-            className="nhm-tactile"
-            onClick={() => handleTabSwitch("explore")} 
-            style={{...btnStyle, color: activeTab === 'explore' ? '#d4d4d8' : '#71717a'}}
-          >
-            <Compass size={24} strokeWidth={activeTab === 'explore' ? 2.5 : 2} fill={activeTab === 'explore' ? 'currentColor' : 'none'} />
-            <span style={labelStyle}>Explore</span>
-          </button>
-
-          <button 
-            className="nhm-tactile"
-            onClick={() => {
-              if (!isLoggedIn) {
-                promptLogin("message");
-                return;
-              }
-              window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
-            }} 
-            style={{...btnStyle, position: 'relative', color: messagesModalState.isOpen ? '#d4d4d8' : '#71717a'}}
-          >
-            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-              <DirectMessageIcon size={23} strokeWidth={messagesModalState.isOpen ? 2.2 : 1.9} filled={messagesModalState.isOpen} />
-              {unreadMessagesCount > 0 && (
-                <span style={{
-                  position: 'absolute',
-                  top: '-4px',
-                  right: '-8px',
-                  minWidth: '16px',
-                  height: '16px',
-                  padding: '0 4px',
-                  borderRadius: '999px',
-                  backgroundColor: '#e11d48',
-                  color: '#ffffff',
-                  fontSize: '10px',
-                  fontWeight: '800',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1.5px solid #09090b',
-                  lineHeight: 1
-                }}>
-                  {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
-                </span>
-              )}
-            </div>
-            <span style={labelStyle}>Inbox</span>
-          </button>
-
-          <button 
-            className="nhm-tactile"
-            onClick={() => handleTabSwitch("profile")} 
-            style={{...btnStyle, color: activeTab === 'profile' ? '#d4d4d8' : '#71717a'}}
-          >
-            {isLoggedIn && user ? (
-              <img
-                src={resolveAvatar(
-                  user.avatar_url,
-                  user.display_name || user.username,
-                  user.id || user.username
-                )}
-                alt={user.display_name || user.username || "Profile"}
-                referrerPolicy="no-referrer-when-downgrade"
-                onError={(e) => handleAvatarError(e, user.display_name || user.username, user.id || user.username)}
-                style={{
-                  width: "24px",
-                  height: "24px",
-                  borderRadius: "50%",
-                  objectFit: "cover",
-                  backgroundColor: "#18181b",
-                  display: "block",
-                  border: activeTab === "profile"
-                    ? "2px solid #f4f4f5"
-                    : "1.5px solid rgba(255, 255, 255, 0.25)",
-                  boxSizing: "border-box"
-                }}
-              />
-            ) : (
-              <User size={24} strokeWidth={activeTab === 'profile' ? 2.5 : 2} fill={activeTab === 'profile' ? 'currentColor' : 'none'} />
-            )}
-            <span style={labelStyle}>Profile</span>
-          </button>
-
-          {user?.role === 'admin' && (
+          <div style={isMobileViewport ? mobileFooterInnerStyle : desktopFooterInnerStyle}>
             <button 
+              type="button"
               className="nhm-tactile"
-              onClick={() => handleTabSwitch("admin")} 
-              style={{...btnStyle, color: activeTab === 'admin' ? '#d4d4d8' : '#71717a'}}
+              onClick={() => handleTabSwitch("home")} 
+              aria-label="Home"
+              title="Home"
+              style={{...(isMobileViewport ? btnStyle : desktopFooterBtnStyle), color: activeTab === 'home' ? '#ffffff' : '#c4c7d0'}}
             >
-              <ShieldCheck size={24} strokeWidth={activeTab === 'admin' ? 2.5 : 2} fill={activeTab === 'admin' ? 'currentColor' : 'none'} />
-              <span style={labelStyle}>Admin</span>
+              <AtelierHomeGlyph size={isMobileViewport ? 27 : 23} active={activeTab === 'home'} solid color={activeTab === 'home' ? '#ffffff' : '#c4c7d0'} />
+              {!isMobileViewport && <span style={labelStyle}>Home</span>}
             </button>
-          )}
+
+            <button 
+              type="button"
+              className="nhm-tactile"
+              onClick={() => handleTabSwitch("explore")} 
+              aria-label="Explore"
+              title="Explore"
+              style={{...(isMobileViewport ? btnStyle : desktopFooterBtnStyle), color: activeTab === 'explore' ? '#ffffff' : '#c4c7d0'}}
+            >
+              <AtelierExploreGlyph size={isMobileViewport ? 27 : 23} active={activeTab === 'explore'} solid color={activeTab === 'explore' ? '#ffffff' : '#c4c7d0'} />
+              {!isMobileViewport && <span style={labelStyle}>Explore</span>}
+            </button>
+
+            <button 
+              type="button"
+              className="nhm-tactile"
+              onClick={() => {
+                if (!isLoggedIn) {
+                  promptLogin("message");
+                  return;
+                }
+                window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
+              }} 
+              aria-label="Inbox"
+              title="Inbox"
+              style={{...(isMobileViewport ? btnStyle : desktopFooterBtnStyle), position: 'relative', color: messagesModalState.isOpen ? '#ffffff' : '#c4c7d0'}}
+            >
+              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                <DirectMessageIcon size={isMobileViewport ? 25 : 22} strokeWidth={2.35} filled={messagesModalState.isOpen} solid={messagesModalState.isOpen} color={messagesModalState.isOpen ? '#ffffff' : '#d4d4d8'} />
+                {unreadMessagesCount > 0 && (
+                  <span className="nhm-tabular" style={{
+                    position: 'absolute',
+                    top: '-4px',
+                    right: '-7px',
+                    minWidth: '17px',
+                    height: '17px',
+                    padding: '0 4px',
+                    borderRadius: '999px',
+                    backgroundColor: '#ef4444',
+                    color: '#ffffff',
+                    fontSize: '9.5px',
+                    fontWeight: '800',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    border: '1.5px solid #0a0b0d',
+                    lineHeight: 1
+                  }}>
+                    {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                  </span>
+                )}
+              </div>
+              {!isMobileViewport && <span style={labelStyle}>Inbox</span>}
+            </button>
+
+            <button 
+              type="button"
+              className="nhm-tactile"
+              onClick={() => handleTabSwitch("profile")} 
+              aria-label="Profile"
+              title="Profile"
+              style={{...(isMobileViewport ? btnStyle : desktopFooterBtnStyle), color: activeTab === 'profile' ? '#ffffff' : '#c4c7d0'}}
+            >
+              {isLoggedIn && user ? (
+                <img
+                  src={resolveAvatar(
+                    user.avatar_url,
+                    user.display_name || user.username,
+                    user.id || user.username
+                  )}
+                  alt={user.display_name || user.username || "Profile"}
+                  referrerPolicy="no-referrer-when-downgrade"
+                  onError={(e) => handleAvatarError(e, user.display_name || user.username, user.id || user.username)}
+                  style={{
+                    width: isMobileViewport ? "27px" : "23px",
+                    height: isMobileViewport ? "27px" : "23px",
+                    borderRadius: "50%",
+                    objectFit: "cover",
+                    backgroundColor: "#111215",
+                    display: "block",
+                    border: activeTab === "profile"
+                      ? "2px solid #ffffff"
+                      : "1.5px solid rgba(255, 255, 255, 0.35)",
+                    boxSizing: "border-box"
+                  }}
+                />
+              ) : (
+                <AtelierProfileGlyph size={isMobileViewport ? 27 : 23} active={activeTab === 'profile'} solid color={activeTab === 'profile' ? '#ffffff' : '#c4c7d0'} />
+              )}
+              {!isMobileViewport && <span style={labelStyle}>Profile</span>}
+            </button>
+
+            {user?.role === 'admin' && (
+              <button 
+                type="button"
+                className="nhm-tactile"
+                onClick={() => handleTabSwitch("admin")} 
+                aria-label="Admin"
+                title="Admin"
+                style={{
+                  ...(isMobileViewport ? btnStyle : desktopFooterBtnStyle),
+                  color: activeTab === 'admin' ? '#ffffff' : '#c4c7d0'
+                }}
+              >
+                <ShieldCheck size={isMobileViewport ? 26 : 22} strokeWidth={2.2} fill={activeTab === 'admin' ? '#ffffff' : 'none'} color={activeTab === 'admin' ? '#ffffff' : '#c4c7d0'} />
+                {!isMobileViewport && <span style={labelStyle}>Admin</span>}
+              </button>
+            )}
+          </div>
         </nav>
       )}
 
-      <Suspense fallback={null}>
-        {showPaywall && isLoggedIn && (
+      {showPaywall && isLoggedIn && (
+        <Suspense fallback={null}>
           <PaywallModal user={user} onClose={handleClosePaywall} zIndex={paywallZIndex} />
-        )}
+        </Suspense>
+      )}
 
-        {activeLegalPage && (
+      {activeLegalPage && (
+        <Suspense fallback={null}>
           <LegalPages 
             initialPage={activeLegalPage} 
             onBack={handleCloseLegal} 
           />
-        )}
+        </Suspense>
+      )}
 
-        {activeVideo && (() => {
-          let resolvedNextVideo = null;
-          try {
-            const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
-            if (Array.isArray(list) && list.length > 1) {
-              const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
-              if (idx !== -1) {
-                for (let j = idx + 1; j < list.length; j++) {
-                  if (list[j]?.video_url) {
-                    resolvedNextVideo = list[j];
-                    break;
-                  }
+      {activeVideo && (() => {
+        let resolvedNextVideo = null;
+        try {
+          const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
+          if (Array.isArray(list) && list.length > 1) {
+            const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
+            if (idx !== -1) {
+              for (let j = idx + 1; j < list.length; j++) {
+                if (list[j]?.video_url) {
+                  resolvedNextVideo = list[j];
+                  break;
                 }
               }
             }
-          } catch (_) {}
-          const playerOverlay = (
-            <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
+          }
+        } catch (_) {}
+        const playerOverlay = (
+          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
+            <Suspense fallback={null}>
               <FullscreenPlayer 
                 video={activeVideo}
                 nextVideo={resolvedNextVideo}
                 currentUser={user} 
                 onClose={handleCloseVideo} 
-                isDesktop={window.innerWidth > 1024} 
+                isDesktop={window.innerWidth > 1024}
+                isCoveredByOverlay={isPlayerCoveredByOverlay}
                 onCommentClick={handleOpenComments}
                 onCreatorClick={handleOpenCreator}
               />
-            </div>
-          );
-          return typeof document !== "undefined"
-            ? createPortal(playerOverlay, document.body)
-            : playerOverlay;
-        })()}
+            </Suspense>
+          </div>
+        );
+        return typeof document !== "undefined"
+          ? createPortal(playerOverlay, document.body)
+          : playerOverlay;
+      })()}
 
-        {/* 🟢 THE FIX: Actually render the Comment Modal when activeCommentVideo is set */}
-        {activeCommentVideo && (
-          <CommentSectionModal 
-            key={activeCommentVideo.message_id}
-            video={activeCommentVideo} 
-            onClose={handleCloseComments} 
-            zIndex={commentZIndex}
-          />
-        )}
+      {/* 🟢 Render Comment Modal eagerly outside Suspense so first tap never flashes previous views */}
+      {activeCommentVideo && (
+        <CommentSectionModal 
+          key={activeCommentVideo.message_id}
+          video={activeCommentVideo} 
+          onClose={handleCloseComments} 
+          zIndex={commentZIndex}
+          lockScroll={!activeVideo && !viewingCreator && !messagesModalState.isOpen && !showDiscoverCreators && !showNotificationsModal && !starStoreState.isOpen && !showPaywall}
+        />
+      )}
 
-        {/* 🌟 DISCOVER CREATORS MODAL */}
-        {showDiscoverCreators && (
+      {/* 🌟 DISCOVER CREATORS MODAL */}
+      {showDiscoverCreators && (
+        <Suspense fallback={null}>
           <DiscoverCreatorsModal 
             isOpen={showDiscoverCreators}
             currentUser={user}
@@ -1838,10 +2271,12 @@ export default function App() {
             onVideoClick={handleOpenVideo}
             zIndex={discoverZIndex}
           />
-        )}
+        </Suspense>
+      )}
 
-        {/* 🟢 CREATOR PROFILE MODAL */}
-        {viewingCreator && (
+      {/* 🟢 CREATOR PROFILE MODAL */}
+      {viewingCreator && (
+        <Suspense fallback={null}>
           <CreatorProfileModal 
             creatorUsername={viewingCreator} 
             currentUser={user} 
@@ -1851,12 +2286,15 @@ export default function App() {
             setShowPaywall={handleSetShowPaywall} 
             onSubscriptionUpdated={refreshUser}
             onCommentClick={handleOpenComments}
+            isCoveredByOverlay={isCreatorCoveredByOverlay}
             zIndex={creatorZIndex}
           />
-        )}
+        </Suspense>
+      )}
 
-        {/* 🟢 DIRECT MESSAGES MODAL */}
-        {messagesModalState.isOpen && Boolean(isLoggedIn) && (
+      {/* 🟢 DIRECT MESSAGES MODAL */}
+      {messagesModalState.isOpen && Boolean(isLoggedIn) && (
+        <Suspense fallback={null}>
           <MessagesModal
             isOpen={true}
             initialPartner={messagesModalState.partner}
@@ -1865,19 +2303,64 @@ export default function App() {
             onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
             zIndex={messagesZIndex}
           />
-        )}
+        </Suspense>
+      )}
 
-        {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
-        {showNotificationsModal && Boolean(isLoggedIn) && (
+      {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
+      {showNotificationsModal && Boolean(isLoggedIn) && (
+        <Suspense fallback={null}>
           <NotificationsModal
             isOpen={true}
             onClose={() => setShowNotificationsModal(false)}
             zIndex={notificationsZIndex}
           />
-        )}
+        </Suspense>
+      )}
 
-        {/* 🟢 INTERESTS ONBOARDING MODAL */}
-        {showOnboardingModal && Boolean(isLoggedIn) && (
+      {/* ⭐ TELEGRAM-STYLE STARS STORE MODAL */}
+      {starStoreState.isOpen && Boolean(isLoggedIn) && (
+        <Suspense fallback={null}>
+          <StarStoreModal
+            user={user}
+            initialTab={starStoreState.initialTab}
+            shortfall={starStoreState.shortfall}
+            recommendedBundleId={starStoreState.recommendedBundleId}
+            onClose={() => setStarStoreState((prev) => ({ ...prev, isOpen: false }))}
+            onSuccess={() => refreshUser()}
+            zIndex={starStoreZIndex}
+          />
+        </Suspense>
+      )}
+
+      {/* 🔓 QUICK PER-VIDEO STAR UNLOCK MODAL (2-5 Stars or Monthly VIP) */}
+      {premiumUnlockState.isOpen && Boolean(premiumUnlockState.video) && (
+        <Suspense fallback={null}>
+          <PremiumUnlockModal
+            video={premiumUnlockState.video}
+            user={user}
+            onClose={() => setPremiumUnlockState((prev) => ({ ...prev, isOpen: false, video: null }))}
+            onUnlocked={(unlockedVid) => {
+              if (premiumUnlockState.onUnlocked) {
+                premiumUnlockState.onUnlocked(unlockedVid);
+              } else {
+                handleOpenVideo(unlockedVid);
+              }
+            }}
+            onOpenCreator={(uname, opts) => {
+              if (premiumUnlockState.onOpenCreator) {
+                premiumUnlockState.onOpenCreator(uname, opts);
+              } else {
+                handleOpenCreator(uname, opts || { autoSubscribe: true });
+              }
+            }}
+            zIndex={premiumUnlockZIndex}
+          />
+        </Suspense>
+      )}
+
+      {/* 🟢 INTERESTS ONBOARDING MODAL */}
+      {showOnboardingModal && Boolean(isLoggedIn) && (
+        <Suspense fallback={null}>
           <InterestOnboardingModal
             isOpen={true}
             user={user}
@@ -1886,49 +2369,64 @@ export default function App() {
               setUser((prev) => (prev ? { ...prev, settings: updatedSettings } : prev));
             }}
           />
-        )}
+        </Suspense>
+      )}
 
-        {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
-        <AppToast />
-        <ConfirmDialogModal />
-        <ShareSheetModal />
+      {/* 🟢 GLOBAL TOAST NOTIFICATIONS & NATIVE DIALOGS */}
+      <AppToast />
+      <ConfirmDialogModal />
+      <ShareSheetModal />
 
-        {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
-        <LoginPromptModal 
-          isOpen={Boolean(loginPromptAction)} 
-          action={loginPromptAction || "continue"} 
-          onClose={() => setLoginPromptAction(null)} 
-          onLogin={(preferredMode = "login") => {
-            setLoginPromptAction(null);
-            setAuthModalConfig({
-              mode: preferredMode === "signup" ? "signup" : "login",
-              accountType: "member"
-            });
-            setShowAuthModal(true);
-          }} 
-        />
+      {feedbackSheetState && (
+        <Suspense fallback={null}>
+          <SupportFeedbackModal
+            isOpen={true}
+            user={user}
+            initialCategory={feedbackSheetState.category}
+            initialSummary={feedbackSheetState.summary}
+            initialContext={feedbackSheetState.context}
+            onClose={() => setFeedbackSheetState(null)}
+          />
+        </Suspense>
+      )}
 
-        {/* 🟢 APP-NATIVE EMAIL VERIFICATION MODAL */}
-        <EmailVerificationModal
-          isOpen={Boolean(emailVerificationState)}
-          reason={emailVerificationState?.reason || "download"}
-          initialEmail={emailVerificationState?.email || user?.email || ""}
-          currentUser={user}
-          onClose={() => setEmailVerificationState(null)}
-          onVerified={(updatedUser) => {
-            const cb = emailVerificationState?.onVerified;
-            setEmailVerificationState(null);
-            if (cb) cb(updatedUser);
-          }}
-        />
+      {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
+      <LoginPromptModal 
+        isOpen={Boolean(loginPromptAction)} 
+        action={loginPromptAction || "continue"} 
+        onClose={() => setLoginPromptAction(null)} 
+        onLogin={(preferredMode = "login") => {
+          setLoginPromptAction(null);
+          setAuthModalConfig({
+            mode: preferredMode === "signup" ? "signup" : "login",
+            accountType: "member"
+          });
+          setShowAuthModal(true);
+        }} 
+      />
 
-        {/* 🟢 TOP-LEVEL AUTH MODAL (ALWAYS ON TOP OF PLAYERS AND MODALS) */}
-        {showAuthModal && !isLoggedIn && (
-          createPortal(
-            <div 
-              style={{ position: "fixed", inset: 0, zIndex: 1000350 }}
-              onClick={(e) => e.stopPropagation()}
-            >
+      {/* 🟢 APP-NATIVE EMAIL VERIFICATION MODAL */}
+      <EmailVerificationModal
+        isOpen={Boolean(emailVerificationState)}
+        reason={emailVerificationState?.reason || "download"}
+        initialEmail={emailVerificationState?.email || user?.email || ""}
+        currentUser={user}
+        onClose={() => setEmailVerificationState(null)}
+        onVerified={(updatedUser) => {
+          const cb = emailVerificationState?.onVerified;
+          setEmailVerificationState(null);
+          if (cb) cb(updatedUser);
+        }}
+      />
+
+      {/* 🟢 TOP-LEVEL AUTH MODAL (ALWAYS ON TOP OF PLAYERS AND MODALS) */}
+      {showAuthModal && !isLoggedIn && (
+        createPortal(
+          <div 
+            style={{ position: "fixed", inset: 0, zIndex: TIER2_Z.AUTH_MODAL }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Suspense fallback={null}>
               <AuthForm 
                 initialMode={authModalConfig.mode}
                 initialAccountType={authModalConfig.accountType}
@@ -1938,11 +2436,11 @@ export default function App() {
                 }} 
                 onClose={handleCloseAuthModal} 
               />
-            </div>,
-            document.body
-          )
-        )}
-      </Suspense>
+            </Suspense>
+          </div>,
+          document.body
+        )
+      )}
 
       <TapLiveEffect />
       
@@ -1951,9 +2449,12 @@ export default function App() {
 }
 
 // 🖌 STYLES
-const navStyle = { position: 'fixed', bottom: 0, left: 0, right: 0, height: '70px', backgroundColor: '#09090b', borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-around', alignItems: 'center', zIndex: 10000, paddingBottom: 'env(safe-area-inset-bottom)' };
-const btnStyle = { background: 'none', border: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', cursor: 'pointer', flex: 1, transition: 'all 0.3s ease' };
-const labelStyle = { fontSize: '10px', fontWeight: '700' };
+const navStyle = { position: 'fixed', bottom: 0, left: 0, right: 0, height: 'calc(50px + env(safe-area-inset-bottom))', backgroundColor: 'var(--bg-color, #0a0b0d)', borderTop: 'none', display: 'flex', justifyContent: 'space-around', alignItems: 'center', zIndex: 10000, paddingBottom: 'env(safe-area-inset-bottom)', boxSizing: 'border-box' };
+const mobileFooterInnerStyle = { display: 'flex', width: '100%', height: '100%', justifyContent: 'space-around', alignItems: 'center' };
+const desktopFooterInnerStyle = { display: 'flex', width: 'min(440px, 100%)', maxWidth: '100%', height: '100%', padding: '0 16px', boxSizing: 'border-box', justifyContent: 'space-between', alignItems: 'center' };
+const btnStyle = { background: 'none', border: 'none', minHeight: '44px', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flex: 1, transition: 'color 0.18s ease, transform 0.15s ease', padding: 0 };
+const desktopFooterBtnStyle = { ...btnStyle, flexDirection: 'column', gap: '4px', flex: '0 0 auto', width: 'auto', minWidth: '52px', padding: '4px 4px', boxSizing: 'border-box' };
+const labelStyle = { fontSize: '10.5px', fontWeight: '600', letterSpacing: '0.02em', lineHeight: 1.1, whiteSpace: 'nowrap' };
 
 const slideContainerStyle = { 
   position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', 

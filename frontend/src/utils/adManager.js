@@ -11,10 +11,10 @@
  */
 
 import { APP_CONFIG } from "../config";
-import { isUserAdExempt } from "./subscription";
+import { isUserAdExempt, isSessionAdExempt } from "./subscription";
 import { adReturnWatcher } from "./adReturnWatcher";
 
-const DEFAULT_SMARTLINK_URL = "https://www.effectivegatecpm.com/wmmi5uv2w5?key=23fa23a9f5a389595c81f702d570419b";
+const DEFAULT_SMARTLINK_URL = "https://auctionr.org/4/4ed8b051fe5dded5ce7bfe8c6bcda90f";
 
 export function getSmartlinkUrl() {
   return APP_CONFIG?.ads?.smartlinkUrl || DEFAULT_SMARTLINK_URL;
@@ -30,23 +30,10 @@ export function getMinCooldownMs() {
 }
 
 /**
- * Checks localStorage auth exemption state cleanly while /api/auth/me may still be hydrating.
+ * Checks user + localStorage auth exemption state cleanly while /api/auth/me may still be hydrating.
  */
 function hasPendingAuthExemption(user) {
-  if (isUserAdExempt(user)) return true;
-  if (!user && typeof window !== "undefined") {
-    try {
-      const token = localStorage.getItem("token");
-      if (!token) return false;
-      if (localStorage.getItem("vip_ad_free") === "true") return true;
-      const rawUser = localStorage.getItem("user");
-      if (rawUser) {
-        const parsed = JSON.parse(rawUser);
-        if (isUserAdExempt(parsed)) return true;
-      }
-    } catch (_) {}
-  }
-  return false;
+  return isSessionAdExempt(user);
 }
 
 /**
@@ -190,7 +177,7 @@ export function openSmartlink() {
     });
   } else {
     try {
-      return window.open(adUrl, "_blank");
+      return window.open(adUrl, "_blank", "noopener");
     } catch (e) {
       console.warn("[AD MANAGER] openSmartlink error:", e);
     }

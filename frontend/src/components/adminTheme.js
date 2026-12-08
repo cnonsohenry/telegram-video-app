@@ -1,53 +1,62 @@
 import React from "react";
 
 /**
- * Shared Cloudflare-inspired Enterprise Admin Design System.
- * Monochrome obsidian surfaces (#0a0b0d / #111215 / #17191d), hairline borders (#22252c),
- * Cloudflare Orange (#f6821f) focal accent, and dot-based semantic status pills.
+ * Shared Fluid/Flow Calm Enterprise Admin Design System.
+ * Harmonized with the consumer app: Obsidian surfaces (#0a0b0d / #111215 / #17191d),
+ * soft translucent hairlines, Calm Flow Blue (#78b2e0) accent, Atelier Ivory pills,
+ * frosted blur overlays, and smooth cubic-bezier(0.22, 1, 0.36, 1) motion.
  */
 
 export const CF = {
   bgCanvas: "#0a0b0d",
   bgSurface: "#111215",
   bgElevated: "#17191d",
-  bgHover: "#1b1e24",
-  borderSubtle: "#22252c",
-  borderStrong: "#2e323b",
-  borderFocus: "rgba(246, 130, 31, 0.55)",
+  bgHover: "rgba(255, 255, 255, 0.045)",
+  bgGlass: "rgba(10, 11, 13, 0.84)",
+  borderSubtle: "rgba(255, 255, 255, 0.065)",
+  borderStrong: "rgba(255, 255, 255, 0.11)",
+  borderFocus: "rgba(120, 178, 224, 0.55)",
 
   textPrimary: "#f3f4f6",
   textSecondary: "#9ca3af",
   textMuted: "#6b7280",
 
-  accent: "#f6821f",
-  accentHover: "#fb923c",
-  accentBg: "rgba(246, 130, 31, 0.10)",
-  accentBorder: "rgba(246, 130, 31, 0.35)",
+  accent: "#78b2e0",
+  accentHover: "#93c5fd",
+  accentBg: "rgba(120, 178, 224, 0.12)",
+  accentBorder: "rgba(120, 178, 224, 0.28)",
   accentTextOnFill: "#0a0b0d",
 
-  // Strictly semantic indicator tones (status dots, critical alerts, telemetry health)
-  success: "#22c55e",
-  successBg: "rgba(34, 197, 94, 0.10)",
-  successBorder: "rgba(34, 197, 94, 0.25)",
+  ivory: "#f3f4f6",
+  ivoryHover: "#e5e7eb",
+  ivoryInk: "#0a0b0d",
 
-  warning: "#eab308",
-  warningBg: "rgba(234, 179, 8, 0.10)",
-  warningBorder: "rgba(234, 179, 8, 0.25)",
+  // Calm semantic indicator tones (status dots, critical alerts, telemetry health)
+  success: "#4ade80",
+  successBg: "rgba(74, 222, 128, 0.10)",
+  successBorder: "rgba(74, 222, 128, 0.24)",
 
-  danger: "#ef4444",
-  dangerBg: "rgba(239, 68, 68, 0.10)",
-  dangerBorder: "rgba(239, 68, 68, 0.25)",
+  warning: "#fbbf24",
+  warningBg: "rgba(251, 191, 36, 0.10)",
+  warningBorder: "rgba(251, 191, 36, 0.24)",
 
-  mono: "'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace",
-  sans: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+  danger: "#fb7185",
+  dangerBg: "rgba(244, 63, 94, 0.11)",
+  dangerBorder: "rgba(244, 63, 94, 0.26)",
+
+  ease: "cubic-bezier(0.22, 1, 0.36, 1)",
+  mono: "'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace",
+  sans: "var(--font-sans, 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif)",
+  display: "var(--font-editorial, 'Space Grotesk', 'Plus Jakarta Sans', 'Inter', sans-serif)"
 };
 
 export const cfStyles = {
   card: {
     background: CF.bgSurface,
     border: `1px solid ${CF.borderSubtle}`,
-    borderRadius: "6px",
-    padding: "18px 20px"
+    borderRadius: "16px",
+    padding: "20px 22px",
+    transition: `border-color 0.22s ${CF.ease}, background 0.22s ${CF.ease}, box-shadow 0.24s ${CF.ease}`
   },
   panelHeader: {
     display: "flex",
@@ -55,14 +64,14 @@ export const cfStyles = {
     alignItems: "center",
     flexWrap: "wrap",
     gap: "12px",
-    padding: "14px 18px",
+    padding: "16px 20px",
     borderBottom: `1px solid ${CF.borderSubtle}`,
-    background: CF.bgSurface
+    background: "transparent"
   },
   tableContainer: {
     background: CF.bgSurface,
     border: `1px solid ${CF.borderSubtle}`,
-    borderRadius: "6px",
+    borderRadius: "16px",
     overflow: "hidden"
   },
   table: {
@@ -72,23 +81,23 @@ export const cfStyles = {
   },
   th: {
     textAlign: "left",
-    padding: "10px 16px",
+    padding: "12px 16px",
     fontSize: "11px",
     fontWeight: "600",
     color: CF.textSecondary,
     textTransform: "uppercase",
-    letterSpacing: "0.05em",
-    background: CF.bgElevated,
+    letterSpacing: "0.06em",
+    background: "rgba(255, 255, 255, 0.025)",
     borderBottom: `1px solid ${CF.borderSubtle}`,
     whiteSpace: "nowrap",
     userSelect: "none"
   },
   tr: {
     borderBottom: `1px solid ${CF.borderSubtle}`,
-    transition: "background 0.12s ease"
+    transition: `background 0.18s ${CF.ease}`
   },
   td: {
-    padding: "12px 16px",
+    padding: "13px 16px",
     fontSize: "13px",
     color: CF.textPrimary,
     verticalAlign: "middle"
@@ -97,38 +106,40 @@ export const cfStyles = {
     width: "100%",
     boxSizing: "border-box",
     background: CF.bgElevated,
-    border: `1px solid ${CF.borderStrong}`,
-    borderRadius: "6px",
-    padding: "8px 12px",
+    border: `1px solid ${CF.borderSubtle}`,
+    borderRadius: "12px",
+    padding: "9px 14px",
     color: CF.textPrimary,
     fontSize: "13px",
-    outline: "none"
+    outline: "none",
+    transition: `border-color 0.18s ${CF.ease}, box-shadow 0.18s ${CF.ease}, background 0.18s ${CF.ease}`
   },
   select: {
     background: CF.bgElevated,
-    border: `1px solid ${CF.borderStrong}`,
+    border: `1px solid ${CF.borderSubtle}`,
     color: CF.textPrimary,
-    padding: "7px 10px",
-    borderRadius: "6px",
+    padding: "7px 14px",
+    borderRadius: "9999px",
     fontSize: "12px",
     fontWeight: "500",
     outline: "none",
-    cursor: "pointer"
+    cursor: "pointer",
+    transition: `border-color 0.18s ${CF.ease}, background 0.18s ${CF.ease}`
   },
   btnSecondary: {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
     gap: "6px",
-    padding: "7px 12px",
+    padding: "8px 15px",
     background: CF.bgElevated,
-    border: `1px solid ${CF.borderStrong}`,
-    borderRadius: "6px",
+    border: `1px solid ${CF.borderSubtle}`,
+    borderRadius: "9999px",
     color: CF.textPrimary,
     fontSize: "12px",
     fontWeight: "600",
     cursor: "pointer",
-    transition: "background 0.12s ease, border-color 0.12s ease",
+    transition: `all 0.18s ${CF.ease}`,
     whiteSpace: "nowrap"
   },
   btnPrimary: {
@@ -136,15 +147,15 @@ export const cfStyles = {
     alignItems: "center",
     justifyContent: "center",
     gap: "6px",
-    padding: "7px 14px",
-    background: CF.accent,
-    border: `1px solid ${CF.accent}`,
-    borderRadius: "6px",
-    color: CF.accentTextOnFill,
+    padding: "8px 16px",
+    background: CF.ivory,
+    border: "1px solid transparent",
+    borderRadius: "9999px",
+    color: CF.ivoryInk,
     fontSize: "12px",
-    fontWeight: "600",
+    fontWeight: "700",
     cursor: "pointer",
-    transition: "background 0.12s ease",
+    transition: `all 0.18s ${CF.ease}`,
     whiteSpace: "nowrap"
   },
   btnDanger: {
@@ -152,38 +163,39 @@ export const cfStyles = {
     alignItems: "center",
     justifyContent: "center",
     gap: "6px",
-    padding: "7px 12px",
+    padding: "8px 14px",
     background: CF.dangerBg,
     border: `1px solid ${CF.dangerBorder}`,
-    borderRadius: "6px",
+    borderRadius: "9999px",
     color: CF.danger,
     fontSize: "12px",
     fontWeight: "600",
     cursor: "pointer",
+    transition: `all 0.18s ${CF.ease}`,
     whiteSpace: "nowrap"
   },
   iconBtn: {
     background: CF.bgElevated,
-    border: `1px solid ${CF.borderStrong}`,
+    border: `1px solid ${CF.borderSubtle}`,
     color: CF.textSecondary,
-    width: "30px",
-    height: "30px",
-    borderRadius: "6px",
+    width: "34px",
+    height: "34px",
+    borderRadius: "50%",
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
     cursor: "pointer",
-    transition: "background 0.12s ease, color 0.12s ease"
+    transition: `all 0.18s ${CF.ease}`
   },
   pillBase: {
     display: "inline-flex",
     alignItems: "center",
     gap: "6px",
-    padding: "2px 8px",
-    borderRadius: "4px",
+    padding: "3px 10px",
+    borderRadius: "9999px",
     fontSize: "11px",
     fontWeight: "600",
-    border: `1px solid ${CF.borderStrong}`,
+    border: `1px solid ${CF.borderSubtle}`,
     background: CF.bgElevated,
     color: CF.textSecondary,
     whiteSpace: "nowrap",
@@ -192,22 +204,25 @@ export const cfStyles = {
   modalOverlay: {
     position: "fixed",
     inset: 0,
-    backgroundColor: "rgba(4, 5, 7, 0.80)",
-    backdropFilter: "blur(6px)",
+    backgroundColor: "rgba(6, 8, 12, 0.62)",
+    backdropFilter: "blur(18px)",
+    WebkitBackdropFilter: "blur(18px)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     zIndex: 99999,
-    padding: "16px"
+    padding: "16px",
+    animation: `adminFadeIn 0.18s ${CF.ease}`
   },
   modalBox: {
-    background: CF.bgSurface,
+    background: "rgba(17, 18, 21, 0.96)",
     border: `1px solid ${CF.borderStrong}`,
-    borderRadius: "8px",
-    padding: "22px",
+    borderRadius: "20px",
+    padding: "24px",
     width: "100%",
     maxWidth: "460px",
-    boxShadow: "0 20px 50px rgba(0, 0, 0, 0.75)"
+    boxShadow: "0 24px 64px rgba(0, 0, 0, 0.65)",
+    animation: `adminModalIn 0.22s ${CF.ease}`
   },
   modalHeader: {
     display: "flex",
@@ -221,9 +236,9 @@ export const cfStyles = {
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
-    padding: "10px 16px",
+    padding: "12px 18px",
     borderTop: `1px solid ${CF.borderSubtle}`,
-    background: CF.bgSurface,
+    background: "transparent",
     flexWrap: "wrap",
     gap: "12px"
   },
@@ -232,26 +247,28 @@ export const cfStyles = {
     alignItems: "center",
     gap: "4px",
     background: CF.bgElevated,
-    border: `1px solid ${CF.borderStrong}`,
+    border: `1px solid ${CF.borderSubtle}`,
     color: CF.textPrimary,
-    padding: "5px 10px",
-    borderRadius: "6px",
+    padding: "6px 12px",
+    borderRadius: "9999px",
     cursor: "pointer",
     fontSize: "12px",
-    fontWeight: "500"
+    fontWeight: "500",
+    transition: `all 0.16s ${CF.ease}`
   },
   pageBtnDisabled: {
     display: "inline-flex",
     alignItems: "center",
     gap: "4px",
-    background: CF.bgSurface,
+    background: "transparent",
     border: `1px solid ${CF.borderSubtle}`,
     color: CF.textMuted,
-    padding: "5px 10px",
-    borderRadius: "6px",
+    padding: "6px 12px",
+    borderRadius: "9999px",
     cursor: "not-allowed",
     fontSize: "12px",
-    fontWeight: "500"
+    fontWeight: "500",
+    opacity: 0.55
   }
 };
 
@@ -328,7 +345,7 @@ export function CfStatusPill({ tone = "neutral", label, mono = false, style = {}
 }
 
 /**
- * Restrained monochrome / slate + single-orange category palette for bar segments & badges.
+ * Restrained monochrome / slate + calm blue category palette for bar segments & badges.
  */
 export const CF_CATEGORY_COLORS = {
   premium: CF.accent,
@@ -347,34 +364,34 @@ export function cfCategoryBadgeStyle(category) {
   return {
     display: "inline-flex",
     alignItems: "center",
-    padding: "2px 7px",
-    borderRadius: "4px",
+    padding: "3px 9px",
+    borderRadius: "9999px",
     fontSize: "10px",
     fontWeight: "600",
     textTransform: "uppercase",
     letterSpacing: "0.04em",
     background: isVip ? CF.accentBg : CF.bgElevated,
-    border: `1px solid ${isVip ? CF.accentBorder : CF.borderStrong}`,
+    border: `1px solid ${isVip ? CF.accentBorder : CF.borderSubtle}`,
     color: isVip ? CF.accent : CF.textSecondary,
     whiteSpace: "nowrap"
   };
 }
 
 /**
- * Cloudflare-style filter segmented tab button styling.
+ * Calm pill segmented tab button styling.
  */
 export function cfSegmentBtnStyle(active) {
   return {
-    padding: "6px 12px",
-    borderRadius: "6px",
+    padding: "7px 14px",
+    borderRadius: "9999px",
     fontSize: "12px",
     fontWeight: active ? "600" : "500",
     cursor: "pointer",
     border: "1px solid",
-    borderColor: active ? CF.accentBorder : CF.borderStrong,
-    background: active ? CF.accentBg : CF.bgElevated,
+    borderColor: active ? CF.accentBorder : "transparent",
+    background: active ? CF.accentBg : "transparent",
     color: active ? CF.accent : CF.textSecondary,
-    transition: "all 0.12s ease",
+    transition: `all 0.18s ${CF.ease}`,
     whiteSpace: "nowrap"
   };
 }

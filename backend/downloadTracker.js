@@ -188,6 +188,23 @@ export async function recordVideoDownload({
         [video.id]
       );
     }
+
+    // 3. Record download telemetry event in user_activity_events
+    try {
+      await pool.query(
+        `INSERT INTO user_activity_events
+          (user_id, event_type, event_category, target_type, target_id, category, metadata, source, country_code, device_type)
+         VALUES ($1, 'download', 'engagement', 'video', $2, $3, $4::jsonb, 'server', $5, $6)`,
+        [
+          currentUser.id || null,
+          video.message_id ? String(video.message_id) : String(video.id || ""),
+          video.category || "general",
+          JSON.stringify({ is_watermarked: Boolean(isWatermarked), uploader_username: uploaderUsername || null }),
+          clientInfo?.countryCode || null,
+          clientInfo?.deviceType || null
+        ]
+      );
+    } catch {}
   } catch (err) {
     console.error("⚠️ [DOWNLOAD-TRACKER] Error logging download:", err.message);
   }
@@ -199,13 +216,18 @@ export async function recordVideoDownload({
 export async function getAdminDownloadsData({
   page = 1,
   limit = 25,
+  maxLimit = 100,
+  includeStats = true,
   search = "",
   category = "all",
   timeframe = "all",
+  startDate = null,
+  endDate = null,
   device = "all"
 }) {
-  const offset = (Math.max(1, Number(page)) - 1) * Number(limit);
-  const safeLimit = Math.min(100, Math.max(1, Number(limit)));
+  const safeMax = Math.min(25000, Math.max(100, Number(maxLimit) || 100));
+  const safeLimit = Math.min(safeMax, Math.max(1, Number(limit) || 25));
+  const offset = (Math.max(1, Number(page)) - 1) * safeLimit;
 
   const whereConditions = ["1=1"];
   const queryParams = [];
@@ -237,13 +259,40 @@ export async function getAdminDownloadsData({
     whereConditions.push(`LOWER(vd.device_type) = $${queryParams.length}`);
   }
 
-  // Timeframe filter
-  if (timeframe === "today") {
-    whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '24 hours'");
-  } else if (timeframe === "7d") {
-    whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '7 days'");
-  } else if (timeframe === "30d") {
-    whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '30 days'");
+  // Timeframe & custom date-range filter
+  const parseBound = (val, isEnd) => {
+    if (!val) return null;
+    const str = String(val).trim();
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      const d = new Date(`${str}T${isEnd ? "23:59:59.999" : "00:00:00.000"}Z`);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+  const normStart = parseBound(startDate, false);
+  const normEnd = parseBound(endDate, true);
+  if (normStart || normEnd) {
+    if (normStart) {
+      queryParams.push(normStart);
+      whereConditions.push(`vd.downloaded_at >= $${queryParams.length}::timestamptz::timestamp`);
+    }
+    if (normEnd) {
+      queryParams.push(normEnd);
+      whereConditions.push(`vd.downloaded_at <= $${queryParams.length}::timestamptz::timestamp`);
+    }
+  } else {
+    const tf = String(timeframe || "all").trim().toLowerCase();
+    if (tf === "today" || tf === "daily" || tf === "24h" || tf === "1d") {
+      whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '24 hours'");
+    } else if (tf === "7d" || tf === "weekly") {
+      whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '7 days'");
+    } else if (tf === "30d" || tf === "monthly") {
+      whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '30 days'");
+    } else if (tf === "365d" || tf === "yearly" || tf === "1y") {
+      whereConditions.push("vd.downloaded_at >= NOW() - INTERVAL '365 days'");
+    }
   }
 
   const whereClause = whereConditions.join(" AND ");
@@ -356,6 +405,25 @@ export async function getAdminDownloadsData({
     ORDER BY count DESC
     LIMIT 8
   `;
+
+  if (!includeStats) {
+    const [listRes, countRes] = await Promise.all([
+      pool.query(listQuery, listParams),
+      pool.query(countQuery, queryParams)
+    ]);
+    const total = parseInt(countRes.rows[0]?.total || "0", 10);
+    const totalPages = Math.ceil(total / safeLimit);
+    return {
+      downloads: listRes.rows,
+      pagination: {
+        total,
+        page: Number(page),
+        limit: safeLimit,
+        totalPages: totalPages > 0 ? totalPages : 1
+      },
+      stats: null
+    };
+  }
 
   // Execute in parallel
   const [

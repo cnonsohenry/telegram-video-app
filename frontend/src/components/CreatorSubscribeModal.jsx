@@ -1,27 +1,55 @@
-import React, { useState, useEffect } from "react";
-import { 
-  X, CheckCircle2, ShieldCheck, Copy, QrCode, 
-  Loader2, Sparkles, ArrowLeft, Lock, Star, MessageCircle, AlertTriangle, ExternalLink
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import {
+  CheckCircle2, ShieldCheck, Loader2, ArrowLeft,
+  MessageCircle, Video, Plus, ArrowRight, Ban
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import StarStoreModal from "./StarStoreModal";
+import { StarMark, StarAmount } from "./StarEmblems";
 import { APP_CONFIG } from "../config";
-import { promptLogin, promptEmailVerification } from "../utils/toast";
+import { formatStars, starsToUsd, recommendBundleForShortfall } from "../utils/stars";
+import { promptLogin, promptEmailVerification, showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
-import { getNetworkBadge, getWalletDeepLink, getQrData, formatCountdown } from "../utils/cryptoHelpers";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 
-export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuccess }) {
+export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuccess, zIndex = 1000080 }) {
   const handleSafeClose = useModalHistory(true, onClose, "creatorSubscribe");
-  const [selectedCoin, setSelectedCoin] = useState(null);
-  const [generating, setGenerating] = useState(false);
-  const [cryptoDetails, setCryptoDetails] = useState(null);
-  const [copiedField, setCopiedField] = useState(null);
-  const [pollingStatus, setPollingStatus] = useState("listening"); // "listening" | "confirming" | "success"
-  const [countdown, setCountdown] = useState(1200); // 20 minutes
-  const [error, setError] = useState("");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 1024 : false
+  );
+  const scrollAreaRef = useRef(null);
+  useSmoothWheelScroll(scrollAreaRef, { enabled: isDesktop });
 
-  const rawPrice = Number(creator?.subscription_price || 0);
-  const priceUsd = rawPrice > 0 ? Math.max(2, rawPrice) : 10;
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth > 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const [balance, setBalance] = useState(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem("user") || "null");
+      return Number(u?.stars_balance || 0);
+    } catch (_) {
+      return 0;
+    }
+  });
+  const [loadingWallet, setLoadingWallet] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+  const [error, setError] = useState("");
+  const [showTopup, setShowTopup] = useState(false);
+
+  const cleanHandle = String(creator?.username || "").toLowerCase().replace(/^@/, "").trim();
+  const rawAvatarUrl = cleanHandle === "naijaxxx"
+    ? "/avatar.jpg?user_id=-1004344719694&v=canonical_v1"
+    : (creator?.avatar_url || (cleanHandle ? `/avatar.jpg?username=${encodeURIComponent(cleanHandle)}&v=2` : ""));
+  const creatorAvatarSrc = resolveAvatar(rawAvatarUrl, creator?.display_name || cleanHandle, creator?.id || cleanHandle);
+
+  const starPrice = Math.max(0, Math.round(Number(creator?.subscription_price || 0)));
+  const shortfall = Math.max(0, starPrice - balance);
+  const canAfford = balance >= starPrice;
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -30,860 +58,396 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
       onClose();
       return;
     }
-    const userStr = localStorage.getItem("user");
     try {
-      const u = userStr ? JSON.parse(userStr) : null;
+      const u = JSON.parse(localStorage.getItem("user") || "null");
       if (u && !u.email_verified && u.role !== "admin") {
         promptEmailVerification({ reason: "subscribe", email: u.email || "" });
         onClose();
+        return;
       }
     } catch (_) {}
+
+    fetch(`${APP_CONFIG.apiUrl}/api/stars/wallet`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.stars_balance === "number") {
+          setBalance(Number(data.stars_balance));
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingWallet(false));
   }, [onClose]);
 
-  // Background scroll lock handled cleanly by useModalHistory -> useScrollLock
-
-  // 20-minute countdown timer once invoice is generated
-  useEffect(() => {
-    let timer;
-    if (cryptoDetails && countdown > 0 && pollingStatus !== "success") {
-      timer = setInterval(() => {
-        setCountdown((prev) => Math.max(0, prev - 1));
-      }, 1000);
+  const handleConfirmSubscribe = async () => {
+    if (!canAfford) {
+      setShowTopup(true);
+      return;
     }
-    return () => clearInterval(timer);
-  }, [cryptoDetails, countdown, pollingStatus]);
-
-  // Continuous automatic blockchain polling (checks every 5 seconds)
-  useEffect(() => {
-    let pollInterval;
-    if (cryptoDetails?.order_id && pollingStatus !== "success") {
-      const checkStatus = async () => {
-        try {
-          const res = await fetch(`${APP_CONFIG.apiUrl}/api/crypto/status/${cryptoDetails.order_id}`);
-          const data = await res.json();
-
-          if (data.success) {
-            const st = String(data.status || "").toUpperCase();
-            if (st === "APPROVED" || st === "FINISHED" || st === "CONFIRMED") {
-              setPollingStatus("success");
-              clearInterval(pollInterval);
-              if (onSubscribeSuccess) {
-                onSubscribeSuccess();
-              }
-            } else if (st === "WAITING" || st === "CONFIRMING" || st === "SENDING") {
-              setPollingStatus("confirming");
-            }
-          }
-        } catch (err) {
-          console.error("Subscription crypto poll error:", err);
-        }
-      };
-
-      // Run immediately, then every 5 seconds
-      checkStatus();
-      pollInterval = setInterval(checkStatus, 5000);
-    }
-    return () => clearInterval(pollInterval);
-  }, [cryptoDetails, pollingStatus, onSubscribeSuccess]);
-
-  if (!localStorage.getItem("token")) {
-    return null;
-  }
-
-  const handleSelectCoin = async (coinId) => {
-    setSelectedCoin(coinId);
-    setGenerating(true);
+    setSubmitting(true);
     setError("");
-    setCountdown(1200);
-    setPollingStatus("listening");
-
     try {
       const token = localStorage.getItem("token");
-      if (!token) {
-        throw new Error("Please log in to subscribe to this creator.");
-      }
-
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/crypto/create`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/stars/spend/creator-sub`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({
-          amount_usd: priceUsd,
-          crypto_currency: coinId,
-          payment_type: "creator_sub",
-          creator_username: creator.username
-        })
+        body: JSON.stringify({ creator_username: creator?.username })
       });
-
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to initialize crypto payment");
+      if (res.status === 402 && data.code === "INSUFFICIENT_STARS") {
+        setBalance(Number(data.current_balance || 0));
+        setShowTopup(true);
+        return;
       }
-
-      setCryptoDetails(data);
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Could not unlock creator VIP");
+      }
+      setBalance(Number(data.stars_balance ?? balance - starPrice));
+      setUnlocked(true);
+      window.dispatchEvent(new CustomEvent("refreshUser"));
+      showToast(`Membership active for @${creator?.username}.`, "success");
+      if (onSubscribeSuccess) onSubscribeSuccess();
     } catch (err) {
-      setError(err.message || "Failed to create payment session");
-      setSelectedCoin(null);
+      setError(err.message || "Failed to unlock VIP");
     } finally {
-      setGenerating(false);
+      setSubmitting(false);
     }
   };
 
-  const copyToClipboard = (text, field) => {
-    if (!text) return;
-    navigator.clipboard.writeText(String(text));
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2500);
-  };
+  if (showTopup) {
+    const rec = recommendBundleForShortfall(shortfall || starPrice);
+    return (
+      <StarStoreModal
+        onClose={() => setShowTopup(false)}
+        shortfall={shortfall}
+        recommendedBundleId={rec.id}
+        onSuccess={(newBal) => {
+          setBalance(Number(newBal || 0));
+          setShowTopup(false);
+        }}
+        zIndex={zIndex + 10}
+      />
+    );
+  }
 
-  const networkInfo = cryptoDetails ? getNetworkBadge(cryptoDetails.pay_currency) : null;
-  const walletDeepLink = cryptoDetails ? getWalletDeepLink(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount) : "#";
-  const qrData = cryptoDetails ? getQrData(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount) : "";
-
-  return (
-    <div style={fullscreenContainerStyle}>
-      {/* Instagram-style Top Navigation Bar */}
-      <div style={topNavStyle}>
-        <button 
-          onClick={() => {
-            if (cryptoDetails && pollingStatus !== "success") {
-              setCryptoDetails(null);
-              setSelectedCoin(null);
-              setError("");
-            } else {
-              handleSafeClose();
-            }
-          }} 
-          style={navBackBtnStyle}
-          aria-label="Back"
-        >
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+  return createPortal(
+    <div style={{ ...overlayStyle, zIndex }}>
+      <header style={topNavStyle}>
+        <button onClick={handleSafeClose} style={backBtnStyle} aria-label="Back">
+          <ArrowLeft size={22} color="#f4f4f5" strokeWidth={2.2} />
         </button>
-
-        <div style={{ textAlign: "center", flex: 1 }}>
-          <span style={topNavTitleStyle}>
-            VIP Pass: @{creator?.username || "creator"}
-          </span>
+        <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f4f4f5" }}>
+          VIP Membership
         </div>
+        <button type="button" onClick={() => setShowTopup(true)} style={walletChipStyle} title="Open Stars Balance">
+          <StarMark size={12} />
+          <span>{loadingWallet ? "—" : formatStars(balance)}</span>
+          <Plus size={12} color="#a1a1aa" />
+        </button>
+      </header>
 
-        <div style={{ width: "48px" }} />
-      </div>
-
-      <div style={scrollAreaStyle}>
-        <div style={innerContentStyle}>
-          
-          {/* STATE 1: SUCCESS CELEBRATION */}
-          {pollingStatus === "success" ? (
-            <div style={successContainerStyle}>
-              <div style={successIconStyle}>
-                <Sparkles size={40} color="#f43f5e" />
+      <div ref={scrollAreaRef} style={scrollAreaStyle}>
+        <div style={contentMaxStyle}>
+          {unlocked ? (
+            <div style={successCardStyle}>
+              <div style={successCircleStyle}>
+                <CheckCircle2 size={32} color="#10b981" strokeWidth={2.1} />
               </div>
-              <h3 style={successTitleStyle}>VIP Access Activated!</h3>
-              <p style={successSubStyle}>
-                You now have 30 days of VIP access to <b>@{creator?.username}</b>'s exclusive drops, full videos, and direct messages.
+              <h2 style={{ margin: "0 0 6px", fontSize: "20px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.02em" }}>
+                Membership Active
+              </h2>
+              <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa", lineHeight: 1.55 }}>
+                All private releases and direct messages with{" "}
+                <strong style={{ color: "#f4f4f5" }}>@{creator?.username}</strong> are unlocked for 30 days.
               </p>
-              <div style={successCreatorCardStyle}>
-                <img 
-                  src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                  alt={creator?.display_name} 
-                  loading="eager"
-                  decoding="async"
-                  style={{ width: "48px", height: "48px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#27272a" }}
-                  onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
-                />
-                <div>
-                  <div style={{ fontWeight: "800", color: "#d4d4d8", fontSize: "14px" }}>
-                    {creator?.display_name || creator?.username}
-                  </div>
-                  <div style={{ fontSize: "12px", color: "#f43f5e", fontWeight: "700" }}>
-                    Active VIP Subscriber ✓
-                  </div>
-                </div>
-              </div>
-              <button onClick={handleSafeClose} style={doneBtnStyle}>
-                Start Watching VIP Content
+              <button type="button" onClick={handleSafeClose} style={primaryActionBtnStyle}>
+                Start Watching
               </button>
             </div>
-          ) : cryptoDetails ? (
-            /* STATE 2: HIGH-CONVERTING CRYPTO CHECKOUT INVOICE */
-            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              {error && <div style={errorBannerStyle}>{error}</div>}
-
-              {/* Creator Summary Pill */}
-              <div style={invoiceHeaderCard}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <img 
-                    src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                    alt={creator?.display_name}
-                    loading="eager"
-                    decoding="async"
-                    style={creatorSmallAvatarStyle}
-                    onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
-                  />
-                  <div>
-                    <div style={{ fontSize: "11px", color: "#8e8e93", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Subscribing to
-                    </div>
-                    <div style={{ fontSize: "14px", fontWeight: "800", color: "#d4d4d8" }}>
-                      @{creator?.username}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <span style={{ fontSize: "10px", color: "#8e8e93", fontWeight: "700" }}>30-DAY PASS</span>
-                  <div style={{ fontSize: "16px", fontWeight: "900", color: "#f43f5e" }}>
-                    ${priceUsd} USD
-                  </div>
-                </div>
-              </div>
-
-              {/* Network Safety Badge */}
-              {networkInfo && (
-                <div style={{ ...networkAlertStyle, backgroundColor: networkInfo.bg, borderColor: `${networkInfo.color}33` }}>
-                  <AlertTriangle size={15} color={networkInfo.color} style={{ flexShrink: 0, marginTop: "1px" }} />
-                  <span style={{ color: "#f4f4f5", fontSize: "12px", lineHeight: "1.4" }}>
-                    {networkInfo.warning}
-                  </span>
-                </div>
-              )}
-
-              {/* Transfer Details Card */}
-              <div style={transferDetailsBox}>
-                {/* Exact Amount */}
-                <div style={transferRowStyle}>
-                  <div>
-                    <span style={transferLabelStyle}>EXACT AMOUNT TO SEND</span>
-                    <div style={transferAmountStyle}>
-                      {cryptoDetails.pay_amount}{" "}
-                      <span style={{ color: "#f7931a", fontSize: "14px", fontWeight: "800" }}>
-                        {cryptoDetails.pay_currency?.toUpperCase()}
-                      </span>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => copyToClipboard(String(cryptoDetails.pay_amount), "amount")}
-                    style={copiedField === "amount" ? copyBtnSuccessStyle : copyBtnStyle}
-                    title="Copy amount"
-                  >
-                    {copiedField === "amount" ? (
-                      <>
-                        <CheckCircle2 size={14} color="#10b981" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#10b981" }}>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={14} color="#f4f4f5" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5" }}>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Deposit Address */}
-                <div style={{ ...transferRowStyle, borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "14px", marginTop: "14px" }}>
-                  <div style={{ overflow: "hidden", paddingRight: "10px", flex: 1 }}>
-                    <span style={transferLabelStyle}>DEPOSIT WALLET ADDRESS</span>
-                    <div style={walletAddressStyle}>
-                      {cryptoDetails.pay_address}
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => copyToClipboard(cryptoDetails.pay_address, "address")}
-                    style={copiedField === "address" ? copyBtnSuccessStyle : copyBtnStyle}
-                    title="Copy wallet address"
-                  >
-                    {copiedField === "address" ? (
-                      <>
-                        <CheckCircle2 size={14} color="#10b981" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#10b981" }}>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={14} color="#f4f4f5" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5" }}>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {/* 1-Tap "Open in Wallet" Button */}
-              {walletDeepLink !== "#" && (
-                <a 
-                  href={walletDeepLink} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  style={openWalletBtnStyle}
-                >
-                  <ExternalLink size={16} color="#a1a1aa" />
-                  <span>Open in Crypto Wallet App</span>
-                </a>
-              )}
-
-              {/* High-Resolution 220px QR Code */}
-              <div style={qrCardStyle}>
-                <div style={qrFrameStyle}>
-                  <img 
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(qrData)}&bgcolor=ffffff`} 
-                    alt="Deposit QR Code"
-                    style={qrImageStyle}
-                  />
-                </div>
-                <span style={qrCaptionStyle}>
-                  Point any phone camera or wallet scanner at this code to pay
-                </span>
-              </div>
-
-              {/* Live Blockchain Radar Status (No Manual Button Needed) */}
-              <div style={radarContainerStyle}>
-                <div style={pollingStatus === "confirming" ? radarSpinnerStyle : radarDotGlowStyle}>
-                  {pollingStatus === "confirming" ? (
-                    <Loader2 size={18} color="#f59e0b" className="animate-spin" />
-                  ) : (
-                    <div style={radarDotStyle} />
-                  )}
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={radarTitleStyle}>
-                    {pollingStatus === "confirming"
-                      ? "Payment Detected! Confirming on blockchain..."
-                      : "Live: Listening for blockchain deposit..."}
-                  </div>
-                  <div style={radarSubtitleStyle}>
-                    Rate locked for <b>{formatCountdown(countdown)}</b> • Activates automatically upon 1 confirmation
-                  </div>
-                </div>
-              </div>
-
-              <div style={securityRowStyle}>
-                <ShieldCheck size={14} color="#10b981" />
-                <span>Automated instant activation • Verified 256-bit checkout</span>
-              </div>
-            </div>
           ) : (
-            /* STATE 3: CREATOR OVERVIEW & COIN SELECTION */
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              {error && <div style={errorBannerStyle}>{error}</div>}
-
-              {/* Creator Card */}
-              <div style={creatorBannerCardStyle}>
-                <img 
-                  src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                  alt={creator?.display_name} 
-                  loading="eager"
-                  decoding="async"
-                  style={creatorProfileAvatarStyle}
-                  onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
+            <>
+              <div style={creatorHeroCardStyle}>
+                <img
+                  src={creatorAvatarSrc}
+                  alt={creator?.display_name || creator?.username || "Creator"}
+                  crossOrigin="anonymous"
+                  referrerPolicy="no-referrer-when-downgrade"
+                  onError={(e) => handleAvatarError(e, creator?.display_name || cleanHandle, creator?.id || cleanHandle)}
+                  style={heroAvatarStyle}
                 />
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={creatorNameStyle}>{creator?.display_name || creator?.username}</span>
-                    <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                    <span style={{ fontSize: "16.5px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.01em" }}>
+                      {creator?.display_name || `@${creator?.username}`}
+                    </span>
+                    {creator?.is_verified && <TwitterVerifiedBadge size={15} />}
                   </div>
-                  <span style={creatorMetaStyle}>@{creator?.username}</span>
-                  <div style={priceTagStyle}>
-                    ${priceUsd}/mo
+                  <div style={{ fontSize: "12.5px", color: "#71717a", marginTop: "2px" }}>@{creator?.username}</div>
+                  <div style={priceBadgeStyle}>
+                    <StarAmount amount={starPrice} size={12} suffix=" Stars / 30 days" style={{ color: "#f4f4f5", fontWeight: "700" }} />
+                    <span style={{ color: "#71717a", fontWeight: "500" }}>({starsToUsd(starPrice)})</span>
                   </div>
                 </div>
               </div>
 
-              {/* Perks List */}
-              <div style={perksContainerStyle}>
-                <div style={perkItemStyle}>
-                  <ShieldCheck size={16} color="#00aff0" />
-                  <span>100% Ad-Free VIP experience across all creator content</span>
+              <div style={perksCardStyle}>
+                <div style={perkTitleStyle}>MEMBERSHIP BENEFITS</div>
+                <div style={perkRowStyle}>
+                  <Video size={15} color="#a1a1aa" />
+                  <span>Full library of creator VIP releases</span>
                 </div>
-                <div style={perkItemStyle}>
-                  <Lock size={16} color="#00aff0" />
-                  <span>Full access to private photos, drops, and uncensored full videos</span>
+                <div style={perkRowStyle}>
+                  <MessageCircle size={15} color="#a1a1aa" />
+                  <span>Direct 1-on-1 messaging access</span>
                 </div>
-                <div style={perkItemStyle}>
-                  <MessageCircle size={16} color="#00aff0" />
-                  <span>Priority DM chat access with @{creator?.username}</span>
-                </div>
-                <div style={perkItemStyle}>
-                  <Star size={16} color="#00aff0" />
-                  <span>VIP badge on comments and instant Telegram leak updates</span>
+                <div style={perkRowStyle}>
+                  <Ban size={15} color="#a1a1aa" />
+                  <span>Zero ads during creator playback</span>
                 </div>
               </div>
 
-              {/* Cryptocurrency Grid */}
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <span style={selectCoinLabelStyle}>Choose Cryptocurrency to Pay</span>
+              <div style={walletBreakdownStyle}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "13px" }}>
+                  <span style={{ color: "#a1a1aa" }}>30-Day Pass</span>
+                  <StarAmount amount={starPrice} size={12} suffix=" Stars" style={{ color: "#f4f4f5", fontWeight: "700" }} />
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "13px", marginTop: "10px" }}>
+                  <span style={{ color: "#a1a1aa" }}>Your Balance</span>
+                  <StarAmount
+                    amount={balance}
+                    size={12}
+                    suffix=" Stars"
+                    style={{ color: canAfford ? "#34d399" : "#f4f4f5", fontWeight: "700" }}
+                  />
+                </div>
+              </div>
 
-                {generating ? (
-                  <div style={loaderBoxStyle}>
-                    <Loader2 size={32} color="#f7931a" className="animate-spin" />
-                    <span style={{ fontSize: "13px", color: "#d4d4d8", fontWeight: "700", marginTop: "10px" }}>
-                      Generating Secure Deposit Wallet...
-                    </span>
-                    <span style={{ fontSize: "11px", color: "#8e8e93", marginTop: "4px" }}>
-                      Fetching real-time exchange rates
-                    </span>
-                  </div>
+              {error && <div style={errorStyle}>{error}</div>}
+
+              <button
+                type="button"
+                className="nhm-tactile"
+                disabled={submitting}
+                onClick={handleConfirmSubscribe}
+                style={primaryActionBtnStyle}
+              >
+                {submitting ? (
+                  <Loader2 size={17} className="spin" />
+                ) : canAfford ? (
+                  <>
+                    <span>Unlock Membership ·</span>
+                    <StarAmount amount={starPrice} size={14} tone="mono" />
+                  </>
                 ) : (
-                  <div style={cryptoGridStyle}>
-                    {APP_CONFIG.cryptoOptions.map((coin) => (
-                      <button
-                        key={coin.id}
-                        type="button"
-                        onClick={() => handleSelectCoin(coin.id)}
-                        style={{
-                          ...cryptoBtnStyle,
-                          gridColumn: coin.span === 2 ? "span 2" : "auto"
-                        }}
-                      >
-                        <span>{coin.label}</span>
-                        <span style={cryptoCoinBadgeStyle}>{coin.badge || "CRYPTO"}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <>
+                    <span>Add {formatStars(shortfall)} Stars to Unlock</span>
+                    <ArrowRight size={15} />
+                  </>
                 )}
-              </div>
+              </button>
 
-              {/* Guarantee Footer */}
-              <div style={guaranteeRowStyle}>
-                <ShieldCheck size={16} color="#10b981" />
-                <span>Instant blockchain activation • 256-bit secure checkout</span>
+              <div style={footerNoteStyle}>
+                <ShieldCheck size={13} color="#71717a" />
+                <span>30-day access · One-time charge, no auto-renewal</span>
               </div>
-            </div>
+            </>
           )}
-
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
-// 🖌 Styles
-const fullscreenContainerStyle = {
+const overlayStyle = {
   position: "fixed",
   inset: 0,
-  height: "100dvh",
-  minHeight: "100%",
-  zIndex: 1000085,
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   display: "flex",
   flexDirection: "column",
-  overflow: "hidden",
-  overscrollBehavior: "contain",
-  touchAction: "pan-y"
+  color: "#f4f4f5",
+  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+  animation: "nhmCommentFadeIn 0.2s ease-out"
 };
 
 const topNavStyle = {
-  height: "50px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "0 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  backgroundColor: "#09090b",
-  position: "sticky",
-  top: 0,
-  zIndex: 50,
-  flexShrink: 0
+  padding: "8px 12px",
+  borderBottom: "none",
+  backgroundColor: "rgba(10, 11, 13, 0.88)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)"
 };
 
-const navBackBtnStyle = {
+const backBtnStyle = {
   background: "none",
   border: "none",
-  color: "#d4d4d8",
-  cursor: "pointer",
-  padding: 0,
   minWidth: "48px",
-  minHeight: "48px",
-  width: "48px",
   height: "48px",
+  borderRadius: "9999px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  margin: "0 0 0 -10px",
-  WebkitTapHighlightColor: "transparent"
+  cursor: "pointer"
 };
 
-const topNavTitleStyle = {
-  fontSize: "16px",
+const walletChipStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "7px 12px",
+  fontSize: "12px",
   fontWeight: "700",
-  color: "#d4d4d8",
-  letterSpacing: "0.2px"
+  fontVariantNumeric: "tabular-nums",
+  color: "#f4f4f5",
+  cursor: "pointer"
 };
 
 const scrollAreaStyle = {
   flex: 1,
-  minHeight: 0,
   overflowY: "auto",
-  overflowX: "hidden",
-  overscrollBehavior: "contain",
-  overscrollBehaviorY: "contain",
   WebkitOverflowScrolling: "touch",
-  touchAction: "pan-y",
+  overscrollBehaviorY: "contain",
+  padding: "14px 14px 36px"
+};
+
+const contentMaxStyle = {
+  maxWidth: "440px",
+  margin: "0 auto",
   display: "flex",
   flexDirection: "column",
-  alignItems: "center",
-  padding: "16px 16px 40px",
-  boxSizing: "border-box"
-};
-
-const innerContentStyle = {
-  width: "100%",
-  maxWidth: "460px",
-  display: "flex",
-  flexDirection: "column"
-};
-
-const creatorBannerCardStyle = {
-  display: "flex",
-  alignItems: "center",
   gap: "14px",
-  padding: "14px 16px",
-  background: "#18181b",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
+  animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
 };
 
-const creatorProfileAvatarStyle = {
-  width: "56px",
-  height: "56px",
+const creatorHeroCardStyle = {
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  padding: "18px",
+  display: "flex",
+  alignItems: "center",
+  gap: "14px"
+};
+
+const heroAvatarStyle = {
+  width: "60px",
+  height: "60px",
   borderRadius: "50%",
   objectFit: "cover",
-  border: "2px solid #00aff0",
-  backgroundColor: "#27272a"
-};
-
-const creatorNameStyle = { fontWeight: "800", fontSize: "15px", color: "#d4d4d8" };
-const creatorMetaStyle = { fontSize: "12px", color: "#8e8e93", display: "block", marginTop: "2px" };
-const priceTagStyle = { fontSize: "15px", fontWeight: "900", color: "#f43f5e", marginTop: "4px" };
-
-const perksContainerStyle = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "8px",
-  background: "rgba(0, 175, 240, 0.06)",
-  border: "1px solid rgba(0, 175, 240, 0.15)",
-  borderRadius: "14px",
-  padding: "12px 14px"
-};
-
-const perkItemStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "10px",
-  fontSize: "12px",
-  color: "#d1d1d6",
-  lineHeight: "1.4"
-};
-
-const selectCoinLabelStyle = {
-  fontSize: "13px",
-  fontWeight: "800",
-  color: "#d4d4d8",
-  marginBottom: "4px"
-};
-
-const cryptoGridStyle = {
-  display: "grid",
-  gridTemplateColumns: "1fr 1fr",
-  gap: "10px"
-};
-
-const cryptoBtnStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  width: "100%",
-  padding: "12px 14px",
-  borderRadius: "12px",
-  background: "#202024",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#f4f4f5",
-  fontSize: "13px",
-  fontWeight: "700",
-  cursor: "pointer",
-  transition: "all 0.15s ease",
-  boxSizing: "border-box"
-};
-
-const cryptoCoinBadgeStyle = {
-  fontSize: "10px",
-  fontWeight: "800",
-  letterSpacing: "0.5px",
-  padding: "3px 6px",
-  borderRadius: "6px",
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  color: "#a1a1aa"
-};
-
-const loaderBoxStyle = {
-  padding: "36px 16px",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  background: "#18181b",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
-};
-
-const guaranteeRowStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "8px",
-  fontSize: "11px",
-  color: "#8e8e93",
-  paddingTop: "6px"
-};
-
-const invoiceHeaderCard = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  padding: "12px 16px",
-  background: "#18181b",
-  borderRadius: "14px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
-};
-
-const creatorSmallAvatarStyle = {
-  width: "36px",
-  height: "36px",
-  borderRadius: "50%",
-  objectFit: "cover",
-  border: "1.5px solid #00aff0",
-  backgroundColor: "#27272a"
-};
-
-const networkAlertStyle = {
-  display: "flex",
-  alignItems: "flex-start",
-  gap: "8px",
-  padding: "10px 14px",
-  borderRadius: "12px",
-  border: "1px solid"
-};
-
-const transferDetailsBox = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "16px",
-  padding: "16px"
-};
-
-const transferRowStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center"
-};
-
-const transferLabelStyle = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "#a1a1aa",
-  letterSpacing: "0.5px"
-};
-
-const transferAmountStyle = {
-  fontSize: "20px",
-  fontWeight: "900",
-  color: "#d4d4d8",
-  marginTop: "2px"
-};
-
-const walletAddressStyle = {
-  fontSize: "12px",
-  color: "#d4d4d8",
-  fontFamily: "monospace",
-  wordBreak: "break-all",
-  marginTop: "4px",
-  lineHeight: "1.4"
-};
-
-const copyBtnStyle = {
-  background: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  borderRadius: "10px",
-  padding: "8px 14px",
-  cursor: "pointer",
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
   flexShrink: 0,
-  transition: "all 0.15s ease"
+  backgroundColor: "#16181e",
+  border: "none"
 };
 
-const copyBtnSuccessStyle = {
-  background: "rgba(16, 185, 129, 0.15)",
-  border: "1px solid rgba(16, 185, 129, 0.35)",
-  borderRadius: "10px",
-  padding: "8px 14px",
-  cursor: "pointer",
-  display: "flex",
+const priceBadgeStyle = {
+  display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  flexShrink: 0
+  marginTop: "8px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "5px 11px",
+  fontSize: "12px"
 };
 
-const openWalletBtnStyle = {
+const perksCardStyle = {
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  padding: "18px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "12px"
+};
+
+const perkTitleStyle = {
+  fontSize: "10.5px",
+  fontWeight: "700",
+  letterSpacing: "0.08em",
+  color: "#71717a"
+};
+
+const perkRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "10px",
+  fontSize: "13px",
+  color: "#d4d4d8",
+  fontWeight: "500"
+};
+
+const walletBreakdownStyle = {
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  padding: "16px 18px"
+};
+
+const primaryActionBtnStyle = {
+  width: "100%",
+  padding: "14px 20px",
+  borderRadius: "9999px",
+  border: "none",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
+  fontSize: "14px",
+  fontWeight: "700",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: "8px",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  color: "#f4f4f5",
-  borderRadius: "12px",
-  padding: "12px 16px",
-  fontSize: "13px",
-  fontWeight: "700",
-  textDecoration: "none",
-  boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
-  transition: "all 0.15s ease"
+  gap: "6px",
+  cursor: "pointer",
+  transition: "background-color 0.18s ease, transform 0.16s ease"
 };
 
-const qrCardStyle = {
+const successCardStyle = {
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  padding: "28px 18px",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  gap: "10px",
-  padding: "16px",
-  background: "#18181b",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
-};
-
-const qrFrameStyle = {
-  padding: "10px",
-  background: "#ffffff",
-  borderRadius: "16px",
-  boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
-  display: "inline-block"
-};
-
-const qrImageStyle = {
-  width: "220px",
-  height: "220px",
-  display: "block"
-};
-
-const qrCaptionStyle = {
-  fontSize: "11px",
-  color: "#a1a1aa",
   textAlign: "center"
 };
 
-const radarContainerStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "12px",
-  padding: "14px 16px",
-  background: "rgba(16, 185, 129, 0.06)",
-  border: "1px solid rgba(16, 185, 129, 0.2)",
-  borderRadius: "14px"
-};
-
-const radarDotGlowStyle = {
-  width: "24px",
-  height: "24px",
+const successCircleStyle = {
+  width: "56px",
+  height: "56px",
   borderRadius: "50%",
-  background: "rgba(16, 185, 129, 0.2)",
+  backgroundColor: "rgba(16,185,129,0.12)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  flexShrink: 0
+  marginBottom: "14px"
 };
 
-const radarDotStyle = {
-  width: "10px",
-  height: "10px",
-  borderRadius: "50%",
-  backgroundColor: "#10b981",
-  boxShadow: "0 0 10px #10b981"
+const errorStyle = {
+  padding: "11px 14px",
+  borderRadius: "14px",
+  backgroundColor: "rgba(239,68,68,0.12)",
+  border: "none",
+  color: "#fca5a5",
+  fontSize: "12px"
 };
 
-const radarSpinnerStyle = {
-  width: "24px",
-  height: "24px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  flexShrink: 0
-};
-
-const radarTitleStyle = {
-  fontSize: "13px",
-  fontWeight: "800",
-  color: "#f4f4f5"
-};
-
-const radarSubtitleStyle = {
-  fontSize: "11px",
-  color: "#a1a1aa",
-  marginTop: "2px"
-};
-
-const securityRowStyle = {
+const footerNoteStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "6px",
   fontSize: "11px",
   color: "#71717a"
-};
-
-const successContainerStyle = {
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  textAlign: "center",
-  padding: "20px 10px"
-};
-
-const successIconStyle = {
-  width: "72px",
-  height: "72px",
-  borderRadius: "50%",
-  background: "rgba(225, 29, 72, 0.15)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  marginBottom: "16px"
-};
-
-const successTitleStyle = { margin: "0 0 8px 0", fontSize: "20px", fontWeight: "900", color: "#d4d4d8" };
-const successSubStyle = { margin: "0 0 20px 0", fontSize: "13px", color: "#8e8e93", lineHeight: "1.5", maxWidth: "360px" };
-
-const successCreatorCardStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "12px",
-  background: "#1a1a1d",
-  border: "1px solid rgba(225, 29, 72, 0.3)",
-  borderRadius: "14px",
-  padding: "12px 18px",
-  marginBottom: "24px"
-};
-
-const doneBtnStyle = {
-  width: "100%",
-  background: "#e11d48",
-  color: "#d4d4d8",
-  border: "none",
-  borderRadius: "14px",
-  padding: "14px",
-  fontWeight: "800",
-  fontSize: "14px",
-  cursor: "pointer",
-  boxShadow: "0 6px 18px rgba(225, 29, 72, 0.3)"
-};
-
-const errorBannerStyle = {
-  padding: "10px 14px",
-  backgroundColor: "rgba(255, 59, 48, 0.15)",
-  border: "1px solid rgba(255, 59, 48, 0.3)",
-  borderRadius: "12px",
-  color: "#ff3b30",
-  fontSize: "12px"
 };

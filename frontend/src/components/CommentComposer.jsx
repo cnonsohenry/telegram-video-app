@@ -61,7 +61,7 @@ export default function CommentComposer({ video, onClose, onSuccess }) {
           onTouchStart={e => e.preventDefault()}
           style={{...commentSendBtnStyle, opacity: !newComment.trim() ? 0.5 : 1}}
         >
-          {isPosting ? <Loader2 size={20} className="animate-spin" /> : <Send size={18} />}
+          {isPosting ? <Loader2 size={22} className="animate-spin" /> : <Send size={21} />}
         </button>
       </form>
       <style>{`
@@ -82,19 +82,19 @@ const composerBackdropStyle = {
 
 const composerWrapperStyle = { 
   position: "fixed", bottom: 0, left: 0, right: 0,
-  padding: "15px 20px", background: "#1c1c1e", borderTop: "1px solid #333", 
+  padding: "12px 16px", background: "#0e0f13", borderTop: "none",
   display: "flex", gap: "10px", alignItems: "center", 
-  paddingBottom: "env(safe-area-inset-bottom, 15px)",
-  boxShadow: "0 -4px 20px rgba(0,0,0,0.5)"
+  paddingBottom: "env(safe-area-inset-bottom, 14px)",
+  boxShadow: "0 -12px 36px rgba(0,0,0,0.72)"
 };
 
 const composerInputStyle = { 
-  flex: 1, background: "#2c2c2e", border: "none", borderRadius: "20px", 
-  padding: "12px 20px", color: "#c4c4c8", fontSize: "15px", outline: "none" 
+  flex: 1, minHeight: "48px", background: "#16181e", border: "none", borderRadius: "9999px", 
+  padding: "13px 18px", color: "#f4f4f5", fontSize: "15.5px", outline: "none", boxSizing: "border-box" 
 };
 
 const commentSendBtnStyle = { 
-  background: "var(--primary-color)", border: "none", width: "42px", height: "42px", 
+  background: "#f3f4f6", border: "none", width: "48px", height: "48px", 
   borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", 
-  color: "#d4d4d8", cursor: "pointer", transition: "opacity 0.2s ease", flexShrink: 0
+  color: "#0a0b0d", cursor: "pointer", transition: "opacity 0.2s ease", flexShrink: 0
 };

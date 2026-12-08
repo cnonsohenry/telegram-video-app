@@ -8,6 +8,7 @@ import {
 // 🟢 IMPORT YOUR CENTRAL CONFIG & UTILITIES
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
+import { safePlay } from "../utils/mediaFallback";
 import { CF, cfStyles, cfSegmentBtnStyle } from "./adminTheme";
 
 // Preset Creators & Channels aligned with forwarder tasks
@@ -56,26 +57,26 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
           width: "100%",
           boxSizing: "border-box",
           background: CF.bgElevated,
-          border: isOpen ? `1px solid ${CF.accent}` : `1px solid ${CF.borderStrong}`,
-          borderRadius: "6px",
-          padding: "9px 12px",
+          border: isOpen ? `1px solid ${CF.accent}` : `1px solid ${CF.borderSubtle}`,
+          borderRadius: "14px",
+          padding: "10px 14px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
           color: CF.textPrimary,
-          transition: "border-color 0.15s ease",
+          transition: `border-color 0.18s ${CF.ease}`,
           textAlign: "left",
           outline: "none"
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, overflow: "hidden" }}>
           <div style={{
-            width: "30px",
-            height: "30px",
-            borderRadius: "6px",
+            width: "32px",
+            height: "32px",
+            borderRadius: "50%",
             background: selectedKey === "custom" ? CF.accentBg : CF.bgSurface,
-            border: selectedKey === "custom" ? `1px solid ${CF.accentBorder}` : `1px solid ${CF.borderStrong}`,
+            border: selectedKey === "custom" ? `1px solid ${CF.accentBorder}` : `1px solid ${CF.borderSubtle}`,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -114,8 +115,8 @@ function CreatorDropdown({ creators, selectedKey, onSelect }) {
           zIndex: 1000,
           background: CF.bgSurface,
           border: `1px solid ${CF.borderStrong}`,
-          borderRadius: "8px",
-          boxShadow: "0 16px 36px rgba(0,0,0,0.8)",
+          borderRadius: "16px",
+          boxShadow: "0 20px 50px rgba(0,0,0,0.65)",
           overflow: "hidden",
           animation: "dropdownFadeIn 0.15s ease-out"
         }}>
@@ -335,8 +336,8 @@ function TelegramDestDropdown({ destinations, selectedDestId, onSelect }) {
           zIndex: 1000,
           background: CF.bgSurface,
           border: `1px solid ${CF.borderStrong}`,
-          borderRadius: "8px",
-          boxShadow: "0 16px 36px rgba(0,0,0,0.8)",
+          borderRadius: "16px",
+          boxShadow: "0 20px 50px rgba(0,0,0,0.65)",
           padding: "6px",
           maxHeight: "220px",
           overflowY: "auto",
@@ -648,7 +649,7 @@ export default function AdminUpload({ onClose }) {
     } else {
       const { start } = getTrimRange();
       videoEl.currentTime = start;
-      videoEl.play().catch(() => {});
+      safePlay(videoEl);
       setIsPlayingPreview(true);
     }
   };
@@ -1174,9 +1175,9 @@ export default function AdminUpload({ onClose }) {
           {isCustomCreator && (
             <div style={{
               background: CF.bgSurface,
-              border: `1px solid ${CF.borderStrong}`,
-              borderRadius: "6px",
-              padding: "14px",
+              border: `1px solid ${CF.borderSubtle}`,
+              borderRadius: "14px",
+              padding: "16px",
               display: "flex",
               flexDirection: "column",
               gap: "12px"
@@ -1282,7 +1283,7 @@ export default function AdminUpload({ onClose }) {
               gap: "6px",
               background: CF.bgSurface,
               border: `1px solid ${CF.borderSubtle}`,
-              borderRadius: "6px",
+              borderRadius: "9999px",
               padding: "4px"
             }}>
               <button
@@ -1331,7 +1332,7 @@ export default function AdminUpload({ onClose }) {
               gap: "6px",
               background: CF.bgSurface,
               border: `1px solid ${CF.borderSubtle}`,
-              borderRadius: "6px",
+              borderRadius: "9999px",
               padding: "4px"
             }}>
               <button
@@ -1371,8 +1372,8 @@ export default function AdminUpload({ onClose }) {
           <div style={{
             background: CF.bgSurface,
             border: `1px solid ${CF.borderSubtle}`,
-            borderRadius: "6px",
-            padding: "14px",
+            borderRadius: "16px",
+            padding: "16px",
             display: "flex",
             flexDirection: "column",
             gap: "12px",
@@ -1805,13 +1806,15 @@ const fullscreenContainerStyle = {
 };
 
 const topNavStyle = {
-  height: "52px",
+  height: "54px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   padding: "0 16px",
   borderBottom: `1px solid ${CF.borderSubtle}`,
-  backgroundColor: CF.bgSurface,
+  backgroundColor: CF.bgGlass,
+  backdropFilter: "blur(18px)",
+  WebkitBackdropFilter: "blur(18px)",
   position: "sticky",
   top: 0,
   zIndex: 50,
@@ -1859,11 +1862,11 @@ const innerContentStyle = {
   flexDirection: "column"
 };
 
-const tabsContainerStyle = { display: "flex", gap: "4px", marginBottom: "20px", background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, padding: "4px", borderRadius: "6px" };
-const tabStyle = { flex: 1, padding: "7px 4px", borderRadius: "4px", fontSize: "12px", cursor: "pointer", transition: "all 0.12s ease" };
+const tabsContainerStyle = { display: "flex", gap: "4px", marginBottom: "20px", background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, padding: "4px", borderRadius: "9999px" };
+const tabStyle = { flex: 1, padding: "8px 6px", borderRadius: "9999px", fontSize: "12px", cursor: "pointer", transition: `all 0.18s ${CF.ease}` };
 const formStyle = { display: "flex", flexDirection: "column", gap: "18px" };
 const inputGroupStyle = { display: "flex", flexDirection: "column", gap: "6px" };
 const labelStyle = { fontSize: "11px", fontWeight: "600", color: CF.textSecondary, textTransform: "uppercase", letterSpacing: "0.05em" };
 const inputStyle = cfStyles.input;
-const fileDropStyle = { position: "relative", height: "120px", border: `1px dashed ${CF.borderStrong}`, borderRadius: "6px", display: "flex", alignItems: "center", justifyContent: "center", background: CF.bgSurface, transition: "border-color 0.15s ease" };
-const buttonStyle = { padding: "11px 14px", borderRadius: "6px", border: "none", fontWeight: "600", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", fontSize: "13px", transition: "opacity 0.15s ease" };
+const fileDropStyle = { position: "relative", height: "120px", border: `1px dashed ${CF.borderStrong}`, borderRadius: "16px", display: "flex", alignItems: "center", justifyContent: "center", background: CF.bgSurface, transition: `border-color 0.18s ${CF.ease}` };
+const buttonStyle = { padding: "11px 18px", borderRadius: "9999px", border: "none", fontWeight: "700", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", fontSize: "13px", transition: `all 0.18s ${CF.ease}` };

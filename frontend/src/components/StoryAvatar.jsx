@@ -12,6 +12,7 @@ export default function StoryAvatar({
   onClick,
   showVerifiedBadge = false,
   badgeSize = 14,
+  calmBlend = false,
   style = {},
   imgStyle = {},
   className = ""
@@ -53,24 +54,37 @@ export default function StoryAvatar({
     }
   };
 
+  const ringThickness = size >= 120
+    ? Math.max(borderWidth, 3.5)
+    : size >= 70
+      ? Math.max(borderWidth, 2.75)
+      : Math.max(borderWidth, 2);
+  const innerGap = size >= 120 ? 3.5 : (size >= 70 ? 2.25 : 1.75);
+  const useVignetteBlend = calmBlend || size >= 64;
+
   const ringStyle = {
     position: "relative",
     width: `${size}px`,
     height: `${size}px`,
     borderRadius: "50%",
-    padding: active ? `${borderWidth}px` : "0px",
+    padding: active ? `${ringThickness}px` : "0px",
     background: active
       ? (viewed
-          ? "rgba(255, 255, 255, 0.35)"
-          : "linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%)")
+          ? (useVignetteBlend ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.2)")
+          : (useVignetteBlend
+              ? "linear-gradient(45deg, #e0a448 0%, #e47d4a 24%, #df4262 50%, #c81e56 76%, #9b30c8 100%)"
+              : "linear-gradient(45deg, #fbbf24 0%, #fb923c 22%, #f43f5e 48%, #e11d48 74%, #c026d3 100%)"))
       : "transparent",
+    boxShadow: active && !viewed
+      ? (useVignetteBlend ? "0 0 10px rgba(225, 29, 72, 0.15)" : "0 0 14px rgba(244, 63, 94, 0.24)")
+      : "none",
     boxSizing: "border-box",
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
     cursor: active || onClick ? "pointer" : "default",
     flexShrink: 0,
-    transition: "background 0.2s ease",
+    transition: "background 0.2s ease, box-shadow 0.2s ease, transform 0.18s ease",
     userSelect: "none",
     WebkitUserSelect: "none",
     WebkitTouchCallout: "none",
@@ -82,8 +96,8 @@ export default function StoryAvatar({
     height: "100%",
     borderRadius: "50%",
     objectFit: "cover",
-    backgroundColor: "#161616",
-    border: active ? "2px solid #000" : "1.5px solid rgba(255, 255, 255, 0.12)",
+    backgroundColor: "#14161b",
+    border: !useVignetteBlend && active ? `${innerGap}px solid #0a0b0d` : "none",
     display: "block",
     boxSizing: "border-box",
     pointerEvents: "none",
@@ -96,7 +110,7 @@ export default function StoryAvatar({
 
   return (
     <div 
-      className={className}
+      className={`nhm-story-avatar-wrap ${className}`.trim()}
       style={ringStyle} 
       onClick={handleClick}
       onContextMenu={(e) => {
@@ -106,22 +120,48 @@ export default function StoryAvatar({
       onDragStart={(e) => e.preventDefault()}
       title={active ? (viewed ? `Viewed Story by @${cleanUsername}` : `New Story by @${cleanUsername}`) : displayName || cleanUsername}
     >
-      <img
-        key={safeAvatarUrl}
-        src={safeAvatarUrl}
-        alt={displayName || cleanUsername}
-        draggable={false}
-        onDragStart={(e) => e.preventDefault()}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          return false;
-        }}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer-when-downgrade"
-        onError={(e) => handleAvatarError(e, displayName || cleanUsername, cleanUsername)}
-        style={finalImgStyle}
-      />
+      {useVignetteBlend ? (
+        <div
+          className="nhm-story-avatar-disc"
+          style={{
+            border: active ? `${innerGap}px solid #09090b` : "1.5px solid rgba(255, 255, 255, 0.14)"
+          }}
+        >
+          <img
+            key={safeAvatarUrl}
+            src={safeAvatarUrl}
+            alt={displayName || cleanUsername}
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              return false;
+            }}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer-when-downgrade"
+            onError={(e) => handleAvatarError(e, displayName || cleanUsername, cleanUsername)}
+            style={finalImgStyle}
+          />
+        </div>
+      ) : (
+        <img
+          key={safeAvatarUrl}
+          src={safeAvatarUrl}
+          alt={displayName || cleanUsername}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            return false;
+          }}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer-when-downgrade"
+          onError={(e) => handleAvatarError(e, displayName || cleanUsername, cleanUsername)}
+          style={finalImgStyle}
+        />
+      )}
       {showVerifiedBadge && (
         <div style={{ position: "absolute", bottom: "-2px", right: "-2px", zIndex: 1 }}>
           <TwitterVerifiedBadge size={badgeSize} />

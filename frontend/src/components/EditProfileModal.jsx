@@ -67,7 +67,8 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   const [error, setError] = useState("");
 
   const isVerifiedCreator = Boolean(
-    user?.is_creator && (user?.kyc_status === "verified" || user?.is_verified || user?.role === "admin")
+    user?.role === "admin" ||
+    (user?.is_creator && (user?.is_managed || (user?.kyc_status === "verified" && user?.is_verified)))
   );
 
   const activeBanner = customBanner.trim() || bannerUrl;
@@ -451,12 +452,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                 </OpenField>
 
                 {isVerifiedCreator && (
-                  <OpenField label="Monthly VIP price ($ USD)">
+                  <OpenField label="Monthly VIP price (Stars · 100 Stars = $1)">
                     <input
                       type="number"
                       min={0}
-                      step={1}
-                      placeholder="0 for free"
+                      step={100}
+                      placeholder="0 for free (e.g. 1500)"
                       value={subscriptionPrice}
                       onChange={(e) => setSubscriptionPrice(e.target.value)}
                       style={openInputStyle}
@@ -475,12 +476,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   role="button"
                   tabIndex={0}
                 >
-                  <Link2 size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <Link2 size={22} strokeWidth={1.75} color="var(--atelier-ivory, #f2efe9)" />
                   <span style={navRowLabelStyle}>Links</span>
                   <span style={navRowValueStyle}>
                     {activeLinksCount > 0 ? `${activeLinksCount} added` : "Add links"}
                   </span>
-                  <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                  <ChevronRight size={20} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
                 </div>
 
                 <div
@@ -489,7 +490,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   role="button"
                   tabIndex={0}
                 >
-                  <ImageIcon size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <ImageIcon size={22} strokeWidth={1.75} color="var(--atelier-ivory, #f2efe9)" />
                   <span style={navRowLabelStyle}>Profile cover</span>
                   <div
                     style={{
@@ -499,12 +500,13 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                       backgroundImage: `url(${activeBanner})`,
                       backgroundSize: "cover",
                       backgroundPosition: "center",
-                      backgroundColor: "#27272a",
+                      backgroundColor: "#16161a",
+                      border: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))",
                       marginRight: "8px",
                       flexShrink: 0
                     }}
                   />
-                  <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                  <ChevronRight size={20} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
                 </div>
 
                 {!isVerifiedCreator && onOpenCreatorSetup && (
@@ -514,12 +516,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                     role="button"
                     tabIndex={0}
                   >
-                    <ShieldCheck size={21} strokeWidth={2.25} color="#f43f5e" />
+                    <ShieldCheck size={22} strokeWidth={1.75} color="#f3f4f6" />
                     <span style={navRowLabelStyle}>Switch to creator account</span>
-                    <span style={{ fontSize: "13.5px", fontWeight: "700", color: "#f43f5e", marginRight: "8px" }}>
+                    <span style={{ fontSize: "13px", fontWeight: "600", color: "#d1d5db", marginRight: "8px" }}>
                       Verify
                     </span>
-                    <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                    <ChevronRight size={20} strokeWidth={1.75} color="#8e929c" />
                   </div>
                 )}
 
@@ -529,12 +531,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   role="button"
                   tabIndex={0}
                 >
-                  <Lock size={21} strokeWidth={2.25} color="#f4f4f5" />
+                  <Lock size={22} strokeWidth={1.75} color="#f4f4f5" />
                   <div style={{ flex: 1, marginLeft: "16px", marginRight: "12px" }}>
-                    <div style={{ fontSize: "15.5px", fontWeight: "600", color: "#f4f4f5" }}>
+                    <div style={{ fontSize: "15px", fontWeight: "600", color: "#f4f4f5" }}>
                       Private follow lists
                     </div>
-                    <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
+                    <div style={{ fontSize: "12.5px", color: "#9ca3af", marginTop: "2px" }}>
                       Only you can view your followers & following
                     </div>
                   </div>
@@ -542,11 +544,13 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                     style={{
                       width: "46px",
                       height: "26px",
-                      borderRadius: "13px",
-                      backgroundColor: hideFollowList ? "#f4f4f5" : "#27272a",
+                      borderRadius: "9999px",
+                      backgroundColor: hideFollowList ? "#f3f4f6" : "#1b1e26",
+                      border: "none",
                       position: "relative",
                       transition: "background-color 0.2s ease",
-                      flexShrink: 0
+                      flexShrink: 0,
+                      boxSizing: "border-box"
                     }}
                   >
                     <span
@@ -554,10 +558,10 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                         position: "absolute",
                         top: "2px",
                         left: hideFollowList ? "22px" : "2px",
-                        width: "22px",
-                        height: "22px",
+                        width: "20px",
+                        height: "20px",
                         borderRadius: "50%",
-                        backgroundColor: hideFollowList ? "#09090b" : "#a1a1aa",
+                        backgroundColor: hideFollowList ? "#09090b" : "#8a877f",
                         transition: "left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)"
                       }}
                     />
@@ -652,9 +656,9 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   style={{ ...bannerUploadBtnStyle, border: "none" }}
                 >
                   {uploadingField === "banner" ? (
-                    <Loader2 size={14} className="animate-spin" />
+                    <Loader2 size={17} className="animate-spin" />
                   ) : (
-                    <Camera size={14} strokeWidth={2.2} />
+                    <Camera size={17} strokeWidth={2.2} />
                   )}
                   <span>{uploadingField === "banner" ? "Uploading..." : "Upload photo"}</span>
                 </button>
@@ -677,11 +681,12 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                         }}
                         style={{
                           height: "68px",
-                          borderRadius: "14px",
-                          backgroundImage: `linear-gradient(to top, rgba(9,9,11,0.75), rgba(9,9,11,0.15)), url(${preset.url})`,
+                          borderRadius: "16px",
+                          backgroundImage: `linear-gradient(to top, rgba(10,11,13,0.78), rgba(10,11,13,0.12)), url(${preset.url})`,
                           backgroundSize: "cover",
                           backgroundPosition: "center",
-                          border: isSelected ? "2px solid #f4f4f5" : "none",
+                          border: "none",
+                          boxShadow: isSelected ? "inset 0 0 0 2px #f3f4f6" : "none",
                           color: "#f4f4f5",
                           fontSize: "13px",
                           fontWeight: "700",
@@ -736,13 +741,15 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
 const OpenField = ({ label, rightMeta = null, children }) => (
   <div
     style={{
-      borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-      paddingBottom: "2px"
+      borderBottom: "none",
+      backgroundColor: "#111215",
+      borderRadius: "16px",
+      padding: "10px 14px 4px 14px"
     }}
   >
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2px" }}>
-      <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#a1a1aa" }}>{label}</label>
-      {rightMeta && <span style={{ fontSize: "11.5px", color: "#71717a", fontWeight: "600" }}>{rightMeta}</span>}
+      <label style={{ fontSize: "11px", fontWeight: "600", color: "#8e929c", textTransform: "uppercase", letterSpacing: "0.08em" }}>{label}</label>
+      {rightMeta && <span className="nhm-tabular" style={{ fontSize: "11.5px", color: "#8e929c", fontWeight: "600" }}>{rightMeta}</span>}
     </div>
     {children}
   </div>
@@ -753,7 +760,7 @@ const fullscreenContainerStyle = {
   position: "fixed",
   inset: 0,
   zIndex: 1000100,
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   color: "#f4f4f5",
   display: "flex",
   flexDirection: "column",
@@ -762,12 +769,15 @@ const fullscreenContainerStyle = {
 };
 
 const topNavStyle = {
-  height: "54px",
+  height: "52px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
   padding: "0 16px",
-  backgroundColor: "#09090b",
+  backgroundColor: "rgba(10, 11, 13, 0.92)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
+  borderBottom: "none",
   flexShrink: 0
 };
 
@@ -776,10 +786,11 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "42px",
-  minHeight: "42px",
-  width: "42px",
-  height: "42px",
+  minWidth: "48px",
+  minHeight: "48px",
+  width: "48px",
+  height: "48px",
+  borderRadius: "50%",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -792,20 +803,21 @@ const navBackBtnStyle = {
 
 const topNavTitleStyle = {
   margin: 0,
-  fontSize: "19.5px",
-  fontWeight: "800",
+  fontFamily: "inherit",
+  fontSize: "18px",
+  fontWeight: "700",
   color: "#f4f4f5",
-  letterSpacing: "-0.35px"
+  letterSpacing: "-0.02em"
 };
 
 const topNavActionPillStyle = {
-  backgroundColor: "#e4e4e7",
-  color: "#09090b",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  borderRadius: "18px",
-  padding: "7px 16px",
-  fontSize: "13.5px",
-  fontWeight: "800",
+  borderRadius: "9999px",
+  padding: "8px 18px",
+  fontSize: "13px",
+  fontWeight: "700",
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
@@ -816,6 +828,7 @@ const scrollAreaStyle = {
   flex: 1,
   overflowY: "auto",
   WebkitOverflowScrolling: "touch",
+  overscrollBehaviorY: "contain",
   display: "flex",
   flexDirection: "column"
 };
@@ -830,9 +843,9 @@ const innerContentStyle = {
 
 const editPictureLinkStyle = {
   marginTop: "10px",
-  fontSize: "14.5px",
-  fontWeight: "700",
-  color: "#f4f4f5",
+  fontSize: "13.5px",
+  fontWeight: "600",
+  color: "#e5e7eb",
   cursor: "pointer"
 };
 
@@ -842,7 +855,7 @@ const openInputStyle = {
   border: "none",
   padding: "6px 0 8px 0",
   color: "#f4f4f5",
-  fontSize: "15.5px",
+  fontSize: "15px",
   fontWeight: "500",
   outline: "none",
   boxSizing: "border-box",
@@ -850,9 +863,9 @@ const openInputStyle = {
 };
 
 const sectionSpacerStyle = {
-  height: "6px",
-  backgroundColor: "#141417",
-  marginTop: "20px"
+  height: "0px",
+  backgroundColor: "transparent",
+  margin: "12px 18px 4px 18px"
 };
 
 const navRowStyle = {
@@ -865,15 +878,15 @@ const navRowStyle = {
 const navRowLabelStyle = {
   flex: 1,
   marginLeft: "16px",
-  fontSize: "15.5px",
-  fontWeight: "600",
+  fontSize: "15px",
+  fontWeight: "500",
   color: "#f4f4f5"
 };
 
 const navRowValueStyle = {
-  fontSize: "13.5px",
-  fontWeight: "600",
-  color: "#a1a1aa",
+  fontSize: "13px",
+  fontWeight: "500",
+  color: "var(--atelier-muted, #8a877f)",
   marginRight: "8px"
 };
 

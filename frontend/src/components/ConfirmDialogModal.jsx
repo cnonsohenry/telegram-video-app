@@ -60,10 +60,10 @@ export default function ConfirmDialogModal() {
         position: "fixed",
         inset: 0,
         height: "100dvh",
-        zIndex: 1000420,
-        backgroundColor: "rgba(0, 0, 0, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
+        zIndex: 2000300,
+        backgroundColor: "rgba(0, 0, 0, 0.34)",
+        backdropFilter: "none",
+        WebkitBackdropFilter: "none",
         display: "flex",
         alignItems: isDesktop ? "center" : "flex-end",
         justifyContent: "center",
@@ -79,12 +79,14 @@ export default function ConfirmDialogModal() {
         style={{
           width: "100%",
           maxWidth: isDesktop ? "400px" : "560px",
-          backgroundColor: "#18181b",
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
+          backgroundColor: "#0e0f13",
+          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+          borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
+          borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
           padding: isDesktop ? "24px" : "10px 20px calc(24px + env(safe-area-inset-bottom)) 20px",
           boxShadow: isDesktop
-            ? "0 24px 64px rgba(0, 0, 0, 0.85)"
-            : "0 -10px 40px rgba(0, 0, 0, 0.85)",
+            ? "0 12px 34px rgba(0, 0, 0, 0.34)"
+            : "0 -6px 24px rgba(0, 0, 0, 0.28)",
           color: "#f4f4f5",
           boxSizing: "border-box",
           animation: isDesktop
@@ -95,7 +97,7 @@ export default function ConfirmDialogModal() {
       >
         {!isDesktop && (
           <div style={{ display: "flex", justifyContent: "center", paddingBottom: "12px" }}>
-            <div style={{ width: "36px", height: "4px", borderRadius: "2px", backgroundColor: "#3f3f46" }} />
+            <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.18)" }} />
           </div>
         )}
 
@@ -104,20 +106,29 @@ export default function ConfirmDialogModal() {
             {isDestructive && (
               <div
                 style={{
-                  width: "38px",
-                  height: "38px",
-                  borderRadius: "12px",
+                  width: "40px",
+                  height: "40px",
+                  borderRadius: "50%",
                   backgroundColor: "rgba(225, 29, 72, 0.14)",
+                  border: "none",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   flexShrink: 0
                 }}
               >
-                <AlertTriangle size={19} color="#f43f5e" />
+                <AlertTriangle size={18} strokeWidth={1.75} color="#fb7185" />
               </div>
             )}
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: 1.3 }}>
+            <h3 style={{
+              margin: 0,
+              fontFamily: "inherit",
+              fontSize: "18px",
+              fontWeight: "700",
+              letterSpacing: "-0.02em",
+              color: "#f4f4f5",
+              lineHeight: 1.25
+            }}>
               {dialog.title || "Confirm"}
             </h3>
           </div>
@@ -128,20 +139,20 @@ export default function ConfirmDialogModal() {
               onClick={handleSafeCancel}
               aria-label="Close"
               style={{
-                background: "#27272a",
+                background: "#16181e",
                 border: "none",
-                width: "30px",
-                height: "30px",
+                width: "34px",
+                height: "34px",
                 borderRadius: "50%",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "#a1a1aa",
+                color: "#9ca3af",
                 cursor: "pointer",
                 flexShrink: 0
               }}
             >
-              <X size={16} />
+              <X size={16} strokeWidth={1.8} />
             </button>
           )}
         </div>
@@ -152,7 +163,7 @@ export default function ConfirmDialogModal() {
               margin: "12px 0 0 0",
               fontSize: "14px",
               lineHeight: 1.5,
-              color: "#a1a1aa",
+              color: "#9ca3af",
               fontWeight: "400"
             }}
           >
@@ -173,13 +184,13 @@ export default function ConfirmDialogModal() {
             }}
             style={{
               width: "100%",
-              height: "46px",
-              borderRadius: "14px",
+              height: "48px",
+              borderRadius: "9999px",
               border: "none",
-              backgroundColor: isDestructive ? "#e11d48" : "#e4e4e7",
-              color: isDestructive ? "#ffffff" : "#09090b",
+              backgroundColor: isDestructive ? "#e11d48" : "#f3f4f6",
+              color: isDestructive ? "#ffffff" : "#0a0b0d",
               fontSize: "14.5px",
-              fontWeight: "800",
+              fontWeight: "700",
               cursor: "pointer",
               touchAction: "manipulation"
             }}
@@ -192,13 +203,13 @@ export default function ConfirmDialogModal() {
             onClick={handleSafeCancel}
             style={{
               width: "100%",
-              height: "46px",
-              borderRadius: "14px",
+              height: "48px",
+              borderRadius: "9999px",
               border: "none",
-              backgroundColor: "#27272a",
-              color: "#f4f4f5",
+              backgroundColor: "#16181e",
+              color: "#e5e7eb",
               fontSize: "14.5px",
-              fontWeight: "700",
+              fontWeight: "600",
               cursor: "pointer",
               touchAction: "manipulation"
             }}

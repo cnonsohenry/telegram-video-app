@@ -1,19 +1,23 @@
 import React, { useState, useEffect } from "react";
-import { 
-  Home, 
-  Compass, 
-  Users, 
-  UserCheck,
-  Bell,
-  Sparkles, 
-  User, 
-  MoreHorizontal
-} from "lucide-react";
+import { User, MoreHorizontal } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DirectMessageIcon from "./DirectMessageIcon";
+import {
+  AtelierWordmark,
+  AtelierHomeGlyph,
+  AtelierExploreGlyph,
+  AtelierFollowingGlyph,
+  AtelierCommunityGlyph,
+  AtelierCreatorsGlyph,
+  AtelierBellGlyph,
+  AtelierProfileGlyph
+} from "./AtelierIdentity";
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { promptLogin } from "../utils/toast";
+import { formatStars, openStarStoreModal } from "../utils/stars";
+import { navigateSpa } from "../utils/viewer";
+import { StarMark } from "./StarEmblems";
 
 /**
  * Reusable Desktop Left Sidebar (Twitter/X style navigation rail)
@@ -69,8 +73,10 @@ export default function DesktopLeftSidebar({
   const handleHome = () => {
     if (onNavigateHome) {
       onNavigateHome();
+    } else if (typeof window !== "undefined" && window.__nhmSpaTabHandlerActive) {
+      window.dispatchEvent(new CustomEvent("navigateToTab", { detail: "home" }));
     } else {
-      window.location.href = "/";
+      window.location.href = "/?tab=home";
     }
   };
 
@@ -78,7 +84,7 @@ export default function DesktopLeftSidebar({
     if (onSelectCategory) onSelectCategory(null);
     if (onTabSwitch) onTabSwitch("for_you");
     if (!onTabSwitch && !onSelectCategory) {
-      window.location.href = "/?tab=explore";
+      navigateSpa({ tab: "explore", exploreTab: "for_you" }, "/?tab=explore");
     }
   };
 
@@ -86,7 +92,10 @@ export default function DesktopLeftSidebar({
     if (onTabSwitch) {
       onTabSwitch("community");
     } else {
-      window.location.href = "/?tab=explore&explore_tab=community";
+      navigateSpa(
+        { tab: "explore", exploreTab: "community" },
+        "/?tab=explore&explore_tab=community"
+      );
     }
   };
 
@@ -95,7 +104,10 @@ export default function DesktopLeftSidebar({
       if (onSelectCategory) onSelectCategory(null);
       onTabSwitch("following");
     } else {
-      window.location.href = "/?tab=explore&explore_tab=following";
+      navigateSpa(
+        { tab: "explore", exploreTab: "following" },
+        "/?tab=explore&explore_tab=following"
+      );
     }
   };
 
@@ -111,20 +123,13 @@ export default function DesktopLeftSidebar({
       {/* Top Section: Logo + Navigation Menus + Categories */}
       <div style={{ display: "flex", flexDirection: "column" }}>
         
-        {/* Brand / Logo */}
+        {/* Brand / Wordmark */}
         <div 
           onClick={handleHome}
           style={desktopBrandHeaderStyle}
           title="NaijaHomemade"
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-            <span style={{ fontSize: "20px", fontWeight: "900", color: "#d4d4d8", letterSpacing: "-0.4px" }}>
-              Naija
-            </span>
-            <span style={{ fontSize: "20px", fontWeight: "900", color: "var(--primary-color, #f43f5e)", letterSpacing: "-0.4px" }}>
-              homemade
-            </span>
-          </div>
+          <AtelierWordmark variant="rail" />
         </div>
 
         {/* Primary Menus */}
@@ -135,22 +140,23 @@ export default function DesktopLeftSidebar({
             onClick={handleHome}
             style={{
               ...desktopNavBtnStyle,
-              background: isHomeActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isHomeActive ? "#17191d" : "transparent",
+              borderLeft: isHomeActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isHomeActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isHomeActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isHomeActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <Home size={20} color="#a1a1aa" strokeWidth={isHomeActive ? 2.2 : 1.8} />
+              <AtelierHomeGlyph size={21} active={isHomeActive} color={isHomeActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: isHomeActive ? "800" : "600",
-              color: isHomeActive ? "#f4f4f5" : "#d4d4d8"
+              fontWeight: isHomeActive ? "600" : "500",
+              color: isHomeActive ? "#f3f4f6" : "#9ca3af"
             }}>
               Home
             </span>
@@ -162,22 +168,23 @@ export default function DesktopLeftSidebar({
             onClick={handleExplore}
             style={{
               ...desktopNavBtnStyle,
-              background: isExploreActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isExploreActive ? "#17191d" : "transparent",
+              borderLeft: isExploreActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isExploreActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isExploreActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isExploreActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <Compass size={20} color="#a1a1aa" strokeWidth={isExploreActive ? 2.2 : 1.8} />
+              <AtelierExploreGlyph size={21} active={isExploreActive} color={isExploreActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: isExploreActive ? "800" : "600",
-              color: isExploreActive ? "#f4f4f5" : "#d4d4d8"
+              fontWeight: isExploreActive ? "600" : "500",
+              color: isExploreActive ? "#f3f4f6" : "#9ca3af"
             }}>
               Explore
             </span>
@@ -189,22 +196,23 @@ export default function DesktopLeftSidebar({
             onClick={handleFollowing}
             style={{
               ...desktopNavBtnStyle,
-              background: isFollowingActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isFollowingActive ? "#17191d" : "transparent",
+              borderLeft: isFollowingActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isFollowingActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isFollowingActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isFollowingActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <UserCheck size={20} color="#a1a1aa" strokeWidth={isFollowingActive ? 2.2 : 1.8} />
+              <AtelierFollowingGlyph size={21} active={isFollowingActive} color={isFollowingActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: isFollowingActive ? "800" : "600",
-              color: isFollowingActive ? "#f4f4f5" : "#d4d4d8"
+              fontWeight: isFollowingActive ? "600" : "500",
+              color: isFollowingActive ? "#f3f4f6" : "#9ca3af"
             }}>
               Following
             </span>
@@ -216,28 +224,29 @@ export default function DesktopLeftSidebar({
             onClick={handleCommunity}
             style={{
               ...desktopNavBtnStyle,
-              background: isCommunityActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isCommunityActive ? "#17191d" : "transparent",
+              borderLeft: isCommunityActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isCommunityActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isCommunityActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isCommunityActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <Users size={20} color="#a1a1aa" strokeWidth={isCommunityActive ? 2.2 : 1.8} />
+              <AtelierCommunityGlyph size={21} active={isCommunityActive} color={isCommunityActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1 }}>
               <span style={{
                 ...desktopNavLabelStyle,
-                fontWeight: isCommunityActive ? "800" : "600",
-                color: isCommunityActive ? "#f4f4f5" : "#d4d4d8"
+                fontWeight: isCommunityActive ? "600" : "500",
+                color: isCommunityActive ? "#f3f4f6" : "#9ca3af"
               }}>
                 Community
               </span>
               {communityCount > 0 && (
-                <span style={communityCountPillStyle}>
+                <span className="nhm-tabular" style={communityCountPillStyle}>
                   {communityCount}
                 </span>
               )}
@@ -250,22 +259,23 @@ export default function DesktopLeftSidebar({
             onClick={() => onOpenDiscover && onOpenDiscover()}
             style={{
               ...desktopNavBtnStyle,
-              background: isCreatorsActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isCreatorsActive ? "#17191d" : "transparent",
+              borderLeft: isCreatorsActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isCreatorsActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isCreatorsActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isCreatorsActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <Sparkles size={20} color="#a1a1aa" strokeWidth={isCreatorsActive ? 2.2 : 1.8} />
+              <AtelierCreatorsGlyph size={21} active={isCreatorsActive} color={isCreatorsActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: isCreatorsActive ? "800" : "600",
-              color: isCreatorsActive ? "#f4f4f5" : "#d4d4d8"
+              fontWeight: isCreatorsActive ? "600" : "500",
+              color: isCreatorsActive ? "#f3f4f6" : "#9ca3af"
             }}>
               Creators
             </span>
@@ -286,31 +296,31 @@ export default function DesktopLeftSidebar({
               background: "transparent"
             }}
             onMouseEnter={(e) => {
-              e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <DirectMessageIcon size={20} color="#a1a1aa" strokeWidth={1.85} />
+              <DirectMessageIcon size={20} color="#9ca3af" strokeWidth={2.25} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: "600",
-              color: "#d4d4d8"
+              fontWeight: "500",
+              color: "#9ca3af"
             }}>
               Messages
             </span>
             {unreadMessagesCount > 0 && (
-              <span style={{
+              <span className="nhm-tabular" style={{
                 marginLeft: "auto",
-                background: "#e11d48",
-                color: "#ffffff",
+                background: "#be123c",
+                color: "#f3f4f6",
                 fontSize: "10px",
                 fontWeight: "800",
                 padding: "2px 6px",
-                borderRadius: "10px",
+                borderRadius: "6px",
                 minWidth: "18px",
                 textAlign: "center"
               }}>
@@ -334,35 +344,84 @@ export default function DesktopLeftSidebar({
               background: "transparent"
             }}
             onMouseEnter={(e) => {
-              e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <Bell size={20} color="#a1a1aa" strokeWidth={1.85} />
+              <AtelierBellGlyph size={21} color="#9ca3af" strokeWidth={1.6} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: "600",
-              color: "#d4d4d8"
+              fontWeight: "500",
+              color: "#9ca3af"
             }}>
               Notifications
             </span>
             {unreadNotificationsCount > 0 && (
-              <span style={{
+              <span className="nhm-tabular" style={{
                 marginLeft: "auto",
-                background: "#e11d48",
-                color: "#ffffff",
+                background: "#be123c",
+                color: "#f3f4f6",
                 fontSize: "10px",
                 fontWeight: "800",
                 padding: "2px 6px",
-                borderRadius: "10px",
+                borderRadius: "6px",
                 minWidth: "18px",
                 textAlign: "center"
               }}>
                 {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+              </span>
+            )}
+          </button>
+
+          {/* Stars Wallet */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isLoggedIn) {
+                promptLogin("continue");
+                return;
+              }
+              openStarStoreModal();
+            }}
+            style={{
+              ...desktopNavBtnStyle,
+              background: "transparent"
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "#17191d";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+            }}
+          >
+            <div style={desktopNavIconBox}>
+              <StarMark size={20} tone={isLoggedIn && Number(user?.stars_balance || 0) > 0 ? "gold" : "muted"} />
+            </div>
+            <span style={{
+              ...desktopNavLabelStyle,
+              fontWeight: "600",
+              color: "#e5e7eb"
+            }}>
+              Stars
+            </span>
+            {isLoggedIn && (
+              <span style={{
+                marginLeft: "auto",
+                background: "#17191d",
+                border: "1px solid #2e323b",
+                color: "#f3f4f6",
+                fontFamily: "var(--font-mono, monospace)",
+                fontSize: "11px",
+                fontWeight: "700",
+                fontVariantNumeric: "tabular-nums",
+                padding: "2px 8px",
+                borderRadius: "6px"
+              }}>
+                {formatStars(user?.stars_balance || 0)}
               </span>
             )}
           </button>
@@ -373,22 +432,23 @@ export default function DesktopLeftSidebar({
             onClick={() => onProfileClick && onProfileClick()}
             style={{
               ...desktopNavBtnStyle,
-              background: isProfileActive ? "rgba(255, 255, 255, 0.1)" : "transparent"
+              background: isProfileActive ? "#17191d" : "transparent",
+              borderLeft: isProfileActive ? "2px solid #2e323b" : "2px solid transparent"
             }}
             onMouseEnter={(e) => {
-              if (!isProfileActive) e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
+              if (!isProfileActive) e.currentTarget.style.background = "#17191d";
             }}
             onMouseLeave={(e) => {
               if (!isProfileActive) e.currentTarget.style.background = "transparent";
             }}
           >
             <div style={desktopNavIconBox}>
-              <User size={20} color="#a1a1aa" strokeWidth={isProfileActive ? 2.2 : 1.8} />
+              <AtelierProfileGlyph size={21} active={isProfileActive} color={isProfileActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
             <span style={{
               ...desktopNavLabelStyle,
-              fontWeight: isProfileActive ? "800" : "600",
-              color: isProfileActive ? "#f4f4f5" : "#d4d4d8"
+              fontWeight: isProfileActive ? "600" : "500",
+              color: isProfileActive ? "#f3f4f6" : "#9ca3af"
             }}>
               {user ? (user.is_creator || user.role === "creator" ? "Creator Studio" : "Profile") : "Sign In"}
             </span>
@@ -401,7 +461,7 @@ export default function DesktopLeftSidebar({
         {/* Categories Section */}
         <div style={{ display: "flex", flexDirection: "column" }}>
           <div style={desktopSectionHeaderStyle}>
-            <span>CATEGORIES</span>
+            <span>COLLECTIONS</span>
             {selectedCategory && onSelectCategory && (
               <button
                 type="button"
@@ -425,34 +485,40 @@ export default function DesktopLeftSidebar({
                     if (onSelectCategory) {
                       onSelectCategory(cat.id);
                     } else {
-                      window.location.href = `/?tab=explore&category=${cat.id}`;
+                      navigateSpa(
+                        { tab: "explore", exploreTab: "for_you", category: cat.id },
+                        `/?tab=explore&category=${cat.id}`
+                      );
                     }
                   }}
                   style={{
                     ...desktopCategoryBtnStyle,
-                    background: isSelected ? "rgba(255, 255, 255, 0.08)" : "transparent",
-                    color: isSelected ? "#d4d4d8" : "#8e8e93",
-                    borderLeft: isSelected ? "3px solid #d4d4d8" : "3px solid transparent"
+                    background: isSelected ? "#17191d" : "transparent",
+                    color: isSelected ? "#f3f4f6" : "#9ca3af",
+                    borderLeft: isSelected ? "2px solid #2e323b" : "2px solid transparent"
                   }}
                   onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.background = "rgba(255, 255, 255, 0.04)";
+                    if (!isSelected) e.currentTarget.style.background = "#17191d";
                   }}
                   onMouseLeave={(e) => {
                     if (!isSelected) e.currentTarget.style.background = "transparent";
                   }}
                 >
-                  <span style={{ fontSize: "14px", fontWeight: isSelected ? "700" : "500" }}>
+                  <span style={{ fontSize: "13.5px", fontWeight: isSelected ? "600" : "500" }}>
                     {cat.label}
                   </span>
 
                   {cat.badge && (
                     <span style={{
-                      fontSize: "10px",
-                      fontWeight: "800",
+                      fontFamily: "var(--font-mono, monospace)",
+                      fontSize: "9.5px",
+                      fontWeight: "700",
+                      letterSpacing: "0.08em",
                       padding: "2px 6px",
-                      borderRadius: "6px",
-                      background: "rgba(255, 215, 0, 0.15)",
-                      color: "#FFD700"
+                      borderRadius: "5px",
+                      background: "#12141a",
+                      border: "1px solid #22252c",
+                      color: "#d1d5db"
                     }}>
                       {cat.badge}
                     </span>
@@ -530,7 +596,8 @@ const desktopLeftRailStyle = {
   position: "sticky",
   top: 0,
   flexShrink: 0,
-  borderRight: "1px solid var(--border-color)",
+  background: "#0a0b0d",
+  borderRight: "none",
   padding: "16px 14px 20px 14px",
   display: "flex",
   flexDirection: "column",
@@ -542,9 +609,9 @@ const desktopBrandHeaderStyle = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "8px 12px",
+  padding: "6px 10px",
   cursor: "pointer",
-  borderRadius: "9999px",
+  borderRadius: "8px",
   transition: "background 0.2s ease",
   userSelect: "none"
 };
@@ -552,21 +619,21 @@ const desktopBrandHeaderStyle = {
 const desktopNavBtnStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "16px",
-  padding: "12px 16px",
+  gap: "12px",
+  padding: "10px 12px",
   width: "100%",
   border: "none",
   background: "transparent",
   borderRadius: "9999px",
   cursor: "pointer",
-  transition: "background 0.2s ease",
+  transition: "background 0.18s ease, color 0.18s ease",
   textAlign: "left",
   boxSizing: "border-box"
 };
 
 const desktopNavIconBox = {
-  width: "26px",
-  height: "26px",
+  width: "24px",
+  height: "24px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -574,35 +641,36 @@ const desktopNavIconBox = {
 };
 
 const desktopNavLabelStyle = {
-  fontSize: "17px",
-  fontWeight: "600",
-  color: "#d4d4d8",
-  letterSpacing: "0.2px"
+  fontSize: "14px",
+  fontWeight: "500",
+  color: "#9ca3af",
+  letterSpacing: "0.005em"
 };
 
 const desktopNavDividerStyle = {
   height: "1px",
-  background: "var(--border-color)",
-  margin: "14px 8px 12px 8px"
+  background: "#22252c",
+  margin: "12px 6px"
 };
 
 const desktopSectionHeaderStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "6px 14px 8px 14px",
-  fontSize: "11px",
-  fontWeight: "800",
-  color: "#71767b",
-  letterSpacing: "0.8px"
+  padding: "4px 12px 6px 12px",
+  fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+  fontSize: "10px",
+  fontWeight: "600",
+  color: "#6b7280",
+  letterSpacing: "0.08em"
 };
 
 const desktopClearCategoryBtn = {
   background: "none",
   border: "none",
-  color: "#71767b",
-  fontSize: "11px",
-  fontWeight: "700",
+  color: "#9ca3af",
+  fontSize: "10.5px",
+  fontWeight: "600",
   cursor: "pointer",
   padding: 0
 };
@@ -611,13 +679,13 @@ const desktopCategoryBtnStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "9px 14px",
+  padding: "7.5px 12px",
   width: "100%",
   border: "none",
   background: "transparent",
-  borderRadius: "10px",
+  borderRadius: "9999px",
   cursor: "pointer",
-  transition: "all 0.15s ease",
+  transition: "background 0.18s ease, color 0.18s ease, border-color 0.18s ease",
   textAlign: "left",
   boxSizing: "border-box"
 };
@@ -626,18 +694,19 @@ const desktopPostBtnStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: "10px",
+  gap: "8px",
   width: "100%",
-  height: "48px",
+  height: "40px",
   borderRadius: "9999px",
-  background: "#c4c4c8",
-  color: "#09090b",
+  background: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  fontSize: "16px",
-  fontWeight: "800",
+  fontSize: "13.5px",
+  fontWeight: "700",
+  letterSpacing: "0.01em",
   cursor: "pointer",
-  marginTop: "18px",
-  boxShadow: "0 2px 10px rgba(255, 255, 255, 0.15)",
+  marginTop: "16px",
+  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.45)",
   transition: "opacity 0.2s ease, transform 0.15s ease",
   boxSizing: "border-box"
 };
@@ -646,36 +715,37 @@ const desktopUserPillStyle = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "10px 12px",
+  padding: "9px 10px",
   borderRadius: "9999px",
   cursor: "pointer",
-  transition: "background 0.2s ease",
+  transition: "background 0.2s ease, border-color 0.2s ease",
   width: "100%",
   boxSizing: "border-box",
-  background: "rgba(255, 255, 255, 0.04)"
+  background: "#17191d",
+  border: "none"
 };
 
 const desktopUserPillAvatar = {
-  width: "38px",
-  height: "38px",
+  width: "36px",
+  height: "36px",
   borderRadius: "50%",
   objectFit: "cover",
   flexShrink: 0,
-  border: "1px solid rgba(255, 255, 255, 0.12)"
+  border: "none"
 };
 
 const desktopUserPillName = {
-  fontSize: "14px",
+  fontSize: "13.5px",
   fontWeight: "700",
-  color: "#d4d4d8",
+  color: "#f3f4f6",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis"
 };
 
 const desktopUserPillHandle = {
-  fontSize: "12px",
-  color: "#71767b",
+  fontSize: "11.5px",
+  color: "#9ca3af",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -688,23 +758,25 @@ const desktopLoginPillBtn = {
   justifyContent: "center",
   gap: "8px",
   width: "100%",
-  padding: "12px 16px",
+  padding: "10px 14px",
   borderRadius: "9999px",
-  background: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.2)",
-  color: "#d4d4d8",
-  fontSize: "14px",
+  background: "#17191d",
+  border: "none",
+  color: "#f3f4f6",
+  fontSize: "13.5px",
   fontWeight: "700",
   cursor: "pointer",
   transition: "background 0.2s ease"
 };
 
 const communityCountPillStyle = {
-  background: "rgba(255, 255, 255, 0.12)",
-  color: "#d4d4d8",
-  fontSize: "11px",
+  background: "#16181e",
+  border: "none",
+  color: "#d1d5db",
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: "10.5px",
   fontWeight: "700",
-  padding: "1px 6px",
-  borderRadius: "10px",
+  padding: "2px 7px",
+  borderRadius: "9999px",
   lineHeight: "1.3"
 };

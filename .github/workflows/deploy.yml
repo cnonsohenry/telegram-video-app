@@ -41,7 +41,6 @@ jobs:
             npm install
             npm run build
 
-            # 🟢 3. Deploy Production Build to Nginx Root Safely
-            # No sudo required! appuser now owns this directory
-            rm -rf /var/www/videos/*
+            # 🟢 3. Deploy Production Build to Nginx Root Safely (preserve previous hashed assets for active tabs)
+            mkdir -p /var/www/videos
             cp -r dist/* /var/www/videos/

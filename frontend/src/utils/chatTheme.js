@@ -11,17 +11,18 @@ export const CHAT_STICKERS = [
 ];
 
 export const CHAT_COLORS = {
-  canvas: "#0b0c10",
-  headerBg: "rgba(22, 24, 29, 0.92)",
-  headerBorder: "1px solid rgba(255, 255, 255, 0.1)",
+  canvas: "#0a0b0d",
+  headerBg: "rgba(10, 11, 13, 0.92)",
+  headerBorder: "none",
   ownBubble: "#0d4f43",
-  otherBubble: "#202126",
-  composerBg: "rgba(32, 33, 38, 0.94)",
-  trayBg: "rgba(24, 24, 27, 0.96)",
+  otherBubble: "#16181e",
+  composerBg: "#16181e",
+  trayBg: "#14161c",
   tealAccent: "#2dd4bf",
   tealPill: "#14b8a6",
-  lightActionBg: "#e4e4e7",
-  lightActionInk: "#09090b"
+  champagneAccent: "#d1d5db",
+  lightActionBg: "#f3f4f6",
+  lightActionInk: "#0a0b0d"
 };
 
 const CHAT_DOODLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="380" viewBox="0 0 380 380" fill="none" stroke="rgba(255,255,255,0.055)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">

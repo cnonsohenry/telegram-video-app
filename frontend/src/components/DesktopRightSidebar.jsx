@@ -1,19 +1,15 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { 
-  Search, 
-  X, 
-  Play, 
-  Loader2, 
-  RefreshCw 
-} from "lucide-react";
+import { X, Play, Loader2, RefreshCw } from "lucide-react";
 import StoryAvatar from "./StoryAvatar";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import { AtelierSearchGlyph, AtelierStarUnlockTag } from "./AtelierIdentity";
 import { APP_CONFIG } from "../config";
+import { getPremiumVideoUnlockStars } from "../utils/stars";
 import { promptLogin, showToast } from "../utils/toast";
 import { isUserSubscribedToCreator } from "../utils/subscription";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
-import { getAuthAndViewerHeaders } from "../utils/viewer";
+import { getAuthAndViewerHeaders, navigateSpa } from "../utils/viewer";
 
 /**
  * Reusable Desktop Right Sidebar (Twitter/X style: Search, Top Creator, Highlights, Trends, Legal)
@@ -154,7 +150,6 @@ export default function DesktopRightSidebar({
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to update follow");
       setFollowingMap(prev => ({ ...prev, [uname]: Boolean(data.following) }));
-      showToast(data.following ? `Following @${uname}` : `Unfollowed @${uname}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (err) {
       setFollowingMap(prev => ({ ...prev, [uname]: isCurrentlyFollowing }));
@@ -169,7 +164,11 @@ export default function DesktopRightSidebar({
       if (onSearchSubmit) {
         onSearchSubmit(searchQuery);
       } else if (searchQuery.trim()) {
-        window.location.href = `/?tab=explore&q=${encodeURIComponent(searchQuery.trim())}`;
+        const cleanQ = searchQuery.trim();
+        navigateSpa(
+          { tab: "explore", searchQuery: cleanQ },
+          `/?tab=explore&q=${encodeURIComponent(cleanQ)}`
+        );
       }
     }
   };
@@ -180,9 +179,16 @@ export default function DesktopRightSidebar({
     } else if (!catId && queryTopic && onSearchSubmit) {
       onSearchSubmit(queryTopic.replace(/^#/, ""));
     } else if (catId) {
-      window.location.href = `/?tab=explore&category=${catId}`;
+      navigateSpa(
+        { tab: "explore", exploreTab: "for_you", category: catId },
+        `/?tab=explore&category=${catId}`
+      );
     } else if (queryTopic) {
-      window.location.href = `/?tab=explore&q=${encodeURIComponent(queryTopic.replace(/^#/, ""))}`;
+      const cleanTopic = queryTopic.replace(/^#/, "");
+      navigateSpa(
+        { tab: "explore", searchQuery: cleanTopic },
+        `/?tab=explore&q=${encodeURIComponent(cleanTopic)}`
+      );
     }
   };
 
@@ -233,10 +239,10 @@ export default function DesktopRightSidebar({
 
   return (
     <aside style={{ ...desktopRightRailStyle, ...style }} className="custom-scrollbar">
-      {/* 1. Twitter-style Search Bar */}
+      {/* 1. Atelier Search Bar */}
       {showSearch && (
         <div style={desktopSearchBoxWrapper}>
-          <Search size={18} color="#71767b" style={{ flexShrink: 0 }} />
+          <AtelierSearchGlyph size={16} color="var(--atelier-muted, #8a877f)" strokeWidth={1.45} />
           <input
             type="text"
             value={searchQuery}
@@ -255,7 +261,7 @@ export default function DesktopRightSidebar({
               style={desktopSearchInputClearBtn}
               title="Clear search"
             >
-              <X size={14} color="#000" />
+              <X size={13} color="#09090b" />
             </button>
           )}
         </div>
@@ -271,9 +277,10 @@ export default function DesktopRightSidebar({
             style={{
               background: "none",
               border: "none",
-              color: "var(--primary-color, #f43f5e)",
-              fontSize: "13px",
-              fontWeight: "700",
+              color: "#9ca3af",
+              fontSize: "12px",
+              fontWeight: "600",
+              letterSpacing: "0.02em",
               cursor: "pointer",
               padding: "2px 4px"
             }}
@@ -339,11 +346,11 @@ export default function DesktopRightSidebar({
 
                     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
                       {/* Name + Verified */}
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", minWidth: 0 }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", minWidth: 0 }}>
                         <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, {
-                          fontSize: "15px",
-                          fontWeight: "800",
-                          color: "#d4d4d8",
+                          fontSize: "15.5px",
+                          fontWeight: "700",
+                          color: "#f3f4f6",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -352,7 +359,7 @@ export default function DesktopRightSidebar({
                           {creator.display_name || uname}
                         </span>
                         {creator.is_verified && (
-                          <TwitterVerifiedBadge size={14.5} style={{ flexShrink: 0 }} />
+                          <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />
                         )}
                       </div>
 
@@ -360,7 +367,7 @@ export default function DesktopRightSidebar({
                       {creator.creator_bio && (
                         <span style={{
                           fontSize: "12px",
-                          color: "#8e8e93",
+                          color: "#9ca3af",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -373,12 +380,12 @@ export default function DesktopRightSidebar({
                       )}
 
                       {/* Handle & Followers */}
-                      <div style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#71767b", lineHeight: "1.2" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#9ca3af", lineHeight: "1.2" }}>
                         <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           @{uname}
                         </span>
                         {creator.followers_count > 0 && (
-                          <span style={{ flexShrink: 0 }}>
+                          <span className="nhm-tabular" style={{ flexShrink: 0, color: "#6b7280" }}>
                             &middot; {Number(creator.followers_count).toLocaleString()} {creator.followers_count === 1 ? "follower" : "followers"}
                           </span>
                         )}
@@ -437,35 +444,30 @@ export default function DesktopRightSidebar({
                               background: "linear-gradient(to top, rgba(0, 0, 0, 0.75) 0%, rgba(0, 0, 0, 0) 55%)",
                               pointerEvents: "none"
                             }} />
-                            <div style={{
-                              position: "absolute",
-                              bottom: "5px",
-                              left: "5px",
-                              display: "flex",
-                              alignItems: "center",
-                              color: "#d4d4d8",
-                              fontSize: "9.5px",
-                              fontWeight: "600",
-                              pointerEvents: "none"
-                            }}>
-                              <Play size={9} fill="#d4d4d8" strokeWidth={0} style={{ marginRight: "2px" }} />
-                              {Number(video.views || 0).toLocaleString()}
-                            </div>
-                            {(video.is_premium || video.category === "premium") && (
-                              <span style={{
+                            {!(video.is_premium || video.category === "premium") && (
+                              <div style={{
                                 position: "absolute",
-                                top: "4px",
-                                right: "4px",
-                                backgroundColor: "rgba(255, 180, 0, 0.9)",
-                                color: "#000000",
-                                fontSize: "8px",
-                                fontWeight: "800",
-                                padding: "1px 4px",
-                                borderRadius: "3px",
+                                bottom: "5px",
+                                left: "5px",
+                                display: "flex",
+                                alignItems: "center",
+                                color: "#d4d4d8",
+                                fontSize: "9.5px",
+                                fontWeight: "600",
                                 pointerEvents: "none"
                               }}>
-                                VIP
-                              </span>
+                                <Play size={9} fill="#d4d4d8" strokeWidth={0} style={{ marginRight: "2px" }} />
+                                {Number(video.views || 0).toLocaleString()}
+                              </div>
+                            )}
+                            {(video.is_premium || video.category === "premium") && (
+                              <AtelierStarUnlockTag
+                                stars={getPremiumVideoUnlockStars(video)}
+                                unlocked={isUserSubscribedToCreator(user, video)}
+                                starsOnly
+                                compact
+                                style={{ position: "absolute", top: "4px", left: "4px", zIndex: 2 }}
+                              />
                             )}
                           </div>
                         );
@@ -474,23 +476,23 @@ export default function DesktopRightSidebar({
                   )}
 
                   {/* Action Row: Follow & VIP Buttons */}
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px", width: "100%", marginTop: "2px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", width: "100%", marginTop: "2px" }}>
                     <button
                       type="button"
                       style={{
                         flex: 1,
                         height: "34px",
-                        borderRadius: "17px",
+                        borderRadius: "9999px",
                         fontSize: "12.5px",
-                        fontWeight: "700",
+                        fontWeight: "600",
                         cursor: "pointer",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
-                        transition: "all 0.15s ease",
-                        border: isFollowing ? "1px solid rgba(255, 255, 255, 0.12)" : "none",
-                        backgroundColor: isFollowing ? "rgba(255, 255, 255, 0.08)" : "#c4c4c8",
-                        color: isFollowing ? "#a1a1aa" : "#09090b"
+                        transition: "all 0.18s ease",
+                        border: "none",
+                        backgroundColor: isFollowing ? "#181a20" : "var(--atelier-ivory, #f3f4f6)",
+                        color: isFollowing ? "var(--atelier-muted, #9ca3af)" : "#0a0b0d"
                       }}
                       onClick={(e) => handleSideFollowToggle(e, creator)}
                       disabled={isLoading}
@@ -510,24 +512,25 @@ export default function DesktopRightSidebar({
                         style={{
                           flex: 1,
                           height: "34px",
-                          borderRadius: "17px",
-                          fontSize: "12.5px",
-                          fontWeight: "700",
+                          borderRadius: "9999px",
+                          fontSize: "12px",
+                          fontWeight: "600",
+                          letterSpacing: "0.02em",
                           cursor: "pointer",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
-                          transition: "all 0.15s ease",
-                          border: isSubscribed ? "1px solid rgba(225, 29, 72, 0.3)" : "none",
-                          backgroundColor: isSubscribed ? "rgba(225, 29, 72, 0.14)" : "var(--primary-color, #e11d48)",
-                          color: isSubscribed ? "#f43f5e" : "#d4d4d8"
+                          transition: "all 0.18s ease",
+                          border: "none",
+                          backgroundColor: isSubscribed ? "#232732" : "#16181e",
+                          color: "#e5e7eb"
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleCreatorClickInternal(uname);
                         }}
                       >
-                        <span>VIP ${creatorPrice}/mo</span>
+                        <span>{isSubscribed ? "Subscribed" : "Subscribe"}</span>
                       </button>
                     )}
                   </div>
@@ -590,11 +593,28 @@ export default function DesktopRightSidebar({
               >
                 <div style={desktopHighlightThumbBox}>
                   <img src={v.thumbnail_url} alt="" style={desktopHighlightThumbImg} />
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      borderRadius: "inherit",
+                      background: "radial-gradient(ellipse at center, transparent 56%, rgba(9, 9, 11, 0.26) 100%)",
+                      border: "1px solid rgba(255, 255, 255, 0.055)",
+                      boxShadow: "inset 0 0 12px rgba(9, 9, 11, 0.22)",
+                      pointerEvents: "none"
+                    }}
+                  />
                   <div style={desktopHighlightPlayOverlay}>
                     <Play size={12} fill="#d4d4d8" strokeWidth={0} />
                   </div>
                   {(v.category === "premium" || v.is_premium) && (
-                    <div style={desktopHighlightVipTag}>VIP</div>
+                    <AtelierStarUnlockTag
+                      stars={getPremiumVideoUnlockStars(v)}
+                      unlocked={isUserSubscribedToCreator(user, v)}
+                      starsOnly
+                      compact
+                      style={{ position: "absolute", top: 4, left: 4, zIndex: 2 }}
+                    />
                   )}
                 </div>
 
@@ -603,7 +623,7 @@ export default function DesktopRightSidebar({
                     {v.caption || APP_CONFIG.defaultCaption}
                   </p>
                   <div style={desktopHighlightMeta}>
-                    <span style={{ color: "#8e8e93", fontWeight: "600" }}>
+                    <span style={{ color: "#f3f4f6", fontWeight: "700", fontSize: "12.5px" }}>
                       {getPostDisplayName(v)}
                     </span>
                     {v.created_at && (
@@ -612,8 +632,12 @@ export default function DesktopRightSidebar({
                         <span>{formatTwitterDate(v.created_at)}</span>
                       </>
                     )}
-                    <span>&middot;</span>
-                    <span>{Number(v.views || 0).toLocaleString()} views</span>
+                    {!(v.category === "premium" || v.is_premium) && (
+                      <>
+                        <span>&middot;</span>
+                        <span>{Number(v.views || 0).toLocaleString()} views</span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -679,17 +703,17 @@ const desktopRightRailStyle = {
   flexDirection: "column",
   gap: "16px",
   boxSizing: "border-box",
-  background: "var(--bg-color, #09090b)"
+  background: "#0a0b0d"
 };
 
 const desktopSearchBoxWrapper = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "10px 16px",
+  padding: "9px 16px",
   borderRadius: "9999px",
-  background: "var(--bg-color, #09090b)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
+  background: "#17191d",
+  border: "none",
   boxSizing: "border-box",
   transition: "border-color 0.2s ease, background 0.2s ease",
   width: "100%",
@@ -700,16 +724,17 @@ const desktopSearchInput = {
   flex: 1,
   background: "transparent",
   border: "none",
-  color: "#d4d4d8",
-  fontSize: "14px",
+  color: "#f3f4f6",
+  fontSize: "13px",
+  fontWeight: "500",
   outline: "none"
 };
 
 const desktopSearchInputClearBtn = {
   width: "20px",
   height: "20px",
-  borderRadius: "50%",
-  background: "#71767b",
+  borderRadius: "6px",
+  background: "#2e323b",
   border: "none",
   display: "flex",
   alignItems: "center",
@@ -719,9 +744,9 @@ const desktopSearchInputClearBtn = {
 };
 
 const desktopCardStyle = {
-  background: "var(--bg-color, #09090b)",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
+  background: "#111215",
+  borderRadius: "12px",
+  border: "none",
   overflow: "hidden",
   display: "flex",
   flexDirection: "column",
@@ -735,42 +760,51 @@ const desktopCardHeaderStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "14px 16px 10px 16px"
+  padding: "13px 16px 8px 16px",
+  background: "transparent",
+  borderBottom: "none"
 };
 
 const desktopCardTitleStyle = {
-  fontSize: "18px",
-  fontWeight: "800",
-  color: "#d4d4d8",
+  fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+  fontSize: "13px",
+  fontWeight: "700",
+  color: "#f3f4f6",
   margin: 0,
-  letterSpacing: "-0.3px"
+  textTransform: "uppercase",
+  letterSpacing: "0.06em"
 };
 
 const desktopTrendItemStyle = {
   display: "flex",
   flexDirection: "column",
-  padding: "11px 16px",
+  padding: "10px 16px",
   cursor: "pointer",
+  borderBottom: "none",
   transition: "background 0.15s ease"
 };
 
 const desktopTrendSublabel = {
-  fontSize: "12px",
-  color: "#71767b",
-  marginBottom: "4px"
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: "10.5px",
+  color: "#6b7280",
+  textTransform: "uppercase",
+  letterSpacing: "0.05em",
+  marginBottom: "3px"
 };
 
 const desktopTrendTitle = {
-  fontSize: "15.5px",
-  fontWeight: "800",
-  color: "#c4c4c8",
-  marginBottom: "4px",
-  letterSpacing: "-0.2px"
+  fontSize: "14.5px",
+  fontWeight: "700",
+  color: "#f3f4f6",
+  marginBottom: "3px",
+  letterSpacing: "-0.01em"
 };
 
 const desktopTrendPosts = {
-  fontSize: "12.5px",
-  color: "#71767b"
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: "11.5px",
+  color: "#9ca3af"
 };
 
 const desktopHighlightCardStyle = {
@@ -787,7 +821,7 @@ const desktopHighlightThumbBox = {
   height: "86px",
   borderRadius: "8px",
   overflow: "hidden",
-  background: "#111",
+  background: "#14161b",
   flexShrink: 0,
   position: "relative"
 };
@@ -796,7 +830,8 @@ const desktopHighlightThumbImg = {
   width: "100%",
   height: "100%",
   objectFit: "cover",
-  display: "block"
+  display: "block",
+  filter: "brightness(0.96) contrast(1.01) saturate(1.06)"
 };
 
 const desktopHighlightPlayOverlay = {

@@ -1,4 +1,4 @@
-import { Play, Flame, Grid3X3, User as UserIcon, Sparkles, Video } from "lucide-react";
+import { AtelierCategoryGlyph } from "./components/AtelierIdentity";
 
 export const APP_CONFIG = {
   // 🟢 1. Core API & Ads
@@ -33,12 +33,12 @@ export const APP_CONFIG = {
   // 🟢 6. Categories & Navigation Tabs
   categories: ["knacks", "hotties", "baddies", "amateurs", "trends", "premium"],
   tabs: [
-    { icon: <Play size={22} />, label: "Knacks" },
-    { icon: <Grid3X3 size={22} />, label: "Hotties" },
-    { icon: <UserIcon size={22} />, label: "Baddies" },
-    { icon: <Video size={22} />, label: "Amateurs" },
-    { icon: <Flame size={22} />, label: "Trends" },
-    { icon: <Sparkles size={22} />, label: "Vip" }
+    { icon: <AtelierCategoryGlyph name="knacks" size={24} />, label: "Knacks" },
+    { icon: <AtelierCategoryGlyph name="hotties" size={24} />, label: "Hotties" },
+    { icon: <AtelierCategoryGlyph name="baddies" size={24} />, label: "Baddies" },
+    { icon: <AtelierCategoryGlyph name="amateurs" size={24} />, label: "Amateurs" },
+    { icon: <AtelierCategoryGlyph name="trends" size={24} />, label: "Trends" },
+    { icon: <AtelierCategoryGlyph name="vip" size={24} />, label: "Vip" }
   ],
 
   // 🟢 NEW: Paywall & Monetization Config
@@ -61,10 +61,10 @@ export const APP_CONFIG = {
   },
 
   subscriptionPackages: [
-    { id: '1_month', label: '1 Month', price: 19, priceText: '$19', priceUsd: 19, textUsd: '$19' },
-    { id: '2_months', label: '2 Months', price: 25, priceText: '$25', priceUsd: 25, textUsd: '$25' },
-    { id: '1_year', label: '1 Year', price: 95, priceText: '$95', priceUsd: 95, textUsd: '$95' },
-    { id: 'life_time', label: 'LifeTime', price: 250, priceText: '$250', priceUsd: 250, textUsd: '$250' }
+    { id: '1_month', label: '1 Month', stars: 1900, price: 1900, priceText: '1,900 Stars', priceUsd: 19, textUsd: '$19' },
+    { id: '2_months', label: '2 Months', stars: 2500, price: 2500, priceText: '2,500 Stars', priceUsd: 25, textUsd: '$25' },
+    { id: '1_year', label: '1 Year', stars: 9500, price: 9500, priceText: '9,500 Stars', priceUsd: 95, textUsd: '$95' },
+    { id: 'life_time', label: 'LifeTime', stars: 25000, price: 25000, priceText: '25,000 Stars', priceUsd: 250, textUsd: '$250' }
   ],
 
   // 🟢 Crypto Payment Options (Sleek dark aesthetics blending with modal)

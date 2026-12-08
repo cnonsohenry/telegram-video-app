@@ -19,9 +19,9 @@ export default function Privacy() {
   const dpoEmail = `dpo@${cleanDomain}`;
 
   return (
-    <div style={{ lineHeight: "1.75", color: "#d4d4d8", fontSize: "15px" }}>
-      <div style={noticeBoxStyle}>
-        <p style={{ margin: 0, color: "#d4d4d8" }}>
+    <div style={{ lineHeight: "1.75", color: "#d6d3cc", fontSize: "15px" }}>
+      <div className="atelier-legal-callout" style={noticeBoxStyle}>
+        <p style={{ margin: 0, color: "#d6d3cc" }}>
           <strong>NOTE:</strong> This Privacy Notice is drafted in English. In the event of a conflict between the English version and any translation, the English version shall prevail.
         </p>
       </div>
@@ -50,8 +50,8 @@ export default function Privacy() {
 
       <section>
         <h2 style={headerStyle}>2. Our Policy Towards Minors</h2>
-        <div style={{ ...noticeBoxStyle, borderLeftColor: "#f43f5e" }}>
-          <p style={{ margin: 0, color: "#f4f4f5" }}>
+        <div className="atelier-legal-callout atelier-legal-callout--alert" style={{ ...noticeBoxStyle, borderLeftColor: "#e11d48" }}>
+          <p style={{ margin: 0, color: "#f2efe9" }}>
             <strong>STRICT PROHIBITION:</strong> {brandName} prohibits minors from using the platform. Access is 
             forbidden for persons under the age of 18. If you believe a minor has provided us with personal 
             information, contact <strong>{APP_CONFIG.supportEmail}</strong> immediately for deletion.
@@ -73,7 +73,7 @@ export default function Privacy() {
         </p>
 
         <h3 style={subHeaderStyle}>Account & Community Information</h3>
-        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d4d4d8" }}>
+        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d6d3cc" }}>
           <li><strong>Email Address:</strong> Used for account credentials, verification, and critical service notifications.</li>
           <li><strong>Username & Display Name:</strong> Used to identify your public activity on the platform.</li>
           <li><strong>Profile Picture URL:</strong> Used as your default profile avatar on the platform (which you can change anytime).</li>
@@ -83,7 +83,7 @@ export default function Privacy() {
         <p style={textBlockStyle}>
           When you register or log in using Google Sign-In (OAuth 2.0), we receive specific profile information from Google with your explicit permission:
         </p>
-        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d4d4d8" }}>
+        <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "8px", color: "#d6d3cc" }}>
           <li><strong>Google Account Identifier:</strong> Unique numeric Google ID (<code>sub</code>) to securely authenticate your account.</li>
           <li><strong>Full Name:</strong> Used to set your initial display name on {brandName}.</li>
           <li><strong>Verified Email Address:</strong> Used to authenticate your account and prevent fraud.</li>
@@ -93,8 +93,8 @@ export default function Privacy() {
 
       <section>
         <h2 style={headerStyle}>5. Google API Services & OAuth 2.0 User Data Policy</h2>
-        <div style={{ ...noticeBoxStyle, borderLeftColor: "#f43f5e" }}>
-          <p style={{ margin: "0 0 10px 0", color: "#f4f4f5", fontWeight: "700", fontSize: "16px" }}>
+        <div className="atelier-legal-callout" style={noticeBoxStyle}>
+          <p style={{ margin: "0 0 10px 0", color: "#f2efe9", fontWeight: "700", fontSize: "16px" }}>
             Google User Data Protection & Limited Use Disclosure
           </p>
           <p style={{ margin: "0 0 10px 0", lineHeight: "1.7" }}>
@@ -106,8 +106,8 @@ export default function Privacy() {
             <li><strong>No Third-Party AI Training:</strong> Your Google user data is never used or transferred to develop, train, or improve any generalized Artificial Intelligence (AI) or Machine Learning (ML) models.</li>
             <li><strong>Data Sharing Restrictions:</strong> Google user data is only shared with trusted cloud infrastructure providers strictly as required to provide you with the {brandName} service, and never for secondary purposes.</li>
           </ul>
-          <p style={{ margin: "0", color: "#d4d4d8", fontStyle: "italic" }}>
-            <strong>Mandatory Google Limited Use Compliance:</strong> {brandName}’s use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer" style={{ color: "#f43f5e", textDecoration: "underline" }}>Google API Services User Data Policy</a>, including the Limited Use requirements.
+          <p style={{ margin: "0", color: "#d1d5db", fontStyle: "italic" }}>
+            <strong>Mandatory Google Limited Use Compliance:</strong> {brandName}’s use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer" style={{ color: "#f3f4f6", textDecoration: "underline" }}>Google API Services User Data Policy</a>, including the Limited Use requirements.
           </p>
         </div>
       </section>
@@ -136,17 +136,17 @@ export default function Privacy() {
         <p style={textBlockStyle}>
           We retain your personal data and Google OAuth information only for as long as your account remains active or as necessary to provide you with services.
         </p>
-        <div style={noticeBoxStyle}>
-          <p style={{ margin: "0 0 10px 0", color: "#f4f4f5", fontWeight: "700" }}>How to Request Immediate Data Deletion:</p>
+        <div className="atelier-legal-callout" style={noticeBoxStyle}>
+          <p style={{ margin: "0 0 10px 0", color: "#f2efe9", fontWeight: "700" }}>How to Request Immediate Data Deletion:</p>
           <p style={{ margin: "0 0 8px 0" }}>
             You have the absolute right to delete your account, personal data, and revoke Google authentication credentials at any time:
           </p>
           <ul style={{ paddingLeft: "20px", margin: "0 0 10px 0", display: "flex", flexDirection: "column", gap: "6px" }}>
             <li><strong>In-App Deletion:</strong> Navigate to <strong>Settings</strong> ➡️ <strong>Account</strong> ➡️ <strong>Delete Account</strong>.</li>
             <li><strong>Email Request:</strong> Send an email with the subject "Data Deletion Request" from your registered email address to <strong>{APP_CONFIG.supportEmail}</strong> or <strong>{dpoEmail}</strong>.</li>
-            <li><strong>Google Account Permissions:</strong> You can also instantly revoke {brandName}'s access directly via your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer" style={{ color: "#f43f5e", textDecoration: "underline" }}>Google Account Security Permissions</a>.</li>
+            <li><strong>Google Account Permissions:</strong> You can also instantly revoke {brandName}'s access directly via your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer" style={{ color: "#f3f4f6", textDecoration: "underline" }}>Google Account Security Permissions</a>.</li>
           </ul>
-          <p style={{ margin: "0", fontSize: "13px", color: "#a1a1aa" }}>
+          <p style={{ margin: "0", fontSize: "13px", color: "#8a877f" }}>
             Upon receiving an account deletion request, your profile, authentication tokens, uploaded media, and activity logs are permanently expunged from our live databases within <strong>30 days</strong>.
           </p>
         </div>
@@ -169,11 +169,11 @@ export default function Privacy() {
 
       <section>
         <h2 style={headerStyle}>10. Contact Information</h2>
-        <div style={noticeBoxStyle}>
-          <p style={{ margin: "0 0 8px 0", color: "#d4d4d8" }}><strong style={{ color: "#f4f4f5" }}>General Support:</strong> {APP_CONFIG.supportEmail}</p>
-          <p style={{ margin: "0 0 8px 0", color: "#d4d4d8" }}><strong style={{ color: "#f4f4f5" }}>Data Protection Officer:</strong> {dpoEmail}</p>
-          <p style={{ margin: 0, color: "#d4d4d8" }}>
-            <strong style={{ color: "#f4f4f5" }}>Address:</strong><br/>
+        <div className="atelier-legal-callout" style={noticeBoxStyle}>
+          <p style={{ margin: "0 0 8px 0", color: "#d6d3cc" }}><strong style={{ color: "#f2efe9" }}>General Support:</strong> {APP_CONFIG.supportEmail}</p>
+          <p style={{ margin: "0 0 8px 0", color: "#d6d3cc" }}><strong style={{ color: "#f2efe9" }}>Data Protection Officer:</strong> {dpoEmail}</p>
+          <p style={{ margin: 0, color: "#d6d3cc" }}>
+            <strong style={{ color: "#f2efe9" }}>Address:</strong><br/>
             {APP_CONFIG.companyName}<br/>
             {APP_CONFIG.legalAddress.map((line, index) => (
               <React.Fragment key={index}>

@@ -1,31 +1,51 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
-import { ArrowUp, ArrowLeft, ChevronsDown } from "lucide-react";
+import { ArrowLeft, ChevronsDown } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
 import VideoCard from "../components/VideoCard";
 import PullToRefresh from "../components/PullToRefresh"; 
 import { useVideos } from "../hooks/useVideos";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { expandApp } from "../utils/telegram";
 import { triggerSmartlinkIfEligible } from "../utils/adManager";
 import LegalFooter from "../components/LegalFooter";
 import { APP_CONFIG } from "../config"; 
-import { isUserSubscribedToCreator, getVideoCreatorHandle, isUserAdExempt } from "../utils/subscription"; 
+import { isUserSubscribedToCreator, getVideoCreatorHandle, isSessionAdExempt } from "../utils/subscription"; 
+import { openPremiumUnlockModal } from "../utils/stars";
 import { showToast, promptLogin } from "../utils/toast"; 
-import { isBackgroundScrollLocked } from "../utils/scrollLock";
+import { isBackgroundScrollLocked, useRestoreScrollAfterOverlay } from "../utils/scrollLock";
 import {
   getAuthAndViewerHeaders,
   getInitialHomeCategoryIndex,
-  rememberHomeCategory
+  rememberHomeCategory,
+  navigateSpa
 } from "../utils/viewer";
+import { trackEvent } from "../utils/behaviorTracker";
+import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 
 const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
 const CATEGORY_FEED_MODES = ["for_you", "weekly_best", "recent"];
 
-export default function Home({ user, isActive = true, onProfileClick, setHideFooter, setActiveVideo, setShowPaywall, onCreatorClick }) {
-  // 🟢 Initialize category tab from URL search params, remembered tab, or user preferred interests
+function isVideoMatchingHomeCategory(video, category) {
+  if (!video || !category) return false;
+  if (category === "trends") return true;
+  if (video.category === category) return true;
+  if (category === "amateurs" && video.category === "amateur") return true;
+  if (category === "premium" && Boolean(video.is_premium)) return true;
+  return false;
+}
+
+export default function Home({ user, isActive = true, isAnyModalOpen = false, onProfileClick, setHideFooter, setActiveVideo, setShowPaywall, onCreatorClick }) {
+  // Track whether the user explicitly chose or deep-linked ?cat= so random landing never rewrites / into /?cat=
+  const hasExplicitCategoryRef = useRef(
+    typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).has("cat")
+  );
+
+  // 🟢 Initialize category tab from explicit ?cat= param or randomly across Home tabs
   const [activeTab, setActiveTab] = useState(() =>
-    getInitialHomeCategoryIndex(APP_CONFIG.categories, user)
+    getInitialHomeCategoryIndex(APP_CONFIG.categories)
   ); 
   const [trendsTimeframe, setTrendsTimeframe] = useState(() => TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)]);
 
@@ -42,7 +62,6 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   const [searchTerm, setSearchTerm] = useState("");
   const [videoCache, setVideoCache] = useState({});
   const [cacheOrder, setCacheOrder] = useState([]); 
-  const [showScrollTop, setShowScrollTop] = useState(false);
   const [isChangingTab, setIsChangingTab] = useState(false);
   const [activeGroup, setActiveGroup] = useState(null);
 
@@ -70,9 +89,11 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
   const currentCategory = APP_CONFIG.categories[activeTab];
   const isDesktop = windowWidth > 1024;
+  useSmoothWheelScroll(scrollContainerRef, { enabled: isDesktop && isActive });
   
   const shouldHideUI = isUIHidden;
-  const fetchLimit = isDesktop ? 15 : 12;
+  const fetchLimit = isDesktop ? 25 : 18;
+  const homeLoadSentinelRef = useRef(null);
   
   const categoryForFetch = currentCategory === "trends" 
     ? `${currentCategory}&timeframe=${trendsTimeframe}` 
@@ -80,7 +101,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
         ? `${currentCategory}&sort=${categoryFeedModes[currentCategory] || "for_you"}`
         : currentCategory);
 
-  const { videos, sidebarSuggestions, loading, loadMore } = useVideos(categoryForFetch, fetchLimit);
+  const { videos, sidebarSuggestions, loading, loadingMore, hasMore, loadMore } = useVideos(categoryForFetch, fetchLimit);
 
   // 🟢 Slidable Category Tabs & TikTok-Style Sliding Indicator
   const tabsNavRef = useRef(null);
@@ -180,10 +201,10 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
       return {
         opacity: 1,
         transform: "scale(1)",
-        color: "#d4d4d8",
-        fontWeight: "700",
+        color: "var(--atelier-ivory, #f2efe9)",
+        fontWeight: "600",
         textShadow: "none",
-        letterSpacing: "0.15px",
+        letterSpacing: "0.01em",
         fontSize: "13.5px",
         transition: "opacity 0.28s cubic-bezier(0.25, 1, 0.5, 1), transform 0.28s cubic-bezier(0.25, 1, 0.5, 1), color 0.25s ease, font-weight 0.2s ease, text-shadow 0.25s ease",
         display: "inline-block"
@@ -338,10 +359,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     } 
     // 🟢 Prevent displaying videos until we are 100% sure they belong to the new fetch
     else if (!loading && videos.length > 0 && isVideosFresh) {
-       const isCorrectCategory = currentCategory === "trends" 
-         || videos[0].category === currentCategory 
-         || (currentCategory === "amateurs" && (videos[0].category === "amateurs" || videos[0].category === "amateur"));
-       if (isCorrectCategory) {
+       if (isVideoMatchingHomeCategory(videos[0], currentCategory)) {
           baseList = videos;
        }
     }
@@ -388,10 +406,9 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   }, [loading]);
 
   useEffect(() => {
-    // 🟢 Prevent the system from improperly caching the previous tab's videos as "Trends"
+    // 🟢 Prevent the system from improperly caching the previous tab's videos under another tab
     if (!loading && videos?.length > 0 && isVideosFresh) {
-      const isCorrectCategory = currentCategory === "trends" || videos[0].category === currentCategory;
-      if (isCorrectCategory) {
+      if (isVideoMatchingHomeCategory(videos[0], currentCategory)) {
         updateCache(currentCategory, videos);
       }
     }
@@ -464,6 +481,15 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     
     const catName = APP_CONFIG.categories[index];
     rememberHomeCategory(catName);
+    if (!fromHistory && catName) {
+      trackEvent("category_select", {
+        target_type: "category",
+        target_id: catName,
+        category: catName,
+        metadata: { surface: "home", index },
+        dedupMs: 500
+      });
+    }
     let shouldResetCategoryScroll = false;
     if (catName === "trends") {
       const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
@@ -506,6 +532,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     requestAnimationFrame(() => setScrollY(nextY));
 
     if (!fromHistory) {
+      hasExplicitCategoryRef.current = true;
       const catName = APP_CONFIG.categories[index];
       const currentState = window.history.state || {};
       const newState = {
@@ -535,12 +562,16 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     if (catIndex !== -1) {
       handleTabClick(catIndex);
     } else {
-      window.location.href = `/?tab=explore&category=${encodeURIComponent(catId)}`;
+      navigateSpa(
+        { tab: "explore", exploreTab: "for_you", category: catId },
+        `/?tab=explore&category=${encodeURIComponent(catId)}`
+      );
     }
   }, [handleTabClick]);
 
-  // 🟢 Normalize initial history state for Home category
+  // 🟢 Sync history state/URL for Home category only when explicitly selected or deep-linked
   useEffect(() => {
+    if (!hasExplicitCategoryRef.current) return;
     const currentCat = APP_CONFIG.categories[activeTab];
     const currentState = window.history.state || {};
     if (!currentState.cat) {
@@ -608,8 +639,10 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
   useEffect(() => {
     const handleTabReselect = (e) => {
       if (e.detail === "home") {
-        scrollToTop();
+        scrollPositionRef.current = 0;
         const currentCat = APP_CONFIG.categories[activeCategoryRef.current];
+        if (currentCat) categoryScrollRef.current[currentCat] = 0;
+        scrollToTop();
         if (["knacks", "baddies", "hotties", "amateurs"].includes(currentCat)) {
           const newMode = CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
           setCategoryFeedModes(prev => ({ ...prev, [currentCat]: newMode }));
@@ -650,7 +683,10 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
       setActiveVideo({ ...video, video_url: null }); 
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}`, { headers });
-      if (!res.ok) throw new Error("Server error");
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || "Server error");
+      }
       const data = await res.json();
       if (data.video_url) {
         setActiveVideo(prev => ({ ...prev, video_url: data.video_url }));
@@ -668,11 +704,40 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
     }
     if (!video) return;
 
+    if (video.category === "premium" || video.is_premium) {
+      const hasAccess = isUserSubscribedToCreator(user, video);
+      if (!hasAccess) {
+        const creatorHandle = getVideoCreatorHandle(video);
+        openPremiumUnlockModal({
+          video,
+          onUnlocked: (unlockedVid) => {
+            if (unlockedVid.is_group && !activeGroup) {
+              handleOpenVideo(unlockedVid, e);
+            } else {
+              playVideo(unlockedVid);
+            }
+          },
+          onOpenCreator: (uname, opts) => {
+            window.dispatchEvent(new CustomEvent("openCreatorProfile", {
+              detail: { username: uname || creatorHandle, ...(opts || { autoSubscribe: true }) }
+            }));
+          }
+        });
+        return;
+      }
+      if (!video.is_group || activeGroup) {
+        playVideo(video);
+        return;
+      }
+    }
+
     if (video.is_group && !activeGroup) {
       scrollPositionRef.current = getScrollY();
 
       try {
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`);
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`, {
+          headers: getAuthAndViewerHeaders()
+        });
         const groupVideos = await res.json();
         
         const cleanGroupVideos = Array.isArray(groupVideos)
@@ -698,24 +763,6 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
       } catch (err) {
         showToast("🚨 Failed to load album contents.", "error");
       }
-      return;
-    }
-
-    if (video.category === "premium" || video.is_premium) {
-      const hasAccess = isUserSubscribedToCreator(user, video);
-      if (!hasAccess) {
-        const token = localStorage.getItem("token");
-        if (!token) {
-          promptLogin("subscribe");
-          return;
-        }
-        const creatorHandle = getVideoCreatorHandle(video);
-        window.dispatchEvent(new CustomEvent("openCreatorProfile", {
-          detail: { username: creatorHandle, autoSubscribe: true }
-        }));
-        return;
-      }
-      playVideo(video);
       return;
     }
 
@@ -770,31 +817,48 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
             if (res.ok) {
               const data = await res.json();
               updateCache(cat, data.videos);
+              warmGalleryThumbnails(data.videos, { limit: 12 });
             }
           } catch (e) {}
         }
       }
     };
-    const timer = setTimeout(prefetch, 5000);
+    const timer = setTimeout(prefetch, 2000);
     return () => clearTimeout(timer);
   }, [isActive, activeTab, loading, videos, videoCache, updateCache, fetchLimit, trendsTimeframe]);
+
+  // 🟢 TikTok-style lookahead infinite scroll: triggers 1600px before bottom to flush pre-buffered pages in 0ms
+  useEffect(() => {
+    if (!isActive || activeGroup || loading || loadingMore || !hasMore || isChangingTab) return;
+    const sentinel = homeLoadSentinelRef.current;
+    if (!sentinel) return;
+
+    const rootEl = isDesktop ? scrollContainerRef.current : null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMore();
+        }
+      },
+      { root: rootEl, rootMargin: "1600px 0px", threshold: 0 }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [isActive, activeGroup, loading, loadingMore, hasMore, isChangingTab, isDesktop, loadMore]);
 
   useEffect(() => {
     const target = isDesktop ? scrollContainerRef.current : window;
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isActive || isBackgroundScrollLocked()) return;
+      if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
       const currentY = getScrollY();
       if (!activeGroupRef.current) {
         scrollPositionRef.current = currentY;
         const curCat = APP_CONFIG.categories[activeCategoryRef.current];
         if (curCat) categoryScrollRef.current[curCat] = currentY;
       }
-      setShowScrollTop(prev => {
-        const next = currentY > 400;
-        return prev !== next ? next : prev;
-      });
 
       if (currentY < 50) {
         setIsUIHidden(prev => prev ? false : prev);
@@ -809,7 +873,28 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 
     target.addEventListener("scroll", handleScroll, { passive: true });
     return () => target.removeEventListener("scroll", handleScroll);
-  }, [isDesktop, isActive, getScrollY]);
+  }, [isDesktop, isActive, isAnyModalOpen, getScrollY]);
+
+  const getSavedHomeScrollY = useCallback(() => {
+    if (activeGroupRef.current) return 0;
+    const curCat = APP_CONFIG.categories[activeCategoryRef.current];
+    return (curCat ? categoryScrollRef.current[curCat] : undefined) ?? scrollPositionRef.current ?? 0;
+  }, []);
+
+  useRestoreScrollAfterOverlay({
+    isActive,
+    isBlocked: isAnyModalOpen || !isActive,
+    isDesktop,
+    getSavedY: getSavedHomeScrollY,
+    getScrollY,
+    setScrollY
+  });
+
+  useEffect(() => {
+    if (isActive) {
+      setIsUIHidden(false);
+    }
+  }, [isActive]);
 
   useEffect(() => {
     setHideFooter(shouldHideUI);
@@ -953,7 +1038,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
       <div style={{
         position: "fixed",
         top: 0, left: 0, right: 0,
-        height: isDesktop ? "70px" : "auto",
+        height: isDesktop ? "60px" : "auto",
         zIndex: 1000,
         transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease",
         transform: shouldHideUI ? "translateY(-100%)" : "translateY(0)",
@@ -1019,8 +1104,8 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
             width: "80px",
             flexShrink: 0,
             position: "sticky",
-            top: shouldHideUI ? "0px" : "70px",
-            height: shouldHideUI ? "100vh" : "calc(100vh - 70px)",
+            top: shouldHideUI ? "0px" : "60px",
+            height: shouldHideUI ? "100vh" : "calc(100vh - 60px)",
             zIndex: 110,
             transition: "top 0.3s cubic-bezier(0.4, 0, 0.2, 1), height 0.3s cubic-bezier(0.4, 0, 0.2, 1)"
           }}>
@@ -1032,8 +1117,9 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
                   className="desktop-category-btn"
                   style={{ 
                     ...desktopTabButtonStyle, 
-                    background: activeTab === index ? "rgba(255,255,255,0.08)" : "transparent", 
-                    color: activeTab === index ? "var(--primary-color)" : "#f4f4f5" 
+                    background: activeTab === index ? "#17191d" : "transparent", 
+                    color: activeTab === index ? "#f3f4f6" : "#9ca3af",
+                    border: "none"
                   }}
                   aria-label={formatCategoryLabel(tab.label)}
                 >
@@ -1068,7 +1154,7 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
               minHeight: "100dvh"
             }}>
               <div style={{ 
-                 paddingTop: isDesktop ? "90px" : "115px", 
+                 paddingTop: isDesktop ? "76px" : "92px", 
                  paddingLeft: isDesktop ? "25px" : "15px",
                  paddingRight: isDesktop ? "25px" : "15px",
                  paddingBottom: "80px"
@@ -1084,19 +1170,23 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
                    </div>
                  )}
 
-                 <div style={{ 
-                   display: "grid", 
-                   gridTemplateColumns: isDesktop ? "repeat(5, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", 
-                   gap: isDesktop ? "20px" : "10px",
-                   alignItems: "start", 
-                   animation: "fadeIn 0.3s ease-out" 
-                 }}>
+                 <div
+                   data-home-video-grid="true"
+                   style={{ 
+                     display: "grid", 
+                     gridTemplateColumns: isDesktop ? "repeat(5, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", 
+                     gap: isDesktop ? "20px" : "10px",
+                     alignItems: "start", 
+                     animation: "fadeIn 0.3s ease-out" 
+                   }}
+                 >
                   
                     {actualVideosToDisplay.map((v, idx) => (
                       <VideoCard 
                         key={`${v.chat_id}:${v.message_id}`} 
                         video={v} 
-                        priority={idx < 2}
+                        priority={idx < (isDesktop ? 10 : 6)}
+                        isAnyModalOpen={isAnyModalOpen || !isActive}
                         onOpen={(vData, e) => handleOpenVideo(vData, e)} 
                       />
                     ))}
@@ -1104,57 +1194,43 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
                     {(loading || isChangingTab) && !activeGroup && actualVideosToDisplay.length === 0 && (
                       [...Array(fetchLimit)].map((_, i) => <div key={i} style={skeletonSocket} />)
                     )}
+                    {loadingMore && !activeGroup && actualVideosToDisplay.length > 0 && (
+                      [...Array(isDesktop ? 5 : 4)].map((_, i) => <div key={`more-skel-${i}`} style={skeletonSocket} />)
+                    )}
                  </div>
 
-                 {actualVideosToDisplay.length > 0 && !activeGroup && !isUserAdExempt(user) && (
+                 {!activeGroup && hasMore && actualVideosToDisplay.length > 0 && (
+                   <div ref={homeLoadSentinelRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />
+                 )}
+
+                 {actualVideosToDisplay.length > 0 && !activeGroup && !isSessionAdExempt(user) && (
                    <ExoClickWidget />
                  )}
                  
-                 {(!loading && !isChangingTab && !activeGroup) && actualVideosToDisplay.length > 0 && (
-                   <button onClick={loadMore} style={showMoreButtonStyle}>
-                     
+                 {(!loading && !loadingMore && !isChangingTab && !activeGroup && hasMore) && actualVideosToDisplay.length > 0 && (
+                   <button onClick={loadMore} style={{ ...showMoreButtonStyle, opacity: 0.72, padding: "12px 18px" }}>
                      {previewThumbnails.length > 0 && (
                        <div style={{ display: 'flex', alignItems: 'center' }}>
                          {previewThumbnails.map((thumb, i) => (
                            <div 
                              key={i} 
                              style={{
-                               width: '32px',
-                               height: '32px',
+                               width: '28px',
+                               height: '28px',
                                borderRadius: '50%',
-                               marginLeft: i === 0 ? '0' : '-12px',
+                               marginLeft: i === 0 ? '0' : '-10px',
                                border: '2px solid #1c1c1e',
                                backgroundImage: `url(${thumb})`,
                                backgroundSize: 'cover',
                                backgroundPosition: 'center',
                                backgroundColor: '#333',
-                               zIndex: 3 - i,
-                               boxShadow: "0 2px 4px rgba(0,0,0,0.2)"
+                               zIndex: 3 - i
                              }} 
                            />
                          ))}
                        </div>
                      )}
-                     
-                     <span>See more videos</span>
-
-                     <div style={{
-                       position: "absolute",
-                       bottom: "4px",
-                       left: "0",
-                       right: "0",
-                       display: "flex",
-                       justifyContent: "center",
-                       pointerEvents: "none",
-                       animation: "bounce 1.5s infinite" 
-                     }}>
-                       <ChevronsDown 
-                         size={16} 
-                         color="#8e8e8e" 
-                         style={{ transform: "scaleX(3.5)" }} 
-                       />
-                     </div>
-                     
+                     <span>Load more videos</span>
                    </button>
                  )}
               </div>
@@ -1185,24 +1261,15 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
               window.dispatchEvent(new CustomEvent("openSearchModal", { detail: { query: q } }));
             }}
             style={{
-              top: shouldHideUI ? "0px" : "70px",
-              height: shouldHideUI ? "100vh" : "calc(100vh - 70px)",
+              top: shouldHideUI ? "0px" : "60px",
+              height: shouldHideUI ? "100vh" : "calc(100vh - 60px)",
               transition: "top 0.3s cubic-bezier(0.4, 0, 0.2, 1), height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-              borderLeft: "1px solid var(--border-color)",
+              borderLeft: "none",
               flexShrink: 0
             }}
           />
         )}
       </div>
-
-      {!isDesktop && (
-        <button 
-          onClick={scrollToTop} 
-          style={{ ...scrollTopButtonStyle, opacity: showScrollTop ? 1 : 0, transform: showScrollTop ? "translateY(0)" : "translateY(20px)", pointerEvents: showScrollTop ? "auto" : "none" }}
-        >
-          <ArrowUp size={24} color="#d4d4d8" />
-        </button>
-      )}
 
       <style>{`
         @keyframes bounce {
@@ -1225,15 +1292,15 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
           left: calc(100% + 10px);
           top: 50%;
           transform: translateY(-50%) translateX(-6px);
-          background-color: #18181b;
-          border: 1px solid rgba(255, 255, 255, 0.12);
+          background-color: #14161b;
+          border: none;
           color: #f4f4f5;
-          font-size: 13px;
-          font-weight: 700;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          letter-spacing: -0.1px;
-          padding: 6px 12px;
-          border-radius: 8px;
+          font-size: 12.5px;
+          font-weight: 600;
+          font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', sans-serif);
+          letter-spacing: 0.01em;
+          padding: 6px 14px;
+          border-radius: 9999px;
           white-space: nowrap;
           pointer-events: none;
           box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
@@ -1265,35 +1332,35 @@ export default function Home({ user, isActive = true, onProfileClick, setHideFoo
 }
 
 // 🖌 STYLES
-const skeletonSocket = { width: "100%", aspectRatio: "9/16", background: "#1a1a1a", borderRadius: "12px", animation: "pulse 1.5s infinite" };
-const mobileNavWrapper = { position: "relative", width: "100%", background: "var(--bg-color)", borderBottom: "1px solid var(--border-color)", zIndex: 1000 };
+const skeletonSocket = { width: "100%", aspectRatio: "9/16", background: "#14161b", borderRadius: "10px", border: "1px solid rgba(255, 255, 255, 0.04)", animation: "pulse 1.5s infinite" };
+const mobileNavWrapper = { position: "relative", width: "100%", background: "var(--bg-color, #0a0b0d)", borderBottom: "none", zIndex: 1000 };
 const mobileNavStyle = { display: "flex", alignItems: "center", overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap", scrollbarWidth: "none", msOverflowStyle: "none", WebkitOverflowScrolling: "touch", scrollBehavior: "smooth", position: "relative", padding: "0 8px" };
-const tabButtonStyle = { flexShrink: 0, padding: "12px 9px 11px 9px", background: "none", border: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent", outline: "none" };
+const tabButtonStyle = { flexShrink: 0, padding: "10px 10px 9px 10px", background: "none", border: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent", outline: "none" };
 const indicatorStyle = { position: "absolute", bottom: 0, left: 0, display: "flex", justifyContent: "center", transition: "transform 0.3s cubic-bezier(0.25, 1, 0.5, 1), width 0.3s cubic-bezier(0.25, 1, 0.5, 1)", pointerEvents: "none", zIndex: 2 };
-const indicatorPillStyle = { width: "22px", height: "3px", borderRadius: "3px", background: "var(--primary-color)" };
-const sidebarStyle = { width: "80px", height: "100%", position: "absolute", top: 0, left: 0, display: "flex", flexDirection: "column", gap: "8px", background: "rgba(9, 9, 11, 0.85)", backdropFilter: "blur(12px)", borderRight: "1px solid var(--border-color)", padding: "20px 0", boxSizing: "border-box" };
-const desktopTabButtonStyle = { display: "flex", alignItems: "center", justifyContent: "center", position: "relative", border: "none", borderRadius: "12px", cursor: "pointer", width: "calc(100% - 16px)", margin: "0 8px", height: "50px", transition: "all 0.15s ease", outline: "none" };
+const indicatorPillStyle = { width: "24px", height: "2px", borderRadius: "2px", background: "#2f333f" };
+const sidebarStyle = { width: "80px", height: "100%", position: "absolute", top: 0, left: 0, display: "flex", flexDirection: "column", gap: "6px", background: "var(--bg-color, #0a0b0d)", borderRight: "none", padding: "16px 0", boxSizing: "border-box" };
+const desktopTabButtonStyle = { display: "flex", alignItems: "center", justifyContent: "center", position: "relative", border: "none", borderRadius: "9999px", cursor: "pointer", width: "calc(100% - 16px)", margin: "0 8px", height: "46px", transition: "background-color 0.2s ease, color 0.2s ease", outline: "none" };
 const showMoreButtonStyle = { 
   position: "relative", 
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center", 
-  gap: "10px", // Slightly tighter gap between text and thumbnails
-  margin: "30px 0", // Tighter margins around the button
-  background: "transparent", 
-  color: "#d4d4d8", 
-  padding: "10px 20px 18px 20px", // 🟢 Drastically reduced height
-  borderRadius: "35px", // 🟢 Adjusted curve to look natural on a thinner button
-  border: "1px solid rgba(255, 255, 255, 0.15)", // 🟢 Softer border color for a premium feel
-  fontWeight: "700", // 🟢 Changed from 900 to 700 to look less bulky
-  fontSize: "14px", // Sleeker text size
+  gap: "10px",
+  margin: "30px 0",
+  background: "#181a20", 
+  color: "#f3f4f6", 
+  padding: "14px 20px",
+  borderRadius: "9999px",
+  border: "none",
+  fontWeight: "600",
+  fontSize: "13.5px",
+  letterSpacing: "0.02em",
   cursor: "pointer", 
   width: "100%", 
-  transition: "all 0.2s ease" 
+  transition: "border-color 0.2s ease, background-color 0.2s ease" 
 };
-const scrollTopButtonStyle = { position: "fixed", bottom: "30px", right: "10px", width: "50px", height: "50px", borderRadius: "50%", background: "var(--primary-color)", border: "none", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, cursor: "pointer" };
 const groupHeaderStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 0 15px 0", marginBottom: "15px", borderBottom: "1px solid rgba(255,255,255,0.1)" };
-const backButtonStyle = { display: "inline-flex", alignItems: "center", gap: "8px", background: "none", border: "none", color: "#d4d4d8", fontSize: "15px", fontWeight: "600", cursor: "pointer", padding: "8px 12px 8px 4px", minHeight: "44px", borderRadius: "8px", WebkitTapHighlightColor: "transparent" };
+const backButtonStyle = { display: "inline-flex", alignItems: "center", gap: "8px", background: "none", border: "none", color: "#d4d4d8", fontSize: "15px", fontWeight: "600", cursor: "pointer", padding: "8px 12px 8px 4px", minHeight: "44px", borderRadius: "9999px", WebkitTapHighlightColor: "transparent" };
 const groupTitleStyle = { fontSize: "13px", color: "#8e8e8e", fontWeight: "500" };
 const seoFooterStyle = { padding: "20px 25px", fontSize: "12px", color: "#666", textAlign: "center", lineHeight: "1.6", maxWidth: "800px", margin: "20px auto 0", borderTop: "1px solid rgba(255,255,255,0.05)" };
 

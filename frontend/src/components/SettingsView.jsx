@@ -9,7 +9,6 @@ import {
   ChevronRight,
   TrendingUp,
   Eye,
-  Share2,
   CheckCircle,
   DollarSign,
   ShieldCheck,
@@ -27,14 +26,19 @@ import {
   Smartphone,
   Search,
   Sparkles,
-  Clock
+  Clock,
+  Star,
+  AlertCircle
 } from "lucide-react";
 import LegalFooter from "./LegalFooter";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
-import { showToast, promptEmailVerification, openShareSheet, showConfirm } from "../utils/toast";
+import { AtelierShareGlyph } from "./AtelierIdentity";
+import { showToast, promptEmailVerification, openShareSheet, showConfirm, openFeedbackSheet } from "../utils/toast";
+import { trackEvent } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
 import { notifyPlaybackPrefsChanged, getAuthAndViewerHeaders } from "../utils/viewer";
 import AccountSecurityModals from "./AccountSecurityModals";
+import { formatStars, starsToUsd, openStarStoreModal } from "../utils/stars";
 
 // IMPORT CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
@@ -179,6 +183,7 @@ export default function SettingsView({
     localStorage.setItem("mute_start", String(next));
     notifyPlaybackPrefsChanged();
     syncSettingsToBackend({ mute_start: next });
+    trackEvent("setting_change", { target_type: "setting", target_id: "mute_start", value_num: next ? 1 : 0 });
     showToast(next ? "Videos start muted" : "Videos start unmuted", "info");
   };
 
@@ -376,7 +381,14 @@ export default function SettingsView({
         : {
             id: "become_creator",
             title: "Creator and monetization",
-            subtitle: user?.kyc_status === "verified" ? "Activate creator account" : "Verify email & KYC",
+            subtitle:
+              user?.kyc_status === "verified"
+                ? "Activate creator account"
+                : user?.kyc_status === "pending"
+                  ? "Identity KYC under review"
+                  : user?.kyc_status === "rejected"
+                    ? "KYC update required"
+                    : "Verify email & KYC",
             keywords: "upgrade creator monetize kyc verify earn subscriptions",
             icon: ShieldCheck,
             suggested: true,
@@ -414,7 +426,7 @@ export default function SettingsView({
         title: "Share profile",
         subtitle: "Copy or share your profile link",
         keywords: "share link copy url profile",
-        icon: Share2,
+        icon: AtelierShareGlyph,
         suggested: false,
         action: () => runDirectActionFromSearch(handleShareClick)
       },
@@ -474,6 +486,20 @@ export default function SettingsView({
         icon: Trash2,
         suggested: false,
         action: () => openSubViewFromSearch("media")
+      },
+      {
+        id: "report_problem",
+        title: "Report a problem",
+        subtitle: "More info and support · Tell us what felt broken or slow",
+        keywords: "report bug problem help support issue broken feedback error",
+        icon: AlertCircle,
+        suggested: false,
+        action: () => {
+          handleCloseSearchModal.transition("supportFeedback");
+          setShowSearchModal(false);
+          setSearchQuery("");
+          openFeedbackSheet({ category: "other" });
+        }
       },
       {
         id: "telegram",
@@ -630,8 +656,17 @@ export default function SettingsView({
                     @{user?.username || "user"} · Username, password & verification
                   </div>
                 </div>
-                <ChevronRight size={19} strokeWidth={2.3} color="#71717a" />
+                <ChevronRight size={21} strokeWidth={2.2} color="#71717a" />
               </div>
+
+              <SettingsMenuRow
+                icon={Star}
+                iconColor="#f3f4f6"
+                label="Stars Balance"
+                value={`${formatStars(user?.stars_balance || 0)} Stars (${starsToUsd(user?.stars_balance || 0)})`}
+                valueColor="#e5e7eb"
+                onClick={() => openStarStoreModal()}
+              />
 
               <div style={sectionSpacerStyle} />
 
@@ -662,7 +697,7 @@ export default function SettingsView({
                   label="Creator Studio"
                   value={`${creatorStats?.subscribers || 0} fans · ${
                     Number(user?.subscription_price) > 0
-                      ? `$${Number(user.subscription_price).toLocaleString()}/mo`
+                      ? `${Number(user.subscription_price).toLocaleString()} Stars/mo`
                       : "Free"
                   }`}
                   onClick={onOpenCreatorStudio}
@@ -670,16 +705,30 @@ export default function SettingsView({
               ) : (
                 <SettingsMenuRow
                   icon={ShieldCheck}
-                  iconColor="#f43f5e"
+                  iconColor="#f3f4f6"
                   label="Creator and monetization"
-                  value={user?.kyc_status === "verified" ? "Activate" : "Verify"}
-                  valueColor="#f43f5e"
+                  value={
+                    user?.kyc_status === "verified"
+                      ? "Activate"
+                      : user?.kyc_status === "pending"
+                        ? "Pending"
+                        : user?.kyc_status === "rejected"
+                          ? "Resubmit"
+                          : "Verify"
+                  }
+                  valueColor={
+                    user?.kyc_status === "pending"
+                      ? "#f59e0b"
+                      : user?.kyc_status === "rejected"
+                        ? "#fb7185"
+                        : "#d1d5db"
+                  }
                   onClick={onOpenBecomeCreator}
                 />
               )}
 
               <SettingsMenuRow
-                icon={Share2}
+                icon={AtelierShareGlyph}
                 label="Share profile"
                 onClick={handleShareClick}
               />
@@ -746,6 +795,13 @@ export default function SettingsView({
               <div style={sectionHeaderRowStyle}>
                 <span style={sectionTitleStyle}>More info and support</span>
               </div>
+
+              <SettingsMenuRow
+                icon={AlertCircle}
+                label="Report a problem"
+                value="Send feedback"
+                onClick={() => openFeedbackSheet({ category: "other" })}
+              />
 
               <a
                 href="https://t.me/+z-toLOLI2eVjMmYx"
@@ -879,11 +935,12 @@ export default function SettingsView({
                           <span
                             style={{
                               fontSize: "11px",
-                              color: "#f59e0b",
-                              background: "rgba(245, 158, 11, 0.14)",
-                              padding: "2px 8px",
-                              borderRadius: "6px",
-                              fontWeight: "700"
+                              color: "#e5e7eb",
+                              background: "#1b1e26",
+                              border: "none",
+                              padding: "3px 9px",
+                              borderRadius: "9999px",
+                              fontWeight: "600"
                             }}
                           >
                             Unverified
@@ -901,13 +958,13 @@ export default function SettingsView({
                           });
                         }}
                         style={{
-                          background: "#e11d48",
+                          background: "#f3f4f6",
                           border: "none",
-                          color: "#ffffff",
+                          color: "#0a0b0d",
                           fontSize: "12.5px",
                           fontWeight: "700",
-                          padding: "8px 14px",
-                          borderRadius: "10px",
+                          padding: "8px 16px",
+                          borderRadius: "9999px",
                           cursor: "pointer",
                           whiteSpace: "nowrap"
                         }}
@@ -946,7 +1003,7 @@ export default function SettingsView({
                   <DetailRow
                     label="Authentication"
                     value="Telegram & Email OAuth"
-                    rightIcon={<CheckCircle size={17} strokeWidth={2.2} color="#00aff0" />}
+                    rightIcon={<CheckCircle size={17} strokeWidth={1.75} color="#d1d5db" />}
                   />
                 </div>
               )}
@@ -1085,8 +1142,21 @@ export default function SettingsView({
                   </div>
 
                   {subscriptionsList.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: "32px 16px", color: "#a1a1aa", backgroundColor: "#18181b", borderRadius: "16px" }}>
-                      <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                    <div style={{
+                      textAlign: "center",
+                      padding: "32px 16px",
+                      color: "#9ca3af",
+                      backgroundColor: "#111215",
+                      border: "none",
+                      borderRadius: "20px"
+                    }}>
+                      <div style={{
+                        fontFamily: "inherit",
+                        fontSize: "18px",
+                        fontWeight: "700",
+                        letterSpacing: "-0.02em",
+                        color: "#f4f4f5"
+                      }}>
                         No active subscriptions
                       </div>
                       <p style={{ fontSize: "13px", marginTop: "6px", marginBottom: 0 }}>
@@ -1185,9 +1255,9 @@ export default function SettingsView({
         <div
           style={{
             ...searchModalBackdropStyle,
-            backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.72)" : "#09090b",
-            backdropFilter: isDesktop ? "blur(10px)" : "none",
-            WebkitBackdropFilter: isDesktop ? "blur(10px)" : "none"
+            backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.36)" : "#09090b",
+            backdropFilter: "none",
+            WebkitBackdropFilter: "none"
           }}
           onClick={() => {
             if (isDesktop) handleCloseSearchModal();
@@ -1198,9 +1268,10 @@ export default function SettingsView({
               width: isDesktop ? "540px" : "100%",
               maxWidth: isDesktop ? "94vw" : "100%",
               height: isDesktop ? "min(720px, 86vh)" : "100%",
-              backgroundColor: isDesktop ? "#18181b" : "#09090b",
-              borderRadius: isDesktop ? "20px" : "0",
-              boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.85)" : "none",
+              backgroundColor: isDesktop ? "#0e0f13" : "#0a0b0d",
+              border: "none",
+              borderRadius: isDesktop ? "24px" : "0",
+              boxShadow: isDesktop ? "0 28px 80px rgba(0, 0, 0, 0.88)" : "none",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
@@ -1227,15 +1298,18 @@ export default function SettingsView({
                   border: "none",
                   color: "#f4f4f5",
                   cursor: "pointer",
-                  padding: "6px",
-                  marginLeft: "-4px",
+                  width: "48px",
+                  height: "48px",
+                  borderRadius: "50%",
+                  padding: 0,
+                  marginLeft: "-6px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center"
                 }}
                 aria-label="Close search"
               >
-                <ArrowLeft size={24} strokeWidth={2.5} color="#f4f4f5" />
+                <ArrowLeft size={24} strokeWidth={2} color="#f4f4f5" />
               </button>
 
               <div
@@ -1244,12 +1318,13 @@ export default function SettingsView({
                   display: "flex",
                   alignItems: "center",
                   gap: "10px",
-                  backgroundColor: "#27272a",
-                  borderRadius: "12px",
-                  padding: "10px 12px"
+                  backgroundColor: "#16181e",
+                  border: "none",
+                  borderRadius: "9999px",
+                  padding: "10px 16px"
                 }}
               >
-                <Search size={18} strokeWidth={2.3} color="#a1a1aa" />
+                <Search size={19} strokeWidth={1.8} color="var(--atelier-muted, #8a877f)" />
                 <input
                   ref={searchInputRef}
                   type="text"
@@ -1274,8 +1349,8 @@ export default function SettingsView({
                       background: "rgba(255,255,255,0.12)",
                       border: "none",
                       borderRadius: "50%",
-                      width: "20px",
-                      height: "20px",
+                      width: "28px",
+                      height: "28px",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1285,7 +1360,7 @@ export default function SettingsView({
                     }}
                     aria-label="Clear search"
                   >
-                    <X size={13} strokeWidth={2.5} />
+                    <X size={16} strokeWidth={2.4} />
                   </button>
                 )}
               </div>
@@ -1330,8 +1405,8 @@ export default function SettingsView({
                       }
                     >
                       <IconComp
-                        size={22}
-                        strokeWidth={2.25}
+                        size={24}
+                        strokeWidth={2.15}
                         color={item.danger ? "#f43f5e" : "#f4f4f5"}
                       />
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -1358,7 +1433,7 @@ export default function SettingsView({
                           {item.subtitle}
                         </div>
                       </div>
-                      <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+                      <ChevronRight size={20} strokeWidth={2.2} color="#71717a" />
                     </div>
                   );
                 })
@@ -1437,10 +1512,10 @@ export default function SettingsView({
 // SUB-COMPONENTS
 const SettingsMenuRow = ({
   icon: Icon,
-  iconColor = "#f4f4f5",
+  iconColor = "var(--atelier-ivory, #f2efe9)",
   label,
   value = "",
-  valueColor = "#a1a1aa",
+  valueColor = "var(--atelier-muted, #8a877f)",
   onClick
 }) => (
   <div
@@ -1453,24 +1528,24 @@ const SettingsMenuRow = ({
     }
     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
   >
-    <Icon size={22} strokeWidth={2.25} color={iconColor} />
+    <Icon size={23} strokeWidth={1.75} color={iconColor} />
     <span style={rowLabelStyle}>{label}</span>
     {value ? (
-      <span style={{ ...rowValueStyle, color: valueColor }}>{value}</span>
+      <span className="nhm-tabular" style={{ ...rowValueStyle, color: valueColor }}>{value}</span>
     ) : null}
-    <ChevronRight size={18} strokeWidth={2.2} color="#71717a" />
+    <ChevronRight size={20} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
   </div>
 );
 
 const SubToggleRow = ({ icon: Icon, title, subtitle, active, onClick }) => (
   <div style={subToggleRowStyle} onClick={onClick} role="button" tabIndex={0}>
-    <Icon size={22} strokeWidth={2.25} color="#f4f4f5" />
+    <Icon size={23} strokeWidth={1.75} color="var(--atelier-ivory, #f2efe9)" />
     <div style={{ flex: 1, minWidth: 0, marginLeft: "14px", marginRight: "12px" }}>
-      <div style={{ fontSize: "15.5px", fontWeight: "600", color: "#f4f4f5" }}>
+      <div style={{ fontSize: "15px", fontWeight: "600", color: "var(--atelier-ivory, #f2efe9)" }}>
         {title}
       </div>
       {subtitle && (
-        <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", lineHeight: "1.35" }}>
+        <div style={{ fontSize: "13px", color: "var(--atelier-muted, #8a877f)", marginTop: "2px", lineHeight: "1.4" }}>
           {subtitle}
         </div>
       )}
@@ -1484,24 +1559,26 @@ const ToggleSwitch = ({ active, onClick }) => (
     style={{
       width: "46px",
       height: "26px",
-      backgroundColor: active ? "#f4f4f5" : "#27272a",
-      borderRadius: "13px",
+      backgroundColor: active ? "#f3f4f6" : "#1b1e26",
+      border: "none",
+      borderRadius: "9999px",
       position: "relative",
       cursor: "pointer",
       transition: "background-color 0.2s ease",
-      flexShrink: 0
+      flexShrink: 0,
+      boxSizing: "border-box"
     }}
     onClick={onClick}
   >
     <div
       style={{
-        width: "22px",
-        height: "22px",
+        width: "20px",
+        height: "20px",
         borderRadius: "50%",
-        backgroundColor: active ? "#09090b" : "#a1a1aa",
+        backgroundColor: active ? "#0a0b0d" : "#8e929c",
         position: "absolute",
-        top: "2px",
-        left: active ? "22px" : "2px",
+        top: "3px",
+        left: active ? "23px" : "3px",
         transition: "left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)"
       }}
     />
@@ -1511,30 +1588,30 @@ const ToggleSwitch = ({ active, onClick }) => (
 const DetailRow = ({ label, value, onCopy, rightIcon = null }) => (
   <div style={detailCardStyle}>
     <div>
-      <div style={{ fontSize: "11.5px", color: "#a1a1aa", fontWeight: "600" }}>
+      <div style={{ fontSize: "11px", color: "var(--atelier-muted, #8a877f)", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.06em" }}>
         {label}
       </div>
-      <div style={{ fontSize: "15px", fontWeight: "600", color: "#f4f4f5", marginTop: "3px" }}>
+      <div style={{ fontSize: "14.5px", fontWeight: "600", color: "var(--atelier-ivory, #f2efe9)", marginTop: "3px" }}>
         {value}
       </div>
     </div>
     {rightIcon || (onCopy && (
       <button
         onClick={onCopy}
-        style={{ background: "none", border: "none", cursor: "pointer", padding: "6px" }}
+        style={{ background: "none", border: "none", cursor: "pointer", width: "38px", height: "38px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}
         title="Copy"
       >
-        <Copy size={16} strokeWidth={2.2} color="#a1a1aa" />
+        <Copy size={19} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
       </button>
     ))}
   </div>
 );
 
 const accountInlineActionBtnStyle = {
-  padding: "7px 12px",
-  borderRadius: "9px",
+  padding: "7px 14px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#27272a",
+  backgroundColor: "#1b1e26",
   color: "#f4f4f5",
   fontSize: "12.5px",
   fontWeight: "600",
@@ -1546,7 +1623,7 @@ const containerStyle = {
   inset: 0,
   width: "100%",
   height: "100%",
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   color: "#f4f4f5",
   zIndex: 99999,
   display: "flex",
@@ -1560,7 +1637,10 @@ const navBarStyle = {
   display: "flex",
   alignItems: "center",
   padding: "0 16px",
-  backgroundColor: "#09090b",
+  backgroundColor: "rgba(10, 11, 13, 0.92)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
+  borderBottom: "none",
   position: "sticky",
   top: 0,
   zIndex: 50,
@@ -1573,10 +1653,11 @@ const navBackBtnStyle = {
   border: "none",
   color: "#f4f4f5",
   cursor: "pointer",
-  minWidth: "42px",
-  minHeight: "42px",
-  width: "42px",
-  height: "42px",
+  minWidth: "48px",
+  minHeight: "48px",
+  width: "48px",
+  height: "48px",
+  borderRadius: "50%",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -1588,9 +1669,10 @@ const navBackBtnStyle = {
 };
 
 const headerTitleStyle = {
-  fontSize: "20px",
-  fontWeight: "800",
-  letterSpacing: "-0.35px",
+  fontFamily: "inherit",
+  fontSize: "19px",
+  fontWeight: "700",
+  letterSpacing: "-0.02em",
   color: "#f4f4f5",
   margin: 0
 };
@@ -1599,6 +1681,7 @@ const scrollAreaStyle = {
   flex: 1,
   overflowY: "auto",
   WebkitOverflowScrolling: "touch",
+  overscrollBehaviorY: "contain",
   display: "flex",
   flexDirection: "column"
 };
@@ -1613,29 +1696,31 @@ const innerWrapperStyle = {
 
 const searchTriggerPillStyle = {
   width: "100%",
-  height: "42px",
-  borderRadius: "12px",
-  backgroundColor: "#27272a",
+  height: "44px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
   border: "none",
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "0 14px",
+  padding: "0 16px",
   cursor: "pointer",
   textAlign: "left"
 };
 
 const sectionHeaderRowStyle = {
-  padding: "14px 18px 6px 18px",
+  padding: "16px 18px 6px 18px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between"
 };
 
 const sectionTitleStyle = {
-  fontSize: "13.5px",
-  color: "#a1a1aa",
-  fontWeight: "700"
+  fontSize: "11px",
+  color: "#8e929c",
+  fontWeight: "600",
+  letterSpacing: "0.09em",
+  textTransform: "uppercase"
 };
 
 const accountCenterCardStyle = {
@@ -1643,8 +1728,9 @@ const accountCenterCardStyle = {
   alignItems: "center",
   padding: "14px 16px",
   margin: "4px 16px 8px 16px",
-  borderRadius: "16px",
-  backgroundColor: "#18181b",
+  borderRadius: "20px",
+  backgroundColor: "#111215",
+  border: "none",
   cursor: "pointer"
 };
 
@@ -1653,7 +1739,8 @@ const avatarCircle = {
   height: "48px",
   borderRadius: "50%",
   overflow: "hidden",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
+  border: "none",
   flexShrink: 0
 };
 
@@ -1675,21 +1762,21 @@ const subToggleRowStyle = {
 const rowLabelStyle = {
   flex: 1,
   marginLeft: "16px",
-  fontSize: "15.5px",
-  fontWeight: "600",
+  fontSize: "15px",
+  fontWeight: "500",
   color: "#f4f4f5"
 };
 
 const rowValueStyle = {
-  fontSize: "13.5px",
+  fontSize: "13px",
   fontWeight: "600",
   marginRight: "8px"
 };
 
 const sectionSpacerStyle = {
-  height: "6px",
-  backgroundColor: "#141417",
-  marginTop: "6px"
+  height: "0px",
+  backgroundColor: "transparent",
+  margin: "8px 18px 4px 18px"
 };
 
 const detailCardStyle = {
@@ -1697,8 +1784,9 @@ const detailCardStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "14px 16px",
-  backgroundColor: "#18181b",
-  borderRadius: "14px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "18px"
 };
 
 const searchModalBackdropStyle = {
@@ -1713,9 +1801,9 @@ const searchModalBackdropStyle = {
 const modalOverlayStyle = {
   position: "fixed",
   inset: 0,
-  backgroundColor: "rgba(0, 0, 0, 0.72)",
-  backdropFilter: "blur(8px)",
-  WebkitBackdropFilter: "blur(8px)",
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   flexDirection: "column",
   justifyContent: "flex-end",
@@ -1735,9 +1823,9 @@ const dragHandleWrapper = {
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "#3e4144"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const subItemCard = {
@@ -1745,25 +1833,27 @@ const subItemCard = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "12px 14px",
-  backgroundColor: "#18181b",
-  borderRadius: "14px"
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "18px"
 };
 
 const viewChannelBtn = {
   padding: "7px 14px",
-  borderRadius: "16px",
-  backgroundColor: "#27272a",
+  borderRadius: "9999px",
+  backgroundColor: "#1b1e26",
   border: "none",
   color: "#f4f4f5",
-  fontSize: "13px",
-  fontWeight: "700",
+  fontSize: "12.5px",
+  fontWeight: "600",
   cursor: "pointer"
 };
 
 const cryptoChip = {
-  backgroundColor: "#27272a",
-  borderRadius: "8px",
-  padding: "4px 10px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "5px 12px",
   fontSize: "12px",
   color: "#f4f4f5",
   fontWeight: "600"
@@ -1772,27 +1862,28 @@ const cryptoChip = {
 const logoutSheetStyle = {
   width: "100%",
   maxWidth: "460px",
-  backgroundColor: "#18181b",
-  border: "none",
+  backgroundColor: "#0e0f13",
+  borderTop: "none",
   borderRadius: "24px 24px 0 0",
   padding: "10px 18px max(24px, env(safe-area-inset-bottom, 24px))",
   textAlign: "center",
   boxSizing: "border-box",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.85)",
+  boxShadow: "0 -6px 24px rgba(0, 0, 0, 0.28)",
   animation: "slideUpSheet 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
 };
 
 const logoutSheetTitle = {
+  fontFamily: "inherit",
   fontSize: "19px",
-  fontWeight: "800",
+  fontWeight: "700",
   marginBottom: "8px",
   color: "#f4f4f5",
-  letterSpacing: "-0.3px"
+  letterSpacing: "-0.02em"
 };
 
 const logoutSheetSub = {
   fontSize: "13.5px",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   marginBottom: "20px",
   lineHeight: "1.45",
   padding: "0 10px"
@@ -1811,7 +1902,7 @@ const logoutSheetConfirmBtn = {
   border: "none",
   backgroundColor: "#e11d48",
   color: "#ffffff",
-  fontWeight: "800",
+  fontWeight: "700",
   fontSize: "15px",
   cursor: "pointer",
   transition: "opacity 0.15s ease"
@@ -1819,12 +1910,12 @@ const logoutSheetConfirmBtn = {
 
 const logoutSheetCancelBtn = {
   width: "100%",
-  padding: "13px",
+  padding: "14px",
   borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#27272a",
-  color: "#f4f4f5",
-  fontWeight: "700",
+  backgroundColor: "#16181e",
+  color: "#e5e7eb",
+  fontWeight: "600",
   fontSize: "15px",
   cursor: "pointer",
   transition: "background-color 0.15s ease"

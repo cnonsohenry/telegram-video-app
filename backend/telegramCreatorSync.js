@@ -232,7 +232,7 @@ export async function syncTelegramCreatorProfile(creator, poolInstance, options 
   let paramIdx = 1;
 
   // 1. Bio / Description
-  // Preserve already-customized TikTok-style bios unless empty, AI refusal, placeholder, or link-only
+  // Preserve already-customized bios unless empty, AI refusal, placeholder, or link-only
   const currentBio = String(creator.creator_bio || "").trim();
   const isCurrentBioCustom =
     currentBio &&
@@ -242,16 +242,18 @@ export async function syncTelegramCreatorProfile(creator, poolInstance, options 
 
   const rawBio = chatData?.description || chatData?.bio;
   if (!isCurrentBioCustom && rawBio && rawBio.trim() && !isAiRefusal(rawBio)) {
-    const cleanBio = rawBio.trim().slice(0, 500);
+    const cleanBio = rawBio.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").trim().slice(0, 500);
     updates.push(`creator_bio = $${paramIdx++}`);
     values.push(cleanBio);
     creator.creator_bio = cleanBio;
   } else if (!isCurrentBioCustom) {
     const bioFallbacks = [
-      `just vibing & oversharing 🙈\nnew clips below 👇`,
-      `18+ only | no linkups 🚫\njust here to tease 👀🔥`,
-      `my favorite drafts live here ✨\ncome hang out 🤍`,
-      `real & unfiltered 😈\ntap in for the good stuff 🎬`
+      `just vibing & oversharing my drafts 🙈\nnew late-night clips below 👇🔥`,
+      `18+ only | no linkups 🚫\nhere for raw camera roll dumps & chill energy ✨`,
+      `Your late-night distraction ✨ | Unfiltered solo clips & camera roll moods when i'm bored 🌙 18+ only 🚫`,
+      `No fake scripts — just candid clips, fit checks & chaotic 2am energy here 🔥 | customs open in DM 💌`,
+      `Your favorite distraction after dark 🌙💦 Unfiltered solo sets, behind-the-scenes teasers & messy 2am moods you won't catch on main. DMs open for custom clips • 18+ only 🔞`,
+      `No fake studio scripts — just good lighting, bad ideas & full length drops every week 🎬🔥 Solo vibes • customs in DM • 18+ listeners only`
     ];
     const fallbackBio = bioFallbacks[(creatorId || 0) % bioFallbacks.length];
     updates.push(`creator_bio = $${paramIdx++}`);

@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
+import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
 
 export default function EmailVerificationModal({
@@ -198,6 +199,14 @@ export default function EmailVerificationModal({
       if (data.already_verified) {
         setIsVerified(true);
         setSuccessMsg("Your email is already verified!");
+        try {
+          const cached = JSON.parse(localStorage.getItem("user") || "null");
+          if (cached && typeof cached === "object") {
+            const nextCached = { ...cached, email_verified: true };
+            localStorage.setItem("user", JSON.stringify(nextCached));
+            syncVipAdFreeState(nextCached);
+          }
+        } catch (_) {}
         window.dispatchEvent(new CustomEvent("refreshUser"));
         setTimeout(() => {
           if (onVerified) onVerified();
@@ -257,14 +266,18 @@ export default function EmailVerificationModal({
 
       setIsVerified(true);
       setSuccessMsg("Email successfully verified!");
-      showToast("Email verified successfully!", "success");
+      showToast("Email verified! Ads are now disabled for your account.", "success");
 
       try {
         sessionStorage.removeItem("pending_email_verification");
       } catch (e) {}
 
-      // Synchronize global user state
+      // Synchronize global user state & immediately disable ads
       if (data.user) {
+        try {
+          localStorage.setItem("user", JSON.stringify(data.user));
+        } catch (_) {}
+        syncVipAdFreeState(data.user);
         window.dispatchEvent(new CustomEvent("refreshUser", { detail: data.user }));
       } else {
         window.dispatchEvent(new CustomEvent("refreshUser"));
@@ -322,7 +335,7 @@ export default function EmailVerificationModal({
             {isVerified ? (
               <CheckCircle2 size={24} color="#34d399" />
             ) : (
-              <BadgeIcon size={22} color="#38bdf8" />
+              <BadgeIcon size={21} strokeWidth={1.7} color="#e5e7eb" />
             )}
           </div>
           <h2 style={modalTitle}>{isVerified ? "Email Verified" : reasonConfig.title}</h2>
@@ -371,7 +384,7 @@ export default function EmailVerificationModal({
             ) : (
               <div style={emailPreviewCard}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1, minWidth: 0 }}>
-                  <Mail size={16} color="#38bdf8" style={{ flexShrink: 0 }} />
+                  <Mail size={16} strokeWidth={1.7} color="#d1d5db" style={{ flexShrink: 0 }} />
                   <span style={{ fontSize: "13.5px", fontWeight: "600", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {email}
                   </span>
@@ -380,8 +393,8 @@ export default function EmailVerificationModal({
                   type="button"
                   onClick={() => setIsEditingEmail(true)}
                   style={changeBtnStyle}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.1)"}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
+                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#232732"}
+                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#1b1e26"}
                 >
                   <Edit2 size={12} style={{ marginRight: "4px" }} />
                   Change
@@ -545,10 +558,10 @@ export default function EmailVerificationModal({
 const overlayStyle = {
   position: "fixed",
   inset: 0,
-  zIndex: 1000320,
-  backgroundColor: "rgba(0, 0, 0, 0.65)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
+  zIndex: 2000120,
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   justifyContent: "center",
   padding: "0"
@@ -557,8 +570,9 @@ const overlayStyle = {
 const cardStyle = {
   width: "100%",
   maxWidth: "420px",
-  backgroundColor: "#18181b",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.6), 0 20px 60px rgba(0, 0, 0, 0.7)",
+  backgroundColor: "#0e0f13",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.32)",
   padding: "16px 20px 24px 20px",
   position: "relative",
   boxSizing: "border-box",
@@ -575,20 +589,20 @@ const dragHandleWrapper = {
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "rgba(255, 255, 255, 0.16)"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const closeBtnStyle = {
   position: "absolute",
-  top: "16px",
-  right: "16px",
-  background: "rgba(255, 255, 255, 0.06)",
+  top: "14px",
+  right: "14px",
+  background: "#16181e",
   border: "none",
   borderRadius: "50%",
-  width: "30px",
-  height: "30px",
+  width: "36px",
+  height: "36px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -607,42 +621,41 @@ const headerSection = {
 const iconBadgeSleek = {
   width: "48px",
   height: "48px",
-  borderRadius: "16px",
-  backgroundColor: "rgba(56, 189, 248, 0.08)",
-  border: "1px solid rgba(56, 189, 248, 0.18)",
+  borderRadius: "50%",
+  backgroundColor: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "12px",
-  boxShadow: "0 4px 16px rgba(56, 189, 248, 0.06)"
+  marginBottom: "12px"
 };
 
 const iconBadgeEmerald = {
   width: "48px",
   height: "48px",
-  borderRadius: "16px",
-  backgroundColor: "rgba(16, 185, 129, 0.1)",
-  border: "1px solid rgba(16, 185, 129, 0.25)",
+  borderRadius: "50%",
+  backgroundColor: "rgba(16, 185, 129, 0.12)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "12px",
-  boxShadow: "0 4px 16px rgba(16, 185, 129, 0.08)"
+  marginBottom: "12px"
 };
 
 const modalTitle = {
-  fontSize: "18px",
+  fontFamily: "inherit",
+  fontSize: "19px",
   fontWeight: "700",
   color: "#f4f4f5",
   margin: "0 0 5px 0",
-  letterSpacing: "-0.015em"
+  letterSpacing: "-0.02em"
 };
 
 const modalSubtitle = {
   fontSize: "13px",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   margin: 0,
-  lineHeight: "1.45",
+  lineHeight: "1.5",
   maxWidth: "340px"
 };
 
@@ -665,43 +678,42 @@ const inputWrapper = {
 
 const inputIconStyle = {
   position: "absolute",
-  left: "14px",
+  left: "16px",
   pointerEvents: "none"
 };
 
 const textInputStyle = {
   width: "100%",
-  padding: "11px 14px 11px 40px",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "12px",
+  padding: "12px 16px 12px 42px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
   color: "#f4f4f5",
   fontSize: "14px",
   outline: "none",
-  boxSizing: "border-box",
-  transition: "border-color 0.15s ease"
+  boxSizing: "border-box"
 };
 
 const emailPreviewCard = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "10px 14px",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.07)",
-  borderRadius: "12px",
+  padding: "11px 16px",
+  backgroundColor: "#14161b",
+  border: "none",
+  borderRadius: "18px",
   width: "100%",
   boxSizing: "border-box"
 };
 
 const changeBtnStyle = {
-  background: "rgba(255, 255, 255, 0.05)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#d4d4d8",
+  background: "#1b1e26",
+  border: "none",
+  color: "#e5e7eb",
   fontSize: "12px",
   fontWeight: "600",
-  padding: "5px 10px",
-  borderRadius: "8px",
+  padding: "6px 12px",
+  borderRadius: "9999px",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
@@ -710,10 +722,10 @@ const changeBtnStyle = {
 
 const otpInputStyle = {
   width: "100%",
-  padding: "12px 14px",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  borderRadius: "14px",
+  padding: "13px 16px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "18px",
   color: "#f4f4f5",
   fontSize: "20px",
   fontWeight: "700",
@@ -721,30 +733,28 @@ const otpInputStyle = {
   textAlign: "center",
   fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
   outline: "none",
-  boxSizing: "border-box",
-  transition: "border-color 0.15s ease"
+  boxSizing: "border-box"
 };
 
 const primaryActionBtn = {
   width: "100%",
-  padding: "12px",
-  backgroundColor: "#f4f4f5",
+  padding: "13px 18px",
+  backgroundColor: "#f3f4f6",
   border: "none",
   borderRadius: "9999px",
-  color: "#09090b",
+  color: "#0a0b0d",
   fontWeight: "700",
   fontSize: "14px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  transition: "all 0.15s ease",
-  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.25)"
+  transition: "all 0.15s ease"
 };
 
 const resendBtnStyle = {
   background: "none",
   border: "none",
-  color: "#38bdf8",
+  color: "#e5e7eb",
   fontSize: "12.5px",
   fontWeight: "600",
   cursor: "pointer",
@@ -758,10 +768,10 @@ const errorBanner = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  backgroundColor: "rgba(239, 68, 68, 0.08)",
-  border: "1px solid rgba(239, 68, 68, 0.2)",
-  borderRadius: "10px",
-  padding: "9px 12px",
+  backgroundColor: "rgba(239, 68, 68, 0.12)",
+  border: "none",
+  borderRadius: "14px",
+  padding: "10px 14px",
   color: "#fca5a5",
   fontSize: "12.5px",
   marginBottom: "12px"
@@ -771,10 +781,10 @@ const successBanner = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  backgroundColor: "rgba(16, 185, 129, 0.08)",
-  border: "1px solid rgba(16, 185, 129, 0.2)",
-  borderRadius: "10px",
-  padding: "9px 12px",
+  backgroundColor: "rgba(16, 185, 129, 0.12)",
+  border: "none",
+  borderRadius: "14px",
+  padding: "10px 14px",
   color: "#6ee7b7",
   fontSize: "12.5px",
   marginBottom: "12px"

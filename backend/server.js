@@ -24,14 +24,16 @@ import { fileURLToPath } from "url";
 import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
-import { generateDownloadUrl, uploadImageToR2 } from "./r2.js"; 
+import { generateDownloadUrl, uploadImageToR2, getSignedMediaFallbackUrl, ensureVideoThumbnailInR2 } from "./r2.js"; 
 import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js"; 
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
-import adminRoutes, { syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
+import adminRoutes, { isAdmin, syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
-import creatorRoutes from "./creator.js";
+import creatorRoutes, { setStoriesCacheInvalidator } from "./creator.js";
 import messageRoutes from "./messages.js";
 import { createNotificationsRouter, createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
+import { createUserbotsRouter } from "./userbots.js";
+import { ensureStarsSchemaAndMigration, createStarsRouter, STARS_PER_USD } from "./stars.js";
 import {
   ensurePersonalizationSchema,
   createPersonalizationRouter,
@@ -43,6 +45,13 @@ import {
   recordSearchQuery,
   invalidateForYouCacheForViewer
 } from "./personalization.js";
+import {
+  ensureBehaviorSchema,
+  createBehaviorPublicRouter,
+  createBehaviorAdminRouter,
+  recordServerBehaviorEvent,
+  generateDailyUxFrictionBrief
+} from "./behaviorAnalytics.js";
 import { avatarUrlCache, avatarBufferCache, purgeAvatarCache } from "./avatarCache.js";
 import pool from "./db.js";
 import { fetchTelegramChat } from "./telegramCreatorSync.js";
@@ -75,6 +84,7 @@ const API_SECRETS = [
 const agent = new https.Agent({ family: 4 });
 
 const app = express();
+app.set("trust proxy", 1);
 
 // 🛡️ SECURITY: Strict CORS configuration (no wildcard bypass)
 const defaultAllowedOrigins = [
@@ -127,6 +137,14 @@ export const shareLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Share rate limit reached." }
+});
+
+export const mediaFallbackLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 90,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many media recovery requests." }
 });
 
 /* =======================================================
@@ -213,6 +231,7 @@ async function initDatabase() {
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE;
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS is_creator BOOLEAN DEFAULT FALSE;
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS is_managed BOOLEAN DEFAULT FALSE;
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS is_userbot BOOLEAN DEFAULT FALSE;
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS telegram_user_id BIGINT UNIQUE;
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS source_channel TEXT;
         ALTER TABLE app_users ALTER COLUMN email DROP NOT NULL;
@@ -231,7 +250,7 @@ async function initDatabase() {
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS kyc_verified_at TIMESTAMP;
 
         UPDATE app_users SET email_verified = TRUE WHERE google_id IS NOT NULL OR is_managed = TRUE OR is_verified = TRUE;
-        UPDATE app_users SET kyc_status = 'verified' WHERE (is_managed = TRUE OR is_verified = TRUE) AND (kyc_status IS NULL OR kyc_status = 'none');
+        UPDATE app_users SET kyc_status = 'verified' WHERE (is_managed = TRUE OR is_verified = TRUE) AND (kyc_status IS NULL OR kyc_status IN ('none', 'unverified'));
       `);
 
       await pool.query(`
@@ -265,8 +284,28 @@ async function initDatabase() {
           created_at TIMESTAMP DEFAULT NOW(),
           updated_at TIMESTAMP DEFAULT NOW()
         );
+        ALTER TABLE creator_kyc_requests ADD COLUMN IF NOT EXISTS id_number_normalized VARCHAR(100);
+        ALTER TABLE creator_kyc_requests ADD COLUMN IF NOT EXISTS id_front_hash VARCHAR(64);
+        ALTER TABLE creator_kyc_requests ADD COLUMN IF NOT EXISTS id_back_hash VARCHAR(64);
+        ALTER TABLE creator_kyc_requests ADD COLUMN IF NOT EXISTS selfie_hash VARCHAR(64);
         CREATE INDEX IF NOT EXISTS idx_kyc_user ON creator_kyc_requests(user_id);
         CREATE INDEX IF NOT EXISTS idx_kyc_status ON creator_kyc_requests(status);
+        CREATE INDEX IF NOT EXISTS idx_kyc_id_num_norm ON creator_kyc_requests(id_type, id_number_normalized);
+        CREATE INDEX IF NOT EXISTS idx_kyc_front_hash ON creator_kyc_requests(id_front_hash);
+        CREATE INDEX IF NOT EXISTS idx_kyc_selfie_hash ON creator_kyc_requests(selfie_hash);
+
+        CREATE TABLE IF NOT EXISTS kyc_uploaded_files (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+          filename VARCHAR(140) NOT NULL UNIQUE,
+          r2_key VARCHAR(200) NOT NULL,
+          sha256_hash VARCHAR(64) NOT NULL,
+          mime_type VARCHAR(50),
+          size_bytes INTEGER DEFAULT 0,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_kyc_uploads_user ON kyc_uploaded_files(user_id);
+        CREATE INDEX IF NOT EXISTS idx_kyc_uploads_hash ON kyc_uploaded_files(sha256_hash);
       `);
 
       await pool.query(`
@@ -318,30 +357,7 @@ async function initDatabase() {
         CREATE INDEX IF NOT EXISTS idx_app_users_lower_username ON app_users(LOWER(username));
         CREATE INDEX IF NOT EXISTS idx_app_users_telegram_user_id ON app_users(telegram_user_id);
         CREATE INDEX IF NOT EXISTS idx_app_users_is_managed ON app_users(is_managed);
-
-        UPDATE app_users 
-        SET subscription_price = CASE 
-          WHEN subscription_price >= 1000 THEN ROUND(subscription_price / 1000)
-          WHEN subscription_price >= 100 THEN ROUND(subscription_price / 100)
-          ELSE subscription_price 
-        END 
-        WHERE subscription_price >= 100;
-
-        UPDATE creator_subscriptions 
-        SET amount_paid = CASE 
-          WHEN amount_paid >= 1000 THEN ROUND(amount_paid / 1000)
-          WHEN amount_paid >= 100 THEN ROUND(amount_paid / 100)
-          ELSE amount_paid 
-        END 
-        WHERE amount_paid >= 100;
-
-        UPDATE creator_tips 
-        SET amount = CASE 
-          WHEN amount >= 1000 THEN ROUND(amount / 1000)
-          WHEN amount >= 100 THEN ROUND(amount / 100)
-          ELSE amount 
-        END 
-        WHERE amount >= 100;
+        CREATE INDEX IF NOT EXISTS idx_app_users_is_userbot ON app_users(id) WHERE is_userbot = TRUE;
       `);
 
       await pool.query(`
@@ -496,6 +512,8 @@ async function initDatabase() {
         )
       `);
       await pool.query(`ALTER TABLE creator_stories ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT TRUE`);
+      await pool.query(`ALTER TABLE creator_stories ADD COLUMN IF NOT EXISTS media_type VARCHAR(16) DEFAULT 'video'`);
+      await pool.query(`ALTER TABLE creator_stories ADD COLUMN IF NOT EXISTS caption TEXT`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_active ON creator_stories(username, expires_at)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_is_active ON creator_stories(is_active)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_archived ON creator_stories(username, is_archived)`);
@@ -559,6 +577,8 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(LEAST(sender_id, recipient_id), GREATEST(sender_id, recipient_id), id DESC)`);
 
       await ensurePersonalizationSchema(pool);
+      await ensureStarsSchemaAndMigration(pool);
+      await ensureBehaviorSchema(pool);
 
       // Performance indexes eliminating nested-loop seq scans across feeds and joins
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_app_users_id_bigint ON app_users ((id::bigint))`);
@@ -596,6 +616,28 @@ function signWorkerUrl(filePath) {
   return { exp, sig };
 }
 
+async function resolveVideoPlaybackUrl(video) {
+  if (!video) return null;
+  if (video.cloudflare_id && video.cloudflare_id !== "none") {
+    if (video.cloudflare_id.startsWith("r2:")) {
+      const r2Key = video.cloudflare_id.replace("r2:", "");
+      const publicDomain = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
+      return `${publicDomain}/${r2Key}`;
+    }
+    const cleanId = video.cloudflare_id.split("?")[0];
+    return `https://videodelivery.net/${cleanId}/manifest/video.m3u8`;
+  }
+  if (!video.file_id || video.file_id === "none") return null;
+  const tgRes = await axios.get(`${TELEGRAM_API}/getFile`, {
+    params: { file_id: video.file_id },
+    timeout: 5000
+  });
+  if (!tgRes.data?.result?.file_path) return null;
+  const filePath = tgRes.data.result.file_path;
+  const { exp, sig } = signWorkerUrl(filePath);
+  return `${process.env.WORKER_BASE_URL}/?file_path=${encodeURIComponent(filePath)}&exp=${exp}&sig=${sig}`;
+}
+
 /* =====================
    AUTH & ROUTES
 ===================== */
@@ -603,8 +645,13 @@ app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/creator", creatorRoutes);
 app.use("/api/creators", creatorRoutes);
+setStoriesCacheInvalidator(() => { activeStoriesBaseCache = null; });
 app.use("/api/messages", messageRoutes);
 app.use("/api/notifications", createNotificationsRouter(pool));
+app.use("/api/userbots", createUserbotsRouter());
+app.use("/api/stars", createStarsRouter({ resolveVideoPlaybackUrl }));
+app.use("/api", createBehaviorPublicRouter());
+app.use("/api/admin/behavior", createBehaviorAdminRouter({ authenticateToken, isAdmin }));
 
 app.post("/api/verify-payment", authenticateToken, requireEmailVerified, (req, res) => verifyPayment(req, res, pool));
 app.post("/api/crypto/create", authenticateToken, requireEmailVerified, (req, res) => createCryptoPayment(req, res, pool));
@@ -668,7 +715,9 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       creator_username,
       creator_display_name,
       creator_name,
-      subscription_price 
+      subscription_price,
+      is_userbot,
+      is_community
     } = req.body; 
     const videoFile = req.file;
 
@@ -740,11 +789,15 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       if (cRes.rows.length > 0) creator = cRes.rows[0];
     }
 
-    // Determine randomized subscription price between $15 and $35
+    // Determine Star subscription price (official @naijahomemade account stays strictly free; others default 1000..3500 Stars)
+    const isOfficialFreeAccount = targetUsername === "naijahomemade" || String(creator?.id || "") === "10512";
     const parsedSubPrice = Number(subscription_price || req.query.subscription_price);
-    const subPrice = (!isNaN(parsedSubPrice) && parsedSubPrice >= 15 && parsedSubPrice <= 35)
-      ? parsedSubPrice
-      : Math.floor(Math.random() * (35 - 15 + 1)) + 15;
+    const defaultStarTiers = [1000, 1500, 2000, 2500, 3000, 3500];
+    const subPrice = isOfficialFreeAccount
+      ? 0
+      : (!isNaN(parsedSubPrice) && parsedSubPrice > 0)
+        ? (parsedSubPrice <= 100 ? Math.round(parsedSubPrice * STARS_PER_USD) : Math.round(parsedSubPrice))
+        : defaultStarTiers[Math.floor(Math.random() * defaultStarTiers.length)];
 
     let finalUploaderId;
     let finalDisplayName;
@@ -852,11 +905,28 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       }
     }
 
+    const isCommunityUpload = Boolean(
+      creator?.is_userbot ||
+      is_userbot === true ||
+      String(is_userbot || "").toLowerCase() === "true" ||
+      is_community === true ||
+      String(is_community || "").toLowerCase() === "true"
+    );
+
+    if (isCommunityUpload) {
+      safeCategory = "community";
+    }
+
     // 🛑 MANDATORY RULE: Managed Creator Duration Policy
-    // - Videos ABOVE 90s (> 90s) MUST default to 'premium'
-    // - Videos <= 90s MUST NEVER be 'premium'! If 'premium' was requested/sent, demote to 'baddies'.
-    const isManagedCreator = Boolean(creator?.is_managed);
-    if (isManagedCreator) {
+    // - Official @naijahomemade account is strictly free and must never route to 'premium'
+    // - Other managed creators: videos ABOVE 90s (> 90s) default to 'premium'; <= 90s demote to 'baddies'
+    // - Regular/Userbot Community uploads NEVER enter 'premium' regardless of duration.
+    const isManagedCreator = Boolean(creator?.is_managed) && !isCommunityUpload;
+    if (isOfficialFreeAccount) {
+      if (safeCategory === "premium" || safeCategory === "vip") {
+        safeCategory = "baddies";
+      }
+    } else if (isManagedCreator) {
       if (videoDuration > 90) {
         safeCategory = "premium";
         console.log(`💎 [MANAGED CREATOR DURATION] Video duration ${videoDuration.toFixed(1)}s > 90s for @${targetUsername}. Defaulted category to 'premium'.`);
@@ -886,9 +956,19 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
     let cleanCaption = caption ? sanitizeAiCaption(String(caption).trim()) : "";
     if (!cleanCaption || isAiRefusal(cleanCaption)) {
       console.warn(`[UPLOAD-PREMIUM] ⚠️ AI refusal or empty caption detected: '${cleanCaption}'. Replacing with fallback.`);
-      cleanCaption = safeCategory === "premium"
-        ? "Exclusive VIP drop 🔥 Catch the full view now 👀"
-        : "Catch this exclusive drop 🔥 Watch the full view now 👀";
+      if (isCommunityUpload) {
+        const communityFallbacks = [
+          "just sharing this clip 😂",
+          "vibe check 👀",
+          "couldn't keep this in my drafts",
+          "mood right now 🔥"
+        ];
+        cleanCaption = communityFallbacks[Math.floor(Math.random() * communityFallbacks.length)];
+      } else {
+        cleanCaption = safeCategory === "premium"
+          ? "Exclusive VIP drop 🔥 Catch the full view now 👀"
+          : "Catch this exclusive drop 🔥 Watch the full view now 👀";
+      }
     }
 
     const useR2 = !upload_target || upload_target === "r2";
@@ -917,8 +997,8 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
 
     const roundedDuration = videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null;
     await pool.query(
-      `INSERT INTO videos (chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, media_group_id, duration)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, $9)`,
+      `INSERT INTO videos (chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, media_group_id, duration, is_community)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, $9, $10)`,
       [
         "internal", 
         internalId, 
@@ -928,7 +1008,8 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
         cleanCaption, 
         savedCloudflareId,
         media_group_id || null,
-        roundedDuration
+        roundedDuration,
+        isCommunityUpload
       ]
     );
 
@@ -1083,6 +1164,7 @@ async function getActiveStoriesBaseRows() {
 
   activeStoriesBaseInFlight = pool.query(
     `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url,
+            COALESCE(s.media_type, 'video') AS media_type, s.caption,
             s.duration, s.sound_title, s.created_at, s.expires_at,
             COALESCE(u_id.creator_category, u_un.creator_category) AS creator_category,
             COALESCE(u_id.telegram_user_id, u_un.telegram_user_id) AS telegram_user_id,
@@ -1174,7 +1256,9 @@ app.get("/api/stories/active", async (req, res) => {
         avatar_url: row.avatar_url,
         video_url: currentUserId ? row.video_url : null,
         thumbnail_url: row.thumbnail_url,
-        duration: Number(row.duration || 10),
+        media_type: row.media_type || "video",
+        caption: row.caption || "",
+        duration: Number(row.duration || (row.media_type === "image" ? 6 : 10)),
         sound_title: row.sound_title,
         created_at: row.created_at,
         expires_at: row.expires_at,
@@ -1234,12 +1318,12 @@ app.get("/api/video", async (req, res) => {
       dbRes = await pool.query(
         `UPDATE videos SET views = views + 1 
          WHERE chat_id=$1 AND message_id=$2 
-         RETURNING file_id, cloudflare_id, category, uploader_id`,
+         RETURNING message_id, media_group_id, file_id, cloudflare_id, category, uploader_id`,
         [chat_id, message_id]
       );
     } else {
       dbRes = await pool.query(
-        `SELECT file_id, cloudflare_id, category, uploader_id FROM videos 
+        `SELECT message_id, media_group_id, file_id, cloudflare_id, category, uploader_id FROM videos 
          WHERE chat_id=$1 AND message_id=$2`,
         [chat_id, message_id]
       );
@@ -1367,15 +1451,40 @@ app.get("/api/video", async (req, res) => {
         }
       }
 
+      // 6. Per-Video Star Unlock Check (2-5 Stars unlock for this clip or album)
+      if (!isAuthorized && currentUser) {
+        const validGroup =
+          video.media_group_id && video.media_group_id !== "none"
+            ? String(video.media_group_id).trim()
+            : null;
+        const unlockRes = await pool.query(
+          `SELECT 1 FROM premium_video_unlocks
+           WHERE user_id = $1
+             AND (message_id = $2 OR ($3::TEXT IS NOT NULL AND media_group_id = $3))
+           LIMIT 1`,
+          [currentUser.id, String(video.message_id || message_id), validGroup]
+        );
+        if (unlockRes.rows.length > 0) {
+          isAuthorized = true;
+        }
+      }
+
       if (!isAuthorized) {
-        return res.status(403).json({ error: "Access denied. Active subscription required to watch this video." });
+        return res.status(403).json({ error: "Access denied. Unlock with Stars or subscribe to watch this video." });
       }
     }
 
     if (video.cloudflare_id && video.cloudflare_id !== "none") {
       if (video.cloudflare_id.startsWith("r2:")) {
         const r2Key = video.cloudflare_id.replace("r2:", "");
-        
+        if (req.query.fallback === "1") {
+          const signedFallbackUrl = await getSignedMediaFallbackUrl(r2Key, { allowPremium: true });
+          if (signedFallbackUrl) {
+            res.setHeader("Cache-Control", "no-store");
+            return res.json({ video_url: signedFallbackUrl, fallback: true });
+          }
+        }
+
         const publicDomain = process.env.R2_PUBLIC_DOMAIN || 'https://bucket.naijahomemade.com';
         const staticUrl = `${publicDomain}/${r2Key}`;
         
@@ -1391,10 +1500,23 @@ app.get("/api/video", async (req, res) => {
        return res.status(400).json({ error: "No video source (Telegram or Cloudflare) found" });
     }
 
-    const tgRes = await axios.get(`${TELEGRAM_API}/getFile`, { 
-      params: { file_id: video.file_id },
-      timeout: 5000
-    });
+    let tgRes;
+    try {
+      tgRes = await axios.get(`${TELEGRAM_API}/getFile`, { 
+        params: { file_id: video.file_id },
+        timeout: 5000
+      });
+    } catch (tgErr) {
+      const tgStatus = tgErr.response?.status;
+      const tgDesc = String(tgErr.response?.data?.description || tgErr.message || "");
+      if (tgStatus === 400 && /file is too big|wrong file_id|invalid file_id/i.test(tgDesc)) {
+        return res.status(422).json({
+          error: "This clip is temporarily unavailable for streaming.",
+          unplayable: true,
+        });
+      }
+      throw tgErr;
+    }
 
     if (!tgRes.data?.result?.file_path) {
       return res.status(404).json({ error: "Telegram could not find this file" });
@@ -1410,6 +1532,25 @@ app.get("/api/video", async (req, res) => {
   } catch (err) {
     console.error("❌ Video API Error Detail:", err.response?.data || err.message);
     res.status(500).json({ error: "Playback failed", detail: err.message });
+  }
+});
+
+// Fallback presigned R2 playback URL when mobile browsers strip Referer and public R2 returns 403
+app.get("/api/media-fallback", mediaFallbackLimiter, async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!rawUrl || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+      return res.status(400).json({ error: "Valid media URL required" });
+    }
+    const signedUrl = await getSignedMediaFallbackUrl(rawUrl, { allowPremium: false });
+    if (!signedUrl) {
+      return res.status(403).json({ error: "Unsupported or restricted media fallback URL" });
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ url: signedUrl, fallback_url: signedUrl });
+  } catch (err) {
+    console.error("❌ Media Fallback Error:", err.message);
+    return res.status(500).json({ error: "Failed to recover media URL" });
   }
 });
 
@@ -1472,7 +1613,7 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
 
     // 3. Locate video in DB
     const dbRes = await pool.query(
-      `SELECT id, chat_id, message_id, file_id, cloudflare_id, category, uploader_id, caption 
+      `SELECT id, chat_id, message_id, media_group_id, file_id, cloudflare_id, category, uploader_id, caption 
        FROM videos 
        WHERE message_id = $1 OR id::text = $1`,
       [String(identifier)]
@@ -1504,7 +1645,21 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
         if (subCheck.rows.length > 0) isAuthorized = true;
       }
       if (!isAuthorized) {
-        return res.status(403).json({ error: "Active VIP subscription required to download premium videos." });
+        const validGroup =
+          video.media_group_id && video.media_group_id !== "none"
+            ? String(video.media_group_id).trim()
+            : null;
+        const unlockRes = await pool.query(
+          `SELECT 1 FROM premium_video_unlocks
+           WHERE user_id = $1
+             AND (message_id = $2 OR ($3::TEXT IS NOT NULL AND media_group_id = $3))
+           LIMIT 1`,
+          [currentUser.id, String(video.message_id || identifier), validGroup]
+        );
+        if (unlockRes.rows.length > 0) isAuthorized = true;
+      }
+      if (!isAuthorized) {
+        return res.status(403).json({ error: "Unlock with Stars or subscribe to download premium videos." });
       }
     }
 
@@ -1566,10 +1721,23 @@ app.get(["/api/videos/:identifier/download", "/api/video/:identifier/download", 
     }
 
     if (video.file_id && video.file_id !== "none") {
-      const tgRes = await axios.get(`${TELEGRAM_API}/getFile`, { 
-        params: { file_id: video.file_id },
-        timeout: 5000
-      });
+      let tgRes;
+      try {
+        tgRes = await axios.get(`${TELEGRAM_API}/getFile`, {
+          params: { file_id: video.file_id },
+          timeout: 5000
+        });
+      } catch (tgErr) {
+        const tgStatus = tgErr.response?.status;
+        const tgDesc = String(tgErr.response?.data?.description || tgErr.message || "");
+        if (tgStatus === 400 && /file is too big|wrong file_id|invalid file_id/i.test(tgDesc)) {
+          return res.status(422).json({
+            error: "This clip is temporarily unavailable for download.",
+            unplayable: true,
+          });
+        }
+        throw tgErr;
+      }
       if (tgRes.data?.result?.file_path) {
         const filePath = tgRes.data.result.file_path;
         const { exp, sig } = signWorkerUrl(filePath);
@@ -2806,12 +2974,17 @@ app.get("/api/group", async (req, res) => {
     `;
     const { rows } = await pool.query(query, [media_group_id]);
     const apiBaseUrl = process.env.API_BASE_URL;
-    
-    res.json(rows.map(v => ({ 
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
+    const mapped = rows.map(v => ({ 
       ...mapVideoToResponse(v, apiBaseUrl), 
       is_group: false,
       group_count: 1
-    })));
+    }));
+    const enriched = viewer?.userId
+      ? await attachWatchStateToVideos(pool, viewer, mapped)
+      : mapped;
+    
+    res.json(enriched);
   } catch (err) {
     console.error("Group fetch error:", err);
     res.status(500).json({ error: "Server error" });
@@ -2889,7 +3062,7 @@ app.get("/api/search", async (req, res) => {
                  ELSE '/api/avatar?user_id=' || COALESCE(u.telegram_user_id, u.id) 
                END as avatar_url, 
                u.banner_url, u.creator_category, 
-               u.creator_bio, u.is_verified, u.is_creator, u.is_managed, u.role,
+               u.creator_bio, u.is_verified, u.is_creator, u.is_managed, COALESCE(u.is_userbot, FALSE) as is_userbot, u.role,
                u.subscription_price, u.telegram_user_id,
                COALESCE(followers.cnt, 0)::INT as followers_count,
                COALESCE(v_count.cnt, 0)::INT as video_count,
@@ -2935,12 +3108,12 @@ app.get("/api/search", async (req, res) => {
       const creatorRes = await pool.query(creatorQuery, creatorParams);
 
       formattedCreators = creatorRes.rows.map(c => {
-        const isCreatorAccount = Boolean(
+        const isUserbot = Boolean(c.is_userbot);
+        const isCreatorAccount = !isUserbot && Boolean(
           c.is_creator ||
           c.is_managed ||
           c.role === "creator" ||
-          Number(c.subscription_price || 0) > 0 ||
-          Number(c.video_count || 0) > 0
+          Number(c.subscription_price || 0) > 0
         );
         return {
           id: c.id,
@@ -2950,9 +3123,10 @@ app.get("/api/search", async (req, res) => {
             ? `${apiBaseUrl}${c.avatar_url}` 
             : (c.avatar_url || "/assets/default-avatar.png"),
           banner_url: c.banner_url || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80",
-          creator_category: isCreatorAccount ? (c.creator_category || "Model & Creator") : null,
+          creator_category: isCreatorAccount ? (c.creator_category || "Model & Creator") : "Community Member",
           creator_bio: c.creator_bio || "",
           is_creator: isCreatorAccount,
+          is_userbot: isUserbot,
           is_verified: Boolean(c.is_verified),
           subscription_price: Number(c.subscription_price || 0),
           telegram_user_id: c.telegram_user_id,
@@ -3026,6 +3200,25 @@ app.get("/api/search", async (req, res) => {
       hasMore = formattedVideos.length === limit;
     }
 
+    if (page === 1 && cleanQ.length >= 2) {
+      recordServerBehaviorEvent(pool, {
+        req,
+        userId: currentUserId,
+        viewerId: viewer.viewerId,
+        eventType: "search_execute",
+        targetType: "search",
+        targetId: cleanQ,
+        category: type,
+        metadata: {
+          query: cleanQ,
+          results_count: formattedCreators.length + formattedVideos.length,
+          creators_count: formattedCreators.length,
+          videos_count: formattedVideos.length,
+          page
+        }
+      });
+    }
+
     res.json({ 
       creators: formattedCreators,
       videos: formattedVideos,
@@ -3047,7 +3240,7 @@ app.get("/api/video/details", async (req, res) => {
     if (!message_id) return res.status(400).json({ error: "Missing message_id" });
 
     const result = await pool.query(`
-      SELECT v.chat_id, v.message_id, v.caption, v.views, v.uploader_id, v.category, v.cloudflare_id,
+      SELECT v.chat_id, v.message_id, v.media_group_id, v.caption, v.views, v.uploader_id, v.category, v.cloudflare_id,
              COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
              COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
              COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
@@ -3063,10 +3256,16 @@ app.get("/api/video/details", async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: "Video not found" });
 
     const row = result.rows[0];
-    res.json({
+    const viewer = resolveViewerIdentity(req, JWT_SECRET);
+    const detailPayload = {
       ...row,
+      is_premium: String(row.category || "").toLowerCase().trim() === "premium",
       thumbnail_url: getDirectThumbnailUrl(row, process.env.API_BASE_URL || "https://naijahomemade.com"),
-    });
+    };
+    const [enriched] = viewer?.userId
+      ? await attachWatchStateToVideos(pool, viewer, [detailPayload])
+      : [detailPayload];
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }
@@ -3347,6 +3546,14 @@ app.post("/api/interactions/repost", authenticateToken, requireEmailVerified, as
         [message_id]
       );
       invalidateForYouCacheForViewer({ userId: user_id });
+      recordServerBehaviorEvent(pool, {
+        req,
+        userId: user_id,
+        eventType: "unrepost",
+        targetType: "video",
+        targetId: message_id,
+        category: videoRow.category || null
+      });
       return res.json({
         reposted: false,
         reposts_count: Number(upd.rows[0]?.reposts_count || 0)
@@ -3395,6 +3602,14 @@ app.post("/api/interactions/repost", authenticateToken, requireEmailVerified, as
     }
 
     invalidateForYouCacheForViewer({ userId: user_id });
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user_id,
+      eventType: "repost",
+      targetType: "video",
+      targetId: message_id,
+      category: videoRow.category || null
+    });
     return res.json({
       reposted: true,
       reposts_count: nextCount
@@ -3415,11 +3630,13 @@ app.post("/api/interactions/like", authenticateToken, requireEmailVerified, asyn
       await pool.query("DELETE FROM likes WHERE id=$1", [existing.rows[0].id]);
       await pool.query("UPDATE videos SET likes_count = GREATEST(likes_count - 1, 0) WHERE message_id=$1", [message_id]);
       invalidateForYouCacheForViewer({ userId: user_id });
+      recordServerBehaviorEvent(pool, { req, userId: user_id, eventType: "unlike", targetType: "video", targetId: message_id });
       res.json({ liked: false });
     } else {
       await pool.query("INSERT INTO likes (user_id, message_id) VALUES ($1, $2)", [user_id, message_id]);
       await pool.query("UPDATE videos SET likes_count = likes_count + 1 WHERE message_id=$1", [message_id]);
       invalidateForYouCacheForViewer({ userId: user_id });
+      recordServerBehaviorEvent(pool, { req, userId: user_id, eventType: "like", targetType: "video", targetId: message_id });
       res.json({ liked: true });
 
       Promise.all([
@@ -3463,11 +3680,13 @@ app.post("/api/interactions/save", authenticateToken, requireEmailVerified, asyn
       await pool.query("DELETE FROM saves WHERE id=$1", [existing.rows[0].id]);
       await pool.query("UPDATE videos SET saves_count = GREATEST(saves_count - 1, 0) WHERE message_id=$1", [message_id]);
       invalidateForYouCacheForViewer({ userId: user_id });
+      recordServerBehaviorEvent(pool, { req, userId: user_id, eventType: "unsave", targetType: "video", targetId: message_id });
       res.json({ saved: false });
     } else {
       await pool.query("INSERT INTO saves (user_id, message_id) VALUES ($1, $2)", [user_id, message_id]);
       await pool.query("UPDATE videos SET saves_count = saves_count + 1 WHERE message_id=$1", [message_id]);
       invalidateForYouCacheForViewer({ userId: user_id });
+      recordServerBehaviorEvent(pool, { req, userId: user_id, eventType: "save", targetType: "video", targetId: message_id });
       res.json({ saved: true });
     }
   } catch (err) {
@@ -3477,9 +3696,20 @@ app.post("/api/interactions/save", authenticateToken, requireEmailVerified, asyn
 
 app.post("/api/interactions/share", shareLimiter, async (req, res) => {
   try {
-    const { message_id } = req.body;
-    if (!message_id) return res.status(400).json({ error: "Missing message_id" });
-    await pool.query("UPDATE videos SET shares_count = shares_count + 1 WHERE message_id=$1", [message_id]);
+    const { message_id, target_type, target_id, channel } = req.body || {};
+    const resolvedTargetId = target_id || message_id;
+    if (!resolvedTargetId) return res.status(400).json({ error: "Missing share target" });
+    if (message_id) {
+      await pool.query("UPDATE videos SET shares_count = shares_count + 1 WHERE message_id=$1", [message_id]);
+    }
+    recordServerBehaviorEvent(pool, {
+      req,
+      eventType: "share",
+      targetType: target_type || (message_id ? "video" : "content"),
+      targetId: String(resolvedTargetId),
+      category: channel || "native",
+      metadata: { channel: channel || "native", message_id: message_id || null }
+    });
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: "Share logging failed" });
@@ -3573,6 +3803,19 @@ app.post("/api/comments", authenticateToken, commentLimiter, requireEmailVerifie
     const user = await pool.query("SELECT username, COALESCE(display_name, username) AS display_name, avatar_url, COALESCE(is_verified, FALSE) AS is_verified FROM app_users WHERE id=$1", [user_id]);
     
     res.json({ success: true, comment: { ...result.rows[0], ...user.rows[0], user_liked: false, user_disliked: false, likes_count: 0 } });
+
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user_id,
+      eventType: "comment_create",
+      targetType: "video",
+      targetId: String(message_id),
+      metadata: {
+        comment_id: result.rows[0]?.id || null,
+        is_reply: Boolean(parentIdVal),
+        has_media: Boolean(mediaUrl || mediaType)
+      }
+    });
 
     const actorName = user.rows[0]?.display_name || user.rows[0]?.username || "Someone";
     const actorHandle = user.rows[0]?.username || null;
@@ -3728,6 +3971,14 @@ app.post("/api/comments/:comment_id/like", authenticateToken, requireEmailVerifi
       "SELECT COALESCE(likes_count, 0) as likes_count FROM comments WHERE id = $1",
       [comment_id]
     );
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user_id,
+      eventType: "comment_like",
+      targetType: "comment",
+      targetId: String(comment_id),
+      valueNum: user_liked ? 1 : 0
+    });
     res.json({ 
       success: true, 
       user_liked, 
@@ -3783,6 +4034,14 @@ app.post("/api/comments/:comment_id/dislike", authenticateToken, requireEmailVer
       "SELECT COALESCE(likes_count, 0) as likes_count FROM comments WHERE id = $1",
       [comment_id]
     );
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user_id,
+      eventType: "comment_dislike",
+      targetType: "comment",
+      targetId: String(comment_id),
+      valueNum: user_disliked ? 1 : 0
+    });
     res.json({ 
       success: true, 
       user_disliked, 
@@ -3882,6 +4141,15 @@ app.post("/api/videos/:message_id/report", authenticateToken, reportLimiter, asy
     if (updateRes.rows.length > 0 && updateRes.rows[0].flags_count >= 5) {
       console.warn(`⚠️ [AUTO-MODERATION] Video ${actualMessageId} reached 5 authenticated flags and was flagged for moderation review.`);
     }
+
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: reporterId,
+      eventType: "report_submit",
+      targetType: "video",
+      targetId: String(actualMessageId),
+      category: cleanReason
+    });
 
     return res.json({ 
       success: true, 
@@ -4031,6 +4299,42 @@ async function fetchThumbnailBytes(video) {
     } catch (_) {}
   }
 
+  // 4. Last-resort FFmpeg repair for R2-hosted videos whose JPEG thumbnail was missed at upload
+  let r2CloudId = video.cloudflare_id;
+  if (!r2CloudId) {
+    try {
+      const dbRes = await pool.query(
+        "SELECT cloudflare_id FROM videos WHERE message_id = $1 AND ($2::text = '' OR chat_id = $2) LIMIT 1",
+        [String(video.message_id), chatId || ""]
+      );
+      r2CloudId = dbRes.rows[0]?.cloudflare_id;
+    } catch (_) {}
+  }
+  if (r2CloudId && r2CloudId.startsWith("r2:")) {
+    const r2VideoKey = r2CloudId.replace(/^r2:/, "");
+    const primaryThumbKey = chatId === "internal"
+      ? `thumbs/internal_${video.message_id}.jpg`
+      : `thumbs/${chatId}_${video.message_id}.jpg`;
+    const repaired = await ensureVideoThumbnailInR2(r2VideoKey, primaryThumbKey);
+    if (repaired?.ok) {
+      existingR2Thumbs.add(primaryThumbKey);
+      if (repaired.buffer) {
+        const entry = { buffer: repaired.buffer, contentType: "image/jpeg" };
+        setOgThumbCache(cacheKey, entry);
+        return entry;
+      }
+      try {
+        const r2Obj = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: primaryThumbKey }));
+        const bytes = await r2Obj?.Body?.transformToByteArray();
+        if (bytes && bytes.length > 0) {
+          const entry = { buffer: Buffer.from(bytes), contentType: r2Obj.ContentType || "image/jpeg" };
+          setOgThumbCache(cacheKey, entry);
+          return entry;
+        }
+      } catch (_) {}
+    }
+  }
+
   return null;
 }
 
@@ -4096,7 +4400,8 @@ const handleThumbnailRequest = async (req, res) => {
   }
 
   const ua = req.headers["user-agent"] || "";
-  const isCrawlerOrNoReferer = BOT_UA_REGEX.test(ua) || !req.headers.referer;
+  const isRepairRequest = req.query.repair === "1";
+  const isCrawlerOrNoReferer = isRepairRequest || BOT_UA_REGEX.test(ua) || !req.headers.referer;
   if (isCrawlerOrNoReferer) {
     try {
       const dbRes = await pool.query(
@@ -4114,12 +4419,18 @@ const handleThumbnailRequest = async (req, res) => {
         });
         return res.send(img.buffer);
       }
+      if (isRepairRequest) {
+        return res.status(404).end();
+      }
       const fallback = getFallbackRasterLogo();
       if (fallback) {
         res.set({ "Content-Type": fallback.contentType, "Cache-Control": "public, max-age=300", "Access-Control-Allow-Origin": "*" });
         return res.send(fallback.buffer);
       }
     } catch (_) {}
+    if (isRepairRequest) {
+      return res.status(404).end();
+    }
   }
   
   const fileName = `thumbs/${chat_id}_${message_id}.jpg`;
@@ -4982,6 +5293,11 @@ async function backupDatabaseToR2() {
 // 🟢 Schedule the backup to run automatically at 3:00 AM every single day
 cron.schedule("0 3 * * *", () => {
   backupDatabaseToR2();
+});
+
+// 🟢 Daily AI UX-Friction & Error Brief (08:30 UTC daily)
+cron.schedule("30 8 * * *", () => {
+  void generateDailyUxFrictionBrief();
 });
 
 const PORT = process.env.PORT || 3000;

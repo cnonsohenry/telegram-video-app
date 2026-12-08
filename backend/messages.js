@@ -8,6 +8,7 @@ import multer from "multer";
 import pool from "./db.js";
 import { authenticateToken } from "./auth.js";
 import { uploadImageToR2 } from "./r2.js";
+import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
 
 const router = express.Router();
 
@@ -377,12 +378,14 @@ router.get("/conversations", authenticateToken, async (req, res) => {
       last_message:
         row.last_media_type === "post"
           ? "🎬 Shared a video"
-          : row.last_message ||
-            (row.last_media_type === "image"
-              ? "📷 Photo"
-              : row.last_media_type === "sticker"
-                ? "Sticker"
-                : ""),
+          : row.last_media_type === "gift"
+            ? (row.last_message || "Sent a Collectible Gift")
+            : row.last_message ||
+              (row.last_media_type === "image"
+                ? "📷 Photo"
+                : row.last_media_type === "sticker"
+                  ? "Sticker"
+                  : ""),
       last_sender_id: Number(row.last_sender_id),
       is_from_me: Number(row.last_sender_id) === userId,
       last_message_at: row.last_message_at,
@@ -548,6 +551,16 @@ router.post("/thread/:username", authenticateToken, async (req, res) => {
     const m = insertRes.rows[0];
     const sharedPostsMap = await fetchSharedPostsMap([m]);
     const postId = extractSharedPostId(m);
+
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId,
+      eventType: "dm_sent",
+      targetType: "conversation",
+      targetId: String(target.id),
+      category: mediaType || "text",
+      metadata: { recipient_username: target.username || req.params.username }
+    });
 
     return res.status(201).json({
       success: true,

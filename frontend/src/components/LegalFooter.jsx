@@ -1,7 +1,7 @@
 import React from "react";
 import { FaTelegram, FaXTwitter, FaInstagram, FaTiktok, FaSnapchat } from "react-icons/fa6";
-// 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
+import { AtelierCrest } from "./AtelierIdentity";
 
 export default function LegalFooter({ onOpenLegal }) {
   const handleLegalClick = (e, pageId) => {
@@ -15,36 +15,43 @@ export default function LegalFooter({ onOpenLegal }) {
 
   return (
     <footer style={footerStyle}>
-      {/* 🟢 NEW: Social Media Icons (Single Line) */}
+      {/* Atelier Social Medallions */}
       <div style={socialFooterStyle}>
-        <a href="https://t.me/+z-toLOLI2eVjMmYx" target="_blank" rel="noopener noreferrer" style={socialIconStyle}>
-           <FaTelegram size={20} />
+        <a href="https://t.me/+z-toLOLI2eVjMmYx" target="_blank" rel="noopener noreferrer" style={socialIconStyle} aria-label="Telegram">
+           <FaTelegram size={18} />
         </a>
-        <a href="https://x.com/addicti18844563" target="_blank" rel="noopener noreferrer" style={socialIconStyle}>
-           <FaXTwitter size={20} />
+        <a href="https://x.com/addicti18844563" target="_blank" rel="noopener noreferrer" style={socialIconStyle} aria-label="X">
+           <FaXTwitter size={18} />
         </a>
-        <a href="https://www.instagram.com/nyashbender" target="_blank" rel="noopener noreferrer" style={socialIconStyle}>
-           <FaInstagram size={20} />
+        <a href="https://www.instagram.com/nyashbender" target="_blank" rel="noopener noreferrer" style={socialIconStyle} aria-label="Instagram">
+           <FaInstagram size={18} />
         </a>
-        <a href="https://tiktok.com/@yourlink" target="_blank" rel="noopener noreferrer" style={socialIconStyle}>
-           <FaTiktok size={20} />
+        <a href="https://tiktok.com/@yourlink" target="_blank" rel="noopener noreferrer" style={socialIconStyle} aria-label="TikTok">
+           <FaTiktok size={18} />
         </a>
-        <a href="https://snapchat.com/add/yourlink" target="_blank" rel="noopener noreferrer" style={socialIconStyle}>
-           <FaSnapchat size={20} />
+        <a href="https://snapchat.com/add/yourlink" target="_blank" rel="noopener noreferrer" style={socialIconStyle} aria-label="Snapchat">
+           <FaSnapchat size={18} />
         </a>
       </div>
 
-      {/* Legal Links with the border moved to the top of this container */}
-      <div style={linkRowStyle}>
-        <a href="/about" onClick={(e) => handleLegalClick(e, "about")} style={linkStyle}>About</a>
-        <a href="/terms" onClick={(e) => handleLegalClick(e, "terms")} style={linkStyle}>Terms</a>
-        <a href="/privacy" onClick={(e) => handleLegalClick(e, "privacy")} style={linkStyle}>Privacy</a>
-        <a href="/cookies" onClick={(e) => handleLegalClick(e, "cookies")} style={linkStyle}>Cookies</a>
-        <a href="/dmca" onClick={(e) => handleLegalClick(e, "dmca")} style={linkStyle}>DMCA</a>
-        <a href="/2257" onClick={(e) => handleLegalClick(e, "2257")} style={linkStyle}>2257</a>
+      {/* Atelier Hairline + Charter Links */}
+      <div style={linkSectionStyle}>
+        <div style={crestDividerStyle}>
+          <span style={crestRuleSideStyle} />
+          <AtelierCrest size={15} />
+          <span style={crestRuleSideStyle} />
+        </div>
+
+        <div style={linkRowStyle}>
+          <a href="/about" onClick={(e) => handleLegalClick(e, "about")} style={linkStyle}>About</a>
+          <a href="/terms" onClick={(e) => handleLegalClick(e, "terms")} style={linkStyle}>Terms</a>
+          <a href="/privacy" onClick={(e) => handleLegalClick(e, "privacy")} style={linkStyle}>Privacy</a>
+          <a href="/cookies" onClick={(e) => handleLegalClick(e, "cookies")} style={linkStyle}>Cookies</a>
+          <a href="/dmca" onClick={(e) => handleLegalClick(e, "dmca")} style={linkStyle}>DMCA</a>
+          <a href="/2257" onClick={(e) => handleLegalClick(e, "2257")} style={linkStyle}>2257</a>
+        </div>
       </div>
-      
-      {/* 🟢 THE FIX: Dynamic Brand Name for the copyright */}
+
       <p style={copyrightStyle}>
         &copy; {new Date().getFullYear()} {APP_CONFIG.appNamePrefix} {APP_CONFIG.appNameSuffix}. All rights reserved.
       </p>
@@ -52,9 +59,9 @@ export default function LegalFooter({ onOpenLegal }) {
   );
 }
 
-// 🖌 Styles
+// 🖌 Atelier Footer Styles
 const footerStyle = { 
-  padding: "40px 0 80px", // 🟢 THE FIX: Increased bottom padding from 20px to 80px
+  padding: "40px 0 80px",
   textAlign: "center", 
   marginTop: "20px",
   width: "100%", 
@@ -65,32 +72,66 @@ const socialFooterStyle = {
   display: "flex",
   justifyContent: "center",
   alignItems: "center",
-  flexWrap: "nowrap", // Forces icons to stay on a single line
-  gap: "15px",
-  marginBottom: "25px" // Space between icons and the border
+  flexWrap: "nowrap",
+  gap: "12px",
+  marginBottom: "24px"
 };
 
 const socialIconStyle = { 
   display: "flex", 
   alignItems: "center",
   justifyContent: "center",
-  color: "#8e8e8e", 
+  color: "#9ca3af", 
   textDecoration: "none", 
-  padding: "10px", 
-  background: "rgba(255,255,255,0.05)",
-  borderRadius: "50%", 
+  width: "38px",
+  height: "38px",
+  background: "#111215",
+  border: "1px solid #22252c",
+  borderRadius: "8px", 
   transition: "all 0.2s ease" 
+};
+
+const linkSectionStyle = {
+  borderTop: "1px solid #22252c",
+  paddingTop: "20px",
+  marginBottom: "18px"
+};
+
+const crestDividerStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "12px",
+  maxWidth: "200px",
+  margin: "0 auto 14px auto"
+};
+
+const crestRuleSideStyle = {
+  flex: 1,
+  height: "1px",
+  background: "linear-gradient(90deg, transparent, #22252c, transparent)"
 };
 
 const linkRowStyle = { 
   display: "flex", 
   flexWrap: "wrap", 
   justifyContent: "center", 
-  gap: "15px", 
-  marginBottom: "20px",
-  borderTop: "1px solid #1a1a1a", /* Border moved here */
-  paddingTop: "25px" /* Space between border and text links */
+  gap: "16px"
 };
 
-const linkStyle = { color: "#8e8e8e", fontSize: "12px", textDecoration: "none", fontWeight: "600", transition: "color 0.2s" };
-const copyrightStyle = { color: "#555", fontSize: "11px", textTransform: "capitalize" };
+const linkStyle = {
+  fontFamily: "var(--font-sans, 'Inter', 'Plus Jakarta Sans', sans-serif)",
+  color: "#9ca3af",
+  fontSize: "12px",
+  textDecoration: "none",
+  fontWeight: "600",
+  letterSpacing: "0.02em",
+  transition: "color 0.2s"
+};
+
+const copyrightStyle = {
+  color: "#6b7280",
+  fontSize: "11px",
+  letterSpacing: "0.02em",
+  textTransform: "capitalize"
+};

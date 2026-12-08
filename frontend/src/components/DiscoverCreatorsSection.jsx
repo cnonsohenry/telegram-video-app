@@ -207,7 +207,6 @@ export default function DiscoverCreatorsSection({
       }
       setFollowingMap((prev) => ({ ...prev, [uname]: Boolean(data.following) }));
       setGlobalFollow(uname, Boolean(data.following));
-      showToast(data.following ? `Following @${uname}` : `Unfollowed @${uname}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (err) {
       // Revert optimistic state on failure
@@ -274,7 +273,7 @@ export default function DiscoverCreatorsSection({
               <div style={{ width: "78px", height: "78px", borderRadius: "50%", background: "rgba(255, 255, 255, 0.08)", animation: "skeleton-loading 1.2s infinite" }} />
               <div style={{ width: "86px", height: "13px", borderRadius: "4px", background: "rgba(255, 255, 255, 0.08)", marginTop: "8px", animation: "skeleton-loading 1.2s infinite" }} />
               <div style={{ width: "60px", height: "11px", borderRadius: "4px", background: "rgba(255, 255, 255, 0.05)", marginTop: "4px", animation: "skeleton-loading 1.2s infinite" }} />
-              <div style={{ width: "88%", height: "32px", borderRadius: "16px", background: "rgba(255, 255, 255, 0.08)", marginTop: "8px", animation: "skeleton-loading 1.2s infinite" }} />
+              <div style={{ width: "88%", height: "32px", borderRadius: "9999px", background: "rgba(255, 255, 255, 0.08)", marginTop: "8px", animation: "skeleton-loading 1.2s infinite" }} />
             </div>
           ))}
         </div>
@@ -412,14 +411,14 @@ export default function DiscoverCreatorsSection({
 // 🌟 Export alias matching Explore's naming
 export { DiscoverCreatorsSection as InstagramSuggestedCreators };
 
-// 🌟 Instagram-Style Suggested Creators Styles (Exact match with Explore.jsx)
+// 🌟 Instagram-Style Suggested Creators Styles (Seamless App background & borderless cards)
 const igSuggestedWrapper = {
   width: "100%",
-  padding: "8px 8px 8px 8px",
-  margin: "4px 0 6px 0",
-  background: "linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.01) 100%)",
-  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  padding: "14px 10px 18px 10px",
+  margin: "2px 0 6px 0",
+  background: "var(--bg-color, #0a0b0d)",
+  borderTop: "none",
+  borderBottom: "none",
   boxSizing: "border-box",
   animation: "fadeInDown 0.18s ease-out"
 };
@@ -428,28 +427,30 @@ const igSuggestedHeader = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
-  marginBottom: "8px",
+  marginBottom: "12px",
   padding: "0 4px"
 };
 
 const igSuggestedTitle = {
-  fontSize: "13.5px",
+  fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+  fontSize: "15.5px",
   fontWeight: "700",
-  letterSpacing: "0.2px",
-  color: "#d4d4d8"
+  letterSpacing: "-0.01em",
+  color: "#f3f4f6"
 };
 
 const igSeeAllBtn = {
   background: "transparent",
   border: "none",
-  color: "#0095f6",
+  color: "#9ca3af",
   fontSize: "12px",
   fontWeight: "600",
+  letterSpacing: "0.02em",
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
-  padding: "3px 6px",
-  borderRadius: "6px",
+  padding: "3px 10px",
+  borderRadius: "9999px",
   transition: "background 0.2s ease, opacity 0.2s ease"
 };
 
@@ -470,24 +471,27 @@ const igArrowBtn = {
 
 const igScrollTrack = {
   display: "flex",
-  gap: "8px",
+  gap: "10px",
   overflowX: "auto",
   paddingBottom: "4px",
   scrollbarWidth: "none",
   msOverflowStyle: "none",
-  scrollSnapType: "x mandatory",
+  scrollSnapType: "x proximity",
+  overscrollBehaviorX: "contain",
+  touchAction: "pan-x pan-y",
   WebkitOverflowScrolling: "touch"
 };
 
 const igCardBox = {
   position: "relative",
-  flex: "0 0 142px",
-  width: "142px",
-  minWidth: "142px",
-  maxWidth: "142px",
-  background: "var(--bg-color, #09090b)",
-  border: "1px solid rgba(255, 255, 255, 0.10)",
-  borderRadius: "14px",
+  flex: "0 0 144px",
+  width: "144px",
+  minWidth: "144px",
+  maxWidth: "144px",
+  background: "#111215",
+  border: "none",
+  outline: "none",
+  borderRadius: "10px",
   padding: "12px 8px 12px 8px",
   display: "flex",
   flexDirection: "column",
@@ -495,7 +499,7 @@ const igCardBox = {
   boxSizing: "border-box",
   scrollSnapAlign: "start",
   cursor: "pointer",
-  transition: "transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease"
+  transition: "transform 0.2s ease, opacity 0.2s ease"
 };
 
 const igDismissBtn = {
@@ -528,11 +532,11 @@ const igAvatarContainer = {
 };
 
 const igDisplayName = {
-  fontSize: "13px",
+  fontSize: "14px",
   fontWeight: "700",
-  color: "#f4f4f5",
+  color: "#f3f4f6",
   textAlign: "center",
-  maxWidth: "calc(100% - 16px)",
+  maxWidth: "calc(100% - 14px)",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -541,13 +545,13 @@ const igDisplayName = {
 
 const igHandleName = {
   fontSize: "11.5px",
-  color: "#8e8e93",
+  color: "#9ca3af",
   textAlign: "center",
   width: "100%",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
-  marginTop: "1px"
+  marginTop: "2px"
 };
 
 const igFollowBtn = {
@@ -555,11 +559,11 @@ const igFollowBtn = {
   minWidth: "80px",
   marginTop: "8px",
   height: "32px",
-  borderRadius: "16px",
+  borderRadius: "9999px",
   fontSize: "12.5px",
-  fontWeight: "700",
-  color: "#09090b",
-  backgroundColor: "#e4e4e7",
+  fontWeight: "600",
+  color: "#0a0b0d",
+  backgroundColor: "var(--atelier-ivory, #f3f4f6)",
   border: "none",
   cursor: "pointer",
   display: "flex",
@@ -573,12 +577,12 @@ const igFollowingBtn = {
   minWidth: "80px",
   marginTop: "8px",
   height: "32px",
-  borderRadius: "16px",
+  borderRadius: "9999px",
   fontSize: "12.5px",
-  fontWeight: "700",
-  color: "#a1a1aa",
-  backgroundColor: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
+  fontWeight: "600",
+  color: "var(--atelier-muted, #9ca3af)",
+  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  border: "none",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",

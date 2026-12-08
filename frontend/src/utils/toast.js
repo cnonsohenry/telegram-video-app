@@ -72,6 +72,16 @@ export function openShareSheet(payload = {}) {
   }
 }
 
+export function openFeedbackSheet({ category = "other", summary = "", context = null } = {}) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("openFeedbackSheet", {
+        detail: { category, summary, context }
+      })
+    );
+  }
+}
+
 export async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
   try {
     if (navigator?.clipboard?.writeText) {
@@ -79,7 +89,9 @@ export async function copyToClipboard(text, successMsg = "Copied to clipboard!")
       showToast(successMsg, "success");
       return true;
     }
-  } catch (e) {}
+  } catch {
+    // Fallback to textarea copy below
+  }
 
   // Fallback for non-HTTPS or older browsers
   try {
@@ -95,7 +107,7 @@ export async function copyToClipboard(text, successMsg = "Copied to clipboard!")
     document.body.removeChild(textArea);
     showToast(successMsg, "success");
     return true;
-  } catch (err) {
+  } catch {
     showToast("Failed to copy link", "error");
     return false;
   }

@@ -1,20 +1,35 @@
 @import "tailwindcss";
 
-/* 🟢 1. THEME VARIABLES */
+/* 🟢 1. THEME VARIABLES — Enterprise Obsidian Console Standard (Unified with AdminDashboard CF) */
 :root {
   --primary-color: #e11d48;
   --primary-glow: rgba(225, 29, 72, 0.25);
-  --bg-color: #09090b;
-  /* 🔴 Calm Dark Zinc Border */
-  --border-color: rgba(255, 255, 255, 0.08); 
+  --bg-color: #0a0b0d;
+  /* Crisp Structural Enterprise Borders & Layered Obsidian Surfaces */
+  --border-color: #22252c;
+  --atelier-canvas: #0a0b0d;
+  --atelier-surface: #111215;
+  --atelier-elevated: #17191d;
+  --atelier-hairline: #22252c;
+  --atelier-hairline-strong: #2e323b;
+  --atelier-ivory: #f3f4f6;
+  --atelier-ink: #e5e7eb;
+  --atelier-muted: #9ca3af;
+  --atelier-subtle: #6b7280;
+  --atelier-calm-blue: #78b2e0;
+  --atelier-champagne: #d1d5db;
+  --atelier-champagne-soft: rgba(255, 255, 255, 0.04);
+  --atelier-champagne-border: #1e2129;
+  --font-editorial: 'Space Grotesk', 'Plus Jakarta Sans', 'Inter', sans-serif;
+  --font-sans: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }
 
 body.theme-orange {
-  --primary-color: #f97316;
-  --primary-glow: rgba(249, 115, 22, 0.25);
-  --bg-color: #09090b;
-  /* 🟠 Orange Theme Border */
-  --border-color: rgba(255, 255, 255, 0.1); 
+  --primary-color: #d1d5db;
+  --primary-glow: rgba(209, 213, 219, 0.14);
+  --bg-color: #0a0b0d;
+  --border-color: #22252c; 
 }
 
 /* 🟢 2. WATERPROOF SHELL (Kills Trailing Space) */
@@ -47,8 +62,119 @@ body {
   overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  font-family: var(--font-sans);
   /* Standardizes text color across themes */
-  color: #d4d4d8;
+  color: var(--atelier-ink);
+}
+
+.nhm-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.nhm-atelier-card {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhm-atelier-card .nhm-atelier-frame {
+  position: relative;
+  transition: box-shadow 0.22s ease;
+}
+
+.nhm-atelier-card .nhm-atelier-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 18px rgba(9, 9, 11, 0.22);
+  pointer-events: none;
+  z-index: 13;
+}
+
+.nhm-atelier-card.nhm-gallery-tile .nhm-atelier-frame::after {
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  box-shadow: inset 0 0 12px rgba(9, 9, 11, 0.16);
+}
+
+.nhm-highlight-avatar-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #09090b;
+  box-sizing: border-box;
+  background-color: #14161b;
+}
+
+.nhm-highlight-avatar-disc img {
+  filter: brightness(0.96) contrast(1.01) saturate(1.06);
+  transition: filter 0.28s ease, transform 0.28s ease;
+}
+
+.nhm-highlight-item:hover .nhm-highlight-avatar-disc img {
+  filter: brightness(1.04) contrast(1.05) saturate(1.14);
+}
+
+.nhm-highlight-avatar-disc::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at center, transparent 56%, rgba(9, 9, 11, 0.28) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 14px rgba(9, 9, 11, 0.24);
+  pointer-events: none;
+}
+
+.nhm-story-avatar-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  box-sizing: border-box;
+  background-color: #14161b;
+}
+
+.nhm-story-avatar-disc img {
+  filter: brightness(0.96) contrast(1.01) saturate(1.06);
+  transition: filter 0.28s ease;
+}
+
+.nhm-story-tray-item:hover .nhm-story-avatar-disc img,
+.nhm-story-avatar-wrap:hover .nhm-story-avatar-disc img {
+  filter: brightness(1.04) contrast(1.05) saturate(1.14);
+}
+
+.nhm-story-tray-item:hover .nhm-story-avatar-wrap {
+  transform: scale(1.04);
+}
+
+.nhm-story-avatar-disc::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at center, transparent 56%, rgba(9, 9, 11, 0.26) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 14px rgba(9, 9, 11, 0.22);
+  pointer-events: none;
+}
+
+.nhm-atelier-card:hover .nhm-atelier-frame,
+.nhm-atelier-card.nhm-spotlight-active .nhm-atelier-frame {
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.nhm-atelier-card.nhm-gallery-tile,
+.nhm-atelier-card.nhm-gallery-tile:hover {
+  transform: none !important;
+}
+
+.nhm-atelier-card.nhm-gallery-tile:hover .nhm-atelier-frame,
+.nhm-atelier-card.nhm-gallery-tile.nhm-spotlight-active .nhm-atelier-frame {
+  box-shadow: none !important;
 }
 
 /* Unlock native document scrolling on mobile so browser address bar collapses on scroll */
@@ -59,6 +185,7 @@ body {
     overflow-y: auto !important;
     overflow-x: clip !important;
     overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
   }
   body, #root {
     position: static !important;
@@ -229,9 +356,29 @@ body.ad-free-mode #at-sharing-guide {
   to { opacity: 1; }
 }
 
+@keyframes nhmCommentFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 @keyframes nhmCommentSheetUp {
   from { transform: translate3d(0, 100%, 0); }
   to { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes nhmCommentSheetDown {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, 100%, 0); }
+}
+
+@keyframes nhmCommentDesktopIn {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes nhmCommentDesktopOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.985); }
 }
 
 @keyframes nhmCommentSkeletonPulse {
@@ -248,15 +395,14 @@ body.ad-free-mode #at-sharing-guide {
 }
 
 .comment-action-btn {
-  transition: transform 0.15s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.15s ease;
+  transition: opacity 0.14s ease;
 }
 
 .comment-action-btn:active {
-  transform: scale(0.84);
-  opacity: 0.8;
+  opacity: 0.68;
 }
 
-/* 🟢 ANDROID-STYLE BOUNDED VANISHING GRAY TAP RIPPLE & TACTILE MOTION */
+/* Subtle compact-icon tap halo & quiet tactile transitions */
 .nhm-tap-layer {
   position: fixed;
   inset: 0;
@@ -268,98 +414,59 @@ body.ad-free-mode #at-sharing-guide {
 .nhm-android-icon-wash {
   position: fixed;
   border-radius: 50%;
-  background-color: var(--tap-wash, rgba(255, 255, 255, 0.18));
+  background-color: var(--tap-wash, rgba(255, 255, 255, 0.075));
   pointer-events: none;
   will-change: transform, opacity;
-  animation: nhmAndroidIconWash 380ms cubic-bezier(0.2, 0, 0, 1) forwards;
-}
-
-.nhm-android-surface-clip {
-  position: fixed;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.nhm-android-surface-ripple {
-  position: absolute;
-  border-radius: 50%;
-  background-color: var(--tap-wash, rgba(255, 255, 255, 0.15));
-  pointer-events: none;
-  will-change: transform, opacity;
-  animation: nhmAndroidSurfaceRipple 430ms cubic-bezier(0.2, 0, 0, 1) forwards;
+  animation: nhmAndroidIconWash 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes nhmAndroidIconWash {
   0% {
-    transform: translate(-50%, -50%) scale(0.55);
-    opacity: 0.9;
-  }
-  45% {
-    transform: translate(-50%, -50%) scale(1);
+    transform: translate(-50%, -50%) scale(0.82);
     opacity: 0.72;
   }
   100% {
-    transform: translate(-50%, -50%) scale(1.06);
-    opacity: 0;
-  }
-}
-
-@keyframes nhmAndroidSurfaceRipple {
-  0% {
-    transform: translate(-50%, -50%) scale(0);
-    opacity: 0.9;
-  }
-  45% {
     transform: translate(-50%, -50%) scale(1);
-    opacity: 0.68;
-  }
-  100% {
-    transform: translate(-50%, -50%) scale(1.04);
     opacity: 0;
   }
 }
 
 @keyframes nhmIconPop {
   0% { transform: scale(1); }
-  35% { transform: scale(1.36); }
-  70% { transform: scale(0.92); }
+  45% { transform: scale(1.12); }
   100% { transform: scale(1); }
 }
 
 .nhm-icon-pop {
-  animation: nhmIconPop 360ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: nhmIconPop 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes nhmHeartBurstAtTap {
   0% {
-    transform: translate(-50%, -50%) scale(0.22) rotate(var(--tilt, -8deg));
+    transform: translate(-50%, -50%) scale(0.6) rotate(var(--tilt, -8deg));
     opacity: 0;
   }
-  26% {
-    transform: translate(-50%, -58%) scale(1.18) rotate(var(--tilt, -8deg));
-    opacity: 1;
-  }
-  58% {
-    transform: translate(-50%, -72%) scale(1) rotate(var(--tilt, -8deg));
-    opacity: 0.96;
+  28% {
+    transform: translate(-50%, -58%) scale(1.02) rotate(var(--tilt, -8deg));
+    opacity: 0.92;
   }
   100% {
-    transform: translate(-50%, -128%) scale(1.26) rotate(var(--tilt, -8deg));
+    transform: translate(-50%, -95%) scale(1.06) rotate(var(--tilt, -8deg));
     opacity: 0;
   }
 }
 
 @keyframes nhmControlFlash {
   0% {
-    transform: translate(-50%, -50%) scale(0.7);
+    transform: translate(-50%, -50%) scale(0.84);
     opacity: 0;
   }
-  25% {
-    transform: translate(-50%, -50%) scale(1.06);
-    opacity: 0.95;
+  30% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.9;
   }
   100% {
-    transform: translate(-50%, -50%) scale(1.35);
+    transform: translate(-50%, -50%) scale(1.08);
     opacity: 0;
   }
 }
@@ -386,23 +493,29 @@ body.ad-free-mode #at-sharing-guide {
   }
 }
 
+@keyframes nhmSheetSlideUp {
+  0% {
+    opacity: 0.4;
+    transform: translate3d(0, 28px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .nhm-tactile {
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+  transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nhm-tactile:active {
-  transform: scale(0.96);
-  opacity: 0.9;
+  opacity: 0.76;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nhm-android-icon-wash,
-  .nhm-android-surface-clip,
   .nhm-icon-pop {
     animation: none !important;
     display: none !important;
-  }
-  .nhm-tactile:active {
-    transform: none !important;
   }
 }

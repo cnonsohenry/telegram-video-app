@@ -201,7 +201,7 @@ export function rememberHomeCategory(catName) {
   } catch { /* ignore */ }
 }
 
-export function getInitialHomeCategoryIndex(categories = [], user = null) {
+export function getInitialHomeCategoryIndex(categories = []) {
   if (!Array.isArray(categories) || categories.length === 0) return 0;
   try {
     if (typeof window !== "undefined") {
@@ -211,23 +211,10 @@ export function getInitialHomeCategoryIndex(categories = [], user = null) {
         const idx = categories.findIndex((c) => c.toLowerCase() === catParam.toLowerCase());
         if (idx !== -1) return idx;
       }
-
-      const lastCat = localStorage.getItem(LAST_HOME_CAT_KEY);
-      if (lastCat) {
-        const idx = categories.findIndex((c) => c.toLowerCase() === lastCat.toLowerCase());
-        if (idx !== -1) return idx;
-      }
-    }
-
-    const prefCats = user?.settings?.preferred_categories;
-    if (Array.isArray(prefCats) && prefCats.length > 0) {
-      for (const p of prefCats) {
-        const idx = categories.findIndex((c) => c.toLowerCase() === String(p).toLowerCase());
-        if (idx !== -1) return idx;
-      }
     }
   } catch { /* ignore */ }
-  return 0;
+  // 🎲 Randomly default across all Home category tabs on load/reload when no explicit ?cat= param is set
+  return Math.floor(Math.random() * categories.length);
 }
 
 export function getLocalRecentSearches() {
@@ -263,5 +250,80 @@ export function removeLocalRecentSearch(term) {
     return updated;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Safely pause a media element and optionally release its buffered decoder/network stream.
+ */
+export function pauseMediaElement(el, { detach = false, resetTime = false } = {}) {
+  if (!el) return;
+  try {
+    el.pause();
+  } catch { /* ignore */ }
+  if (resetTime) {
+    try {
+      el.currentTime = 0;
+    } catch { /* ignore */ }
+  }
+  if (detach && typeof el.getAttribute === "function" && el.getAttribute("src")) {
+    try {
+      el.removeAttribute("src");
+      el.load();
+    } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Pause every playing video/audio element across feeds and overlays and notify React players
+ * to sync their state before background playback leaks across route/tab/overlay changes.
+ */
+export function dispatchPauseAllMedia(detail = {}) {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const exceptElement = detail?.exceptElement || null;
+  const exceptElements = Array.isArray(detail?.exceptElements) ? detail.exceptElements : null;
+  const exceptSelector = detail?.exceptSelector || "";
+  try {
+    document.querySelectorAll("video, audio").forEach((el) => {
+      if (exceptElement && el === exceptElement) return;
+      if (exceptElements && exceptElements.includes(el)) return;
+      if (exceptSelector && typeof el.closest === "function" && el.closest(exceptSelector)) return;
+      pauseMediaElement(el);
+    });
+  } catch { /* ignore */ }
+  try {
+    window.dispatchEvent(new CustomEvent("pauseAllMedia", { detail }));
+  } catch { /* ignore */ }
+}
+
+let globalMediaPauseBound = false;
+function bindGlobalMediaPauseListeners() {
+  if (globalMediaPauseBound || typeof window === "undefined" || typeof document === "undefined") return;
+  globalMediaPauseBound = true;
+  const handleHide = () => {
+    if (document.hidden) {
+      dispatchPauseAllMedia({ reason: "visibility" });
+    }
+  };
+  const handlePageHide = () => {
+    dispatchPauseAllMedia({ reason: "pagehide" });
+  };
+  document.addEventListener("visibilitychange", handleHide);
+  window.addEventListener("pagehide", handlePageHide);
+}
+
+bindGlobalMediaPauseListeners();
+
+/**
+ * Navigate via SPA tab/Explore router when mounted, falling back to full-page URL only standalone.
+ */
+export function navigateSpa(detail, fallbackUrl) {
+  if (typeof window === "undefined") return;
+  if (window.__nhmSpaTabHandlerActive) {
+    window.dispatchEvent(new CustomEvent("navigateToTab", { detail }));
+    return;
+  }
+  if (fallbackUrl) {
+    window.location.href = fallbackUrl;
   }
 }

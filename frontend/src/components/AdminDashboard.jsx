@@ -1,14 +1,20 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { 
   LayoutDashboard, Users, CreditCard, LogOut, TrendingUp, ShieldCheck, 
   Clock, RefreshCw, UploadCloud, Video, Search, Edit3, Trash2, ChevronUp, ChevronDown, X, AlertTriangle, Menu,
   PlayCircle, Eye, PieChart, Activity, Star, Percent, Sparkles, CheckCircle, Heart, ExternalLink, DollarSign,
   Flag, ShieldAlert, BarChart3, Database, Layers, ArrowUpRight, Check,
   Radio, Music, Calendar, Play, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRightLeft,
-  FileText, MessageSquare, Send, Zap, Tag, Loader2, Download
+  FileText, MessageSquare, Send, Zap, Tag, Loader2, Download, FileDown, Bot, Brain
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
+import AdminUserbotsTab from "./AdminUserbotsTab";
+import AdminUserBehaviorTab, { UserBehaviorDossierModal } from "./AdminUserBehaviorTab";
+import AdminSupportTab from "./AdminSupportTab";
+import AdminExportModal from "./AdminExportModal";
+import AdminKycTab from "./AdminKycTab";
+import AdminTasksTab from "./AdminTasksTab";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
 import { showToast, showConfirm } from "../utils/toast";
@@ -24,17 +30,33 @@ import {
 
 const ADMIN_TAB_META = {
   overview: { section: "Analytics", title: "Overview" },
+  behavior: { section: "Analytics", title: "Behavior & AI Intelligence" },
   stories: { section: "Analytics", title: "Story Intelligence" },
   downloads: { section: "Analytics", title: "Download Audit" },
   creators: { section: "Operations", title: "Creators & CRM" },
+  userbots: { section: "Operations", title: "Autonomous Userbots" },
+  tasks: { section: "Operations", title: "Engine Tasks" },
   videos: { section: "Operations", title: "Content Catalog" },
   users: { section: "Operations", title: "User Accounts" },
   transactions: { section: "Finance & Trust", title: "Transactions" },
+  kyc: { section: "Finance & Trust", title: "KYC Review Queue" },
+  support: { section: "Finance & Trust", title: "Issues & Support" },
   moderation: { section: "Finance & Trust", title: "Incident Queue" }
 };
 
 export default function AdminDashboard({ user, onLogout }) {
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window !== "undefined") {
+      if (window.__pendingAdminTab) {
+        const t = window.__pendingAdminTab;
+        window.__pendingAdminTab = null;
+        return t;
+      }
+      const p = new URLSearchParams(window.location.search).get("adminTab");
+      if (p) return p;
+    }
+    return "overview";
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   
@@ -56,9 +78,44 @@ export default function AdminDashboard({ user, onLogout }) {
   const [updatingCreatorId, setUpdatingCreatorId] = useState(null);
   const [deleteWarning, setDeleteWarning] = useState(null); 
   const [actioningReportId, setActioningReportId] = useState(null);
+  const [exportModalConfig, setExportModalConfig] = useState(null); // { dataset, filters, sortConfig, currentViewRows, totalMatchingCount }
+  const [inspectBehaviorUserId, setInspectBehaviorUserId] = useState(null);
 
   // Analytics & Stats State
   const [statsData, setStatsData] = useState(null);
+  const [engineTasksMeta, setEngineTasksMeta] = useState(null);
+  const [tasksRefreshSignal, setTasksRefreshSignal] = useState(0);
+  const handleKycPendingCountChange = useCallback((nextCount) => {
+    setStatsData((prev) => {
+      if (!prev?.overview) return prev;
+      const normalizedNext = Number(nextCount || 0);
+      if (Number(prev.overview.pending_kyc ?? 0) === normalizedNext) return prev;
+      return { ...prev, overview: { ...prev.overview, pending_kyc: normalizedNext } };
+    });
+  }, []);
+  const handleSupportCountChange = useCallback((counts) => {
+    const openIssues = Number(counts?.open_issues || 0);
+    const openTickets = Number(counts?.open_tickets || 0);
+    const total = openIssues + openTickets;
+    setStatsData((prev) => {
+      if (!prev?.overview) return prev;
+      if (
+        Number(prev.overview.open_issues ?? 0) === openIssues &&
+        Number(prev.overview.open_tickets ?? 0) === openTickets
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        overview: {
+          ...prev.overview,
+          open_issues: openIssues,
+          open_tickets: openTickets,
+          open_diagnostics: total,
+        },
+      };
+    });
+  }, []);
   const [chartTimeframe, setChartTimeframe] = useState("30"); // "7", "14", "30"
   const [chartMetric, setChartMetric] = useState("signups"); // "signups", "uploads", "stories", "revenue"
   const [selectedCategoryDetail, setSelectedCategoryDetail] = useState(null);
@@ -87,6 +144,12 @@ export default function AdminDashboard({ user, onLogout }) {
 
   // Lists & Server-side Paginated Data
   const [usersData, setUsersData] = useState({ users: [], total: 0, total_pages: 1 });
+  const [userSearchTerm, setUserSearchTerm] = useState("");
+  const [userTierFilter, setUserTierFilter] = useState("all");
+  const [userRoleFilter, setUserRoleFilter] = useState("all");
+  const [userAccountTypeFilter, setUserAccountTypeFilter] = useState("all");
+  const [userbotsData, setUserbotsData] = useState({ userbots: [], stats: null, recent_activity: [] });
+  const [userbotsLoading, setUserbotsLoading] = useState(false);
   const [creatorsList, setCreatorsList] = useState([]);
   const [creatorStats, setCreatorStats] = useState(null);
   const [creatorFilter, setCreatorFilter] = useState("all");
@@ -109,6 +172,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
   const [videosData, setVideosData] = useState({ videos: [], total: 0, total_views: 0, total_pages: 1 });
   const [videoCategoryFilter, setVideoCategoryFilter] = useState("all");
+  const [videoSourceFilter, setVideoSourceFilter] = useState("all"); // "all" | "creator" | "userbot"
   const [videoSearchTerm, setVideoSearchTerm] = useState("");
 
   const [reportsList, setReportsList] = useState([]);
@@ -171,15 +235,29 @@ export default function AdminDashboard({ user, onLogout }) {
         setStoriesLoading(false);
       } else if (activeTab === "creators") {
         const res = await fetch(`${baseUrl}/api/admin/creators`, { headers });
-        if (res.ok) {
-          const data = await res.json();
-          setCreatorsList(data.creators || []);
-          setCreatorStats(data.stats || null);
+        if (!res.ok) throw new Error("Failed to load creators & CRM data");
+        const data = await res.json();
+        setCreatorsList(data.creators || []);
+        setCreatorStats(data.stats || null);
+      } else if (activeTab === "userbots") {
+        setUserbotsLoading(true);
+        const res = await fetch(`${baseUrl}/api/admin/userbots`, { headers });
+        if (!res.ok) {
+          setUserbotsLoading(false);
+          throw new Error("Failed to load userbots telemetry");
         }
+        const data = await res.json();
+        setUserbotsData({
+          userbots: data.userbots || [],
+          stats: data.stats || null,
+          recent_activity: data.recent_activity || []
+        });
+        setUserbotsLoading(false);
       } else if (activeTab === "videos") {
         const catParam = videoCategoryFilter !== "all" ? `&category=${encodeURIComponent(videoCategoryFilter)}` : "";
+        const sourceParam = videoSourceFilter !== "all" ? `&source=${encodeURIComponent(videoSourceFilter)}` : "";
         const searchParam = videoSearchTerm.trim() ? `&search=${encodeURIComponent(videoSearchTerm.trim())}` : "";
-        const res = await fetch(`${baseUrl}/api/admin/all-videos?page=${currentPage}&limit=${ITEMS_PER_PAGE}${catParam}${searchParam}`, { headers });
+        const res = await fetch(`${baseUrl}/api/admin/all-videos?page=${currentPage}&limit=${ITEMS_PER_PAGE}${catParam}${sourceParam}${searchParam}`, { headers });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -194,7 +272,11 @@ export default function AdminDashboard({ user, onLogout }) {
           }
         }
       } else if (activeTab === "users") {
-        const res = await fetch(`${baseUrl}/api/admin/users?page=${currentPage}&limit=${ITEMS_PER_PAGE}`, { headers });
+        const searchParam = userSearchTerm.trim() ? `&search=${encodeURIComponent(userSearchTerm.trim())}` : "";
+        const tierParam = userTierFilter !== "all" ? `&tier=${encodeURIComponent(userTierFilter)}` : "";
+        const roleParam = userRoleFilter !== "all" ? `&role=${encodeURIComponent(userRoleFilter)}` : "";
+        const typeParam = userAccountTypeFilter !== "all" ? `&accountType=${encodeURIComponent(userAccountTypeFilter)}` : "";
+        const res = await fetch(`${baseUrl}/api/admin/users?page=${currentPage}&limit=${ITEMS_PER_PAGE}${searchParam}${tierParam}${roleParam}${typeParam}`, { headers });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -232,6 +314,8 @@ export default function AdminDashboard({ user, onLogout }) {
           if (data.counts) setReportCounts(data.counts);
         }
         setReportsLoading(false);
+      } else if (activeTab === "tasks") {
+        setTasksRefreshSignal((n) => n + 1);
       }
     } catch (err) {
       setError(err.message);
@@ -239,6 +323,17 @@ export default function AdminDashboard({ user, onLogout }) {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const onOpenAdminTab = (e) => {
+      const target = e?.detail;
+      if (typeof target === "string" && ADMIN_TAB_META[target]) {
+        setActiveTab(target);
+      }
+    };
+    window.addEventListener("openAdminTab", onOpenAdminTab);
+    return () => window.removeEventListener("openAdminTab", onOpenAdminTab);
+  }, []);
 
   useEffect(() => { 
     setSearchQuery(""); 
@@ -250,7 +345,20 @@ export default function AdminDashboard({ user, onLogout }) {
     if (activeTab === "videos" || activeTab === "users" || activeTab === "transactions") {
       fetchData();
     }
-  }, [currentPage, videoCategoryFilter, txCurrencyFilter, txStatusFilter]);
+  }, [currentPage, videoCategoryFilter, videoSourceFilter, userTierFilter, userRoleFilter, userAccountTypeFilter, txCurrencyFilter, txStatusFilter]);
+
+  const prevAdminSearchRef = useRef({ user: "", video: "" });
+  useEffect(() => {
+    const prev = prevAdminSearchRef.current;
+    if (prev.user === userSearchTerm && prev.video === videoSearchTerm) return;
+    prevAdminSearchRef.current = { user: userSearchTerm, video: videoSearchTerm };
+    if (activeTab !== "users" && activeTab !== "videos") return;
+    const t = setTimeout(() => {
+      if (currentPage !== 1) setCurrentPage(1);
+      else fetchData();
+    }, 320);
+    return () => clearTimeout(t);
+  }, [userSearchTerm, videoSearchTerm, activeTab]);
 
   useEffect(() => {
     if (activeTab === "moderation") {
@@ -544,10 +652,10 @@ export default function AdminDashboard({ user, onLogout }) {
                 }}
                 style={{
                   background: CF.bgElevated,
-                  border: `1px solid ${CF.borderStrong}`,
-                  borderRadius: "6px",
+                  border: `1px solid ${CF.borderSubtle}`,
+                  borderRadius: "9999px",
                   color: CF.textPrimary,
-                  padding: "4px 8px",
+                  padding: "4px 10px",
                   fontSize: "11px",
                   outline: "none",
                   cursor: "pointer"
@@ -589,13 +697,13 @@ export default function AdminDashboard({ user, onLogout }) {
                 onClick={() => onPageChange(p)}
                 style={{
                   ...pageBtnStyle,
-                  background: currentPage === p ? CF.accent : CF.bgElevated,
-                  borderColor: currentPage === p ? CF.accent : CF.borderStrong,
-                  color: currentPage === p ? CF.accentTextOnFill : CF.textSecondary,
+                  background: currentPage === p ? CF.accentBg : CF.bgElevated,
+                  borderColor: currentPage === p ? CF.accentBorder : CF.borderSubtle,
+                  color: currentPage === p ? CF.accent : CF.textSecondary,
                   fontWeight: currentPage === p ? "700" : "500",
                   fontVariantNumeric: "tabular-nums",
-                  padding: "4px 9px",
-                  minWidth: "28px",
+                  padding: "5px 10px",
+                  minWidth: "30px",
                   justifyContent: "center"
                 }}
               >
@@ -877,14 +985,57 @@ export default function AdminDashboard({ user, onLogout }) {
     return new Date(dateStr).toLocaleDateString();
   };
 
-  // Video / User Edit & Delete Handlers
+  // Video / User / Userbot Edit & Delete Handlers
+  const handleToggleUserbotBan = async (bot) => {
+    try {
+      const nextBanned = !bot.is_banned;
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/user/${bot.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("token")}` },
+        body: JSON.stringify({
+          is_banned: nextBanned,
+          ban_reason: nextBanned ? "Suspended by Admin from Userbot Command Center" : ""
+        })
+      });
+      if (res.ok) {
+        setUserbotsData(prev => ({
+          ...prev,
+          userbots: prev.userbots.map(u => Number(u.id) === Number(bot.id)
+            ? { ...u, is_banned: nextBanned, status: nextBanned ? "Suspended" : "Active" }
+            : u),
+          stats: prev.stats ? {
+            ...prev.stats,
+            active_userbots: Math.max(0, (prev.stats.active_userbots || 0) + (nextBanned ? -1 : 1)),
+            banned_userbots: Math.max(0, (prev.stats.banned_userbots || 0) + (nextBanned ? 1 : -1))
+          } : prev.stats
+        }));
+        showToast(`${nextBanned ? "Suspended" : "Restored"} @${bot.username}`, "success");
+      } else {
+        showToast("Failed to update userbot status", "error");
+      }
+    } catch {
+      showToast("Error updating userbot status", "error");
+    }
+  };
+
   const handleSaveEdit = async (e) => {
     e.preventDefault();
     try {
       const endpoint = editingItem.type === 'video' ? `/api/admin/video/${editingItem.data.id}` : `/api/admin/user/${editingItem.data.id}`;
       const payload = editingItem.type === 'video' 
         ? { caption: editingItem.data.caption, category: editingItem.data.category }
-        : { role: editingItem.data.role, is_premium: editingItem.data.is_premium, is_banned: editingItem.data.is_banned, ban_reason: editingItem.data.ban_reason };
+        : {
+            role: editingItem.data.role,
+            is_premium: editingItem.data.is_premium,
+            is_banned: editingItem.data.is_banned,
+            ban_reason: editingItem.data.ban_reason,
+            ...(editingItem.type === 'userbot' || editingItem.data.is_userbot ? {
+              display_name: editingItem.data.display_name,
+              creator_bio: editingItem.data.creator_bio,
+              location: editingItem.data.location,
+              source_channel: editingItem.data.source_channel
+            } : {})
+          };
 
       const res = await fetch(`${APP_CONFIG.apiUrl}${endpoint}`, {
         method: 'PUT',
@@ -910,6 +1061,12 @@ export default function AdminDashboard({ user, onLogout }) {
           setUsersData(prev => ({
             ...prev,
             users: prev.users.map(u => u.id === editingItem.data.id ? { ...u, ...editingItem.data } : u)
+          }));
+          setUserbotsData(prev => ({
+            ...prev,
+            userbots: (prev.userbots || []).map(b => Number(b.id) === Number(editingItem.data.id)
+              ? { ...b, ...editingItem.data, status: editingItem.data.is_banned ? "Suspended" : "Active" }
+              : b)
           }));
         }
         setEditingItem(null);
@@ -946,6 +1103,14 @@ export default function AdminDashboard({ user, onLogout }) {
             ...prev,
             users: prev.users.filter(u => String(u.id) !== delUserIdStr),
             total: Math.max(0, prev.total - 1)
+          }));
+          setUserbotsData(prev => ({
+            ...prev,
+            userbots: (prev.userbots || []).filter(b => String(b.id) !== delUserIdStr),
+            stats: prev.stats ? {
+              ...prev.stats,
+              total_userbots: Math.max(0, (prev.stats.total_userbots || 1) - 1)
+            } : prev.stats
           }));
         }
         setDeleteWarning(null);
@@ -1064,6 +1229,132 @@ export default function AdminDashboard({ user, onLogout }) {
     }
   };
 
+  const openExportModal = (overrideConfig = null) => {
+    if (overrideConfig && typeof overrideConfig === "object") {
+      setExportModalConfig({
+        dataset: overrideConfig.dataset || "overview",
+        filters: overrideConfig.filters || {},
+        sortConfig: overrideConfig.sortConfig || null,
+        currentViewRows: overrideConfig.currentViewRows || null,
+        totalMatchingCount: overrideConfig.totalMatchingCount,
+        lockDataset: Boolean(overrideConfig.lockDataset)
+      });
+      return;
+    }
+
+    if (searchQuery.trim()) {
+      setExportModalConfig({
+        dataset: "search",
+        filters: { q: searchQuery.trim() },
+        currentViewRows: null,
+        totalMatchingCount: (globalSearchResults?.users?.length || 0) + (globalSearchResults?.videos?.length || 0) + (globalSearchResults?.creators?.length || 0) + (globalSearchResults?.transactions?.length || 0)
+      });
+      return;
+    }
+
+    if (activeTab === "stories") {
+      if (storySubTab === "catalog") {
+        setExportModalConfig({
+          dataset: "stories",
+          filters: { status: storyFilter, creator: storyCreatorFilter, search: storySearchTerm.trim() },
+          currentViewRows: storiesData.stories || [],
+          totalMatchingCount: storiesData.total
+        });
+      } else if (storySubTab === "feed") {
+        setExportModalConfig({
+          dataset: "story_views",
+          filters: {},
+          currentViewRows: paginatedRecentViews,
+          totalMatchingCount: recentStoryViews.length
+        });
+      } else {
+        setExportModalConfig({
+          dataset: "story_creators",
+          filters: { search: creatorStorySearch.trim() },
+          sortConfig: { key: creatorStorySort, direction: "desc" },
+          currentViewRows: filteredStoryCreators,
+          totalMatchingCount: filteredStoryCreators.length
+        });
+      }
+      return;
+    }
+
+    if (activeTab === "downloads") {
+      setExportModalConfig({ dataset: "downloads", filters: {}, currentViewRows: null });
+      return;
+    }
+
+    if (activeTab === "creators") {
+      setExportModalConfig({
+        dataset: "creators",
+        filters: { filter: creatorFilter, category: creatorCategoryFilter },
+        sortConfig,
+        currentViewRows: processedCreators,
+        totalMatchingCount: processedCreators.length
+      });
+      return;
+    }
+
+    if (activeTab === "userbots") {
+      setExportModalConfig({
+        dataset: "userbots",
+        filters: {},
+        currentViewRows: userbotsData.userbots || [],
+        totalMatchingCount: (userbotsData.userbots || []).length
+      });
+      return;
+    }
+
+    if (activeTab === "videos") {
+      setExportModalConfig({
+        dataset: "videos",
+        filters: { category: videoCategoryFilter, source: videoSourceFilter, search: videoSearchTerm.trim() },
+        sortConfig,
+        currentViewRows: videosData.videos || [],
+        totalMatchingCount: videosData.total
+      });
+      return;
+    }
+
+    if (activeTab === "users") {
+      setExportModalConfig({
+        dataset: "users",
+        filters: { search: userSearchTerm.trim(), tier: userTierFilter, role: userRoleFilter, accountType: userAccountTypeFilter },
+        sortConfig,
+        currentViewRows: usersData.users || [],
+        totalMatchingCount: usersData.total
+      });
+      return;
+    }
+
+    if (activeTab === "transactions") {
+      setExportModalConfig({
+        dataset: "transactions",
+        filters: { currency: txCurrencyFilter, status: txStatusFilter },
+        sortConfig,
+        currentViewRows: txData.transactions || [],
+        totalMatchingCount: txData.total
+      });
+      return;
+    }
+
+    if (activeTab === "moderation") {
+      setExportModalConfig({
+        dataset: "reports",
+        filters: { status: reportStatusFilter },
+        currentViewRows: reportsList || [],
+        totalMatchingCount: reportsList.length
+      });
+      return;
+    }
+
+    setExportModalConfig({
+      dataset: "overview",
+      filters: {},
+      currentViewRows: timeSeries
+    });
+  };
+
   const handleTabSwitch = (tab) => {
     setActiveTab(tab);
     setSidebarOpen(false); 
@@ -1072,7 +1363,7 @@ export default function AdminDashboard({ user, onLogout }) {
   if (!user || user.role !== 'admin') {
     return (
       <div style={errorScreenStyle}>
-        <div style={{ width: "48px", height: "48px", borderRadius: "8px", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "16px" }}>
+        <div style={{ width: "52px", height: "52px", borderRadius: "50%", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "16px" }}>
           <ShieldCheck size={24} color={CF.danger} />
         </div>
         <h2 style={{ margin: "0 0 6px 0", color: CF.textPrimary, fontSize: "18px", fontWeight: "600", letterSpacing: "-0.2px" }}>Administrator Access Required</h2>
@@ -1137,40 +1428,68 @@ export default function AdminDashboard({ user, onLogout }) {
           overscroll-behavior-y: contain !important;
         }
 
+        @keyframes adminFadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+
+        @keyframes adminModalIn {
+          from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+          to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
+
+        @keyframes adminTabFlow {
+          from { opacity: 0; transform: translate3d(0, 6px, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+
+        .admin-calm-tab-panel {
+          animation: adminTabFlow 0.22s ${CF.ease};
+        }
+
         .cf-table tbody tr:hover {
           background: ${CF.bgHover} !important;
         }
 
         .cf-nav-item:hover {
-          background: ${CF.bgElevated} !important;
+          background: rgba(255, 255, 255, 0.045) !important;
           color: ${CF.textPrimary} !important;
         }
 
-        .cf-focus-input:focus {
+        .cf-focus-input:focus,
+        .cf-focus-wrap:focus-within {
           border-color: ${CF.borderFocus} !important;
-          box-shadow: 0 0 0 2px rgba(246, 130, 31, 0.14) !important;
+          box-shadow: 0 0 0 3px rgba(120, 178, 224, 0.14) !important;
         }
 
-        .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: ${CF.textPrimary}; cursor: pointer; padding: 4px; border-radius: 6px; }
+        .admin-calm-card {
+          transition: border-color 0.22s ${CF.ease}, background 0.22s ${CF.ease}, box-shadow 0.24s ${CF.ease};
+        }
+
+        .admin-calm-card:hover {
+          border-color: ${CF.borderStrong} !important;
+        }
+
+        .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: ${CF.textPrimary}; cursor: pointer; padding: 6px; border-radius: 50%; }
         .mobile-overlay { display: none; pointer-events: none; }
         
         .admin-dashboard-root ::-webkit-scrollbar {
           display: block !important;
-          width: 7px !important;
-          height: 8px !important;
+          width: 6px !important;
+          height: 7px !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-track {
-          background: ${CF.bgCanvas} !important;
+          background: transparent !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-thumb {
-          background: ${CF.borderStrong} !important;
-          border-radius: 4px !important;
+          background: rgba(255, 255, 255, 0.14) !important;
+          border-radius: 9999px !important;
         }
 
         .admin-dashboard-root ::-webkit-scrollbar-thumb:hover {
-          background: ${CF.textMuted} !important;
+          background: rgba(255, 255, 255, 0.26) !important;
         }
 
         .admin-table-scroll {
@@ -1178,35 +1497,35 @@ export default function AdminDashboard({ user, onLogout }) {
           overflow-y: visible !important;
           width: 100% !important;
           scrollbar-width: thin !important;
-          scrollbar-color: ${CF.borderStrong} ${CF.bgCanvas} !important;
+          scrollbar-color: rgba(255, 255, 255, 0.16) transparent !important;
           touch-action: pan-x pan-y !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar {
           display: block !important;
-          height: 9px !important;
+          height: 8px !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-track {
-          background: ${CF.bgCanvas} !important;
+          background: transparent !important;
           border-top: 1px solid ${CF.borderSubtle} !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-thumb {
-          background: ${CF.borderStrong} !important;
-          border-radius: 4px !important;
+          background: rgba(255, 255, 255, 0.14) !important;
+          border-radius: 9999px !important;
         }
 
         .admin-table-scroll::-webkit-scrollbar-thumb:hover {
-          background: ${CF.textMuted} !important;
+          background: rgba(255, 255, 255, 0.26) !important;
         }
 
         @media (max-width: 900px) {
-          .admin-sidebar { position: fixed !important; left: -100%; transition: left 0.24s cubic-bezier(0.4, 0, 0.2, 1); z-index: 999999; height: 100dvh; box-shadow: 10px 0 40px rgba(0,0,0,0.85); }
+          .admin-sidebar { position: fixed !important; left: -100%; transition: left 0.26s ${CF.ease}; z-index: 999999; height: 100dvh; box-shadow: 16px 0 48px rgba(0,0,0,0.75); }
           .admin-sidebar.open { left: 0; }
           .hamburger-btn { display: inline-flex; align-items: center; justify-content: center; }
           .mobile-close-btn { display: inline-flex; align-items: center; justify-content: center; }
-          .mobile-overlay.open { display: block; position: fixed; inset: 0; background: rgba(4,5,7,0.78); backdrop-filter: blur(4px); z-index: 999998; pointer-events: auto; }
+          .mobile-overlay.open { display: block; position: fixed; inset: 0; background: rgba(6,8,12,0.62); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); z-index: 999998; pointer-events: auto; }
           .top-bar-container { flex-direction: column !important; align-items: stretch !important; gap: 10px; padding: 12px 16px !important; }
           .header-title-group { width: 100%; justify-content: space-between; }
           .search-container { width: 100% !important; margin-left: 0 !important; }
@@ -1226,9 +1545,9 @@ export default function AdminDashboard({ user, onLogout }) {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "14px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <div style={{
-                width: "28px",
-                height: "28px",
-                borderRadius: "6px",
+                width: "32px",
+                height: "32px",
+                borderRadius: "10px",
                 background: CF.accentBg,
                 border: `1px solid ${CF.accentBorder}`,
                 display: "flex",
@@ -1259,6 +1578,14 @@ export default function AdminDashboard({ user, onLogout }) {
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "overview" && !searchQuery} onClick={() => handleTabSwitch("overview")} icon={<LayoutDashboard size={15} />} label="Overview" />
                 <SidebarBtn
+                  active={activeTab === "behavior" && !searchQuery}
+                  onClick={() => handleTabSwitch("behavior")}
+                  icon={<Brain size={15} />}
+                  label="Behavior & AI"
+                  badge="AI"
+                  badgeTone="accent"
+                />
+                <SidebarBtn
                   active={activeTab === "stories" && !searchQuery}
                   onClick={() => handleTabSwitch("stories")}
                   icon={<Radio size={15} />}
@@ -1282,6 +1609,24 @@ export default function AdminDashboard({ user, onLogout }) {
               <div style={navGroupLabelStyle}>Operations</div>
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "creators" && !searchQuery} onClick={() => handleTabSwitch("creators")} icon={<Sparkles size={15} />} label="Creators & CRM" count={overview.total_creators} />
+                <SidebarBtn
+                  active={activeTab === "userbots" && !searchQuery}
+                  onClick={() => handleTabSwitch("userbots")}
+                  icon={<Bot size={15} />}
+                  label="Userbots"
+                  badge={overview.active_userbots > 0 ? `${overview.active_userbots} Live` : null}
+                  badgeTone="accent"
+                  count={overview.total_userbots}
+                />
+                <SidebarBtn
+                  active={activeTab === "tasks" && !searchQuery}
+                  onClick={() => handleTabSwitch("tasks")}
+                  icon={<Layers size={15} />}
+                  label="Engine Tasks"
+                  badge={engineTasksMeta?.error_count > 0 ? `${engineTasksMeta.error_count} Err` : null}
+                  badgeTone="danger"
+                  count={engineTasksMeta?.total_tasks || null}
+                />
                 <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={15} />} label="Content Catalog" count={overview.total_videos} />
                 <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={15} />} label="User Accounts" count={overview.total_users} />
               </div>
@@ -1292,6 +1637,22 @@ export default function AdminDashboard({ user, onLogout }) {
               <div style={navGroupLabelStyle}>Finance & Trust</div>
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "transactions" && !searchQuery} onClick={() => handleTabSwitch("transactions")} icon={<CreditCard size={15} />} label="Transactions" />
+                <SidebarBtn
+                  active={activeTab === "kyc" && !searchQuery}
+                  onClick={() => handleTabSwitch("kyc")}
+                  icon={<ShieldCheck size={15} />}
+                  label="KYC Queue"
+                  badge={overview.pending_kyc > 0 ? overview.pending_kyc : null}
+                  badgeTone="warning"
+                />
+                <SidebarBtn
+                  active={activeTab === "support" && !searchQuery}
+                  onClick={() => handleTabSwitch("support")}
+                  icon={<ShieldAlert size={15} />}
+                  label="Issues & Support"
+                  badge={overview.open_diagnostics > 0 ? overview.open_diagnostics : null}
+                  badgeTone={overview.open_tickets > 0 ? "danger" : "warning"}
+                />
                 <SidebarBtn
                   active={activeTab === "moderation" && !searchQuery}
                   onClick={() => handleTabSwitch("moderation")}
@@ -1307,7 +1668,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
         <div style={{ borderTop: `1px solid ${CF.borderSubtle}`, paddingTop: "14px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", padding: "0 2px" }}>
-            <div style={{ width: "28px", height: "28px", borderRadius: "6px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}>
+            <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}>
               {user.username ? user.username.charAt(0).toUpperCase() : "A"}
             </div>
             <div style={{ overflow: "hidden", flex: 1 }}>
@@ -1340,7 +1701,7 @@ export default function AdminDashboard({ user, onLogout }) {
             </div>
             
             {/* Command Search Bar */}
-            <div className="search-container" style={searchBarStyle}>
+            <div className="search-container cf-focus-wrap" style={searchBarStyle}>
               <Search size={14} color={CF.textMuted} style={{ flexShrink: 0 }} />
               <input 
                 type="text" 
@@ -1354,6 +1715,10 @@ export default function AdminDashboard({ user, onLogout }) {
           </div>
           
           <div className="top-bar-actions" style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+            <button onClick={() => openExportModal()} style={refreshBtnStyle} title="Open Enterprise Export Suite">
+              <FileDown size={14} color={CF.accent} />
+              <span className="hide-on-mobile">Export</span>
+            </button>
             <button onClick={fetchData} style={refreshBtnStyle} disabled={loading || !!searchQuery} title="Refresh workspace telemetry">
               <RefreshCw size={14} style={{ animation: loading ? "spin 1s linear infinite" : "none" }} /> 
               <span className="hide-on-mobile">Refresh</span>
@@ -1372,8 +1737,18 @@ export default function AdminDashboard({ user, onLogout }) {
               <div style={centerFlex}><RefreshCw size={28} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
             ) : globalSearchResults ? (
               <div>
-                <div style={{ color: CF.textSecondary, fontSize: "13px", marginBottom: "18px" }}>
-                  Search results for <strong style={{ color: CF.textPrimary, fontFamily: CF.mono }}>"{searchQuery}"</strong>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "18px" }}>
+                  <div style={{ color: CF.textSecondary, fontSize: "13px" }}>
+                    Search results for <strong style={{ color: CF.textPrimary, fontFamily: CF.mono }}>"{searchQuery}"</strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openExportModal({ dataset: "search", filters: { q: searchQuery.trim() } })}
+                    style={cfStyles.btnSecondary}
+                  >
+                    <FileDown size={13} color={CF.accent} />
+                    <span>Export Results</span>
+                  </button>
                 </div>
 
                 {/* Users Found */}
@@ -1395,12 +1770,17 @@ export default function AdminDashboard({ user, onLogout }) {
                         <tbody>
                           {globalSearchResults.users.map(u => (
                             <tr key={u.id} style={trStyle}>
-                              <td style={{ ...tdStyle, fontWeight: "600" }}>{u.username}</td>
+                              <td style={{ ...tdStyle, fontWeight: "600" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                  <span>{u.username}</span>
+                                  {u.is_userbot && <CfStatusPill tone="accent" label="Userbot" mono />}
+                                </div>
+                              </td>
                               <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono, fontSize: "12px" }}>{u.email}</td>
                               <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User"><Edit3 size={14} /></button>
+                                  <button onClick={() => setEditingItem({ type: u.is_userbot ? 'userbot' : 'user', data: u })} style={iconBtnStyle} title="Edit User"><Edit3 size={14} /></button>
                                   <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete"><Trash2 size={14} /></button>
                                 </div>
                               </td>
@@ -1433,7 +1813,7 @@ export default function AdminDashboard({ user, onLogout }) {
                           {globalSearchResults.videos.map(v => (
                             <tr key={v.id} style={trStyle}>
                               <td style={tdStyle}>
-                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "4px", border: `1px solid ${CF.borderStrong}` }} />
+                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "8px", border: `1px solid ${CF.borderSubtle}` }} />
                               </td>
                               <td style={{ ...tdStyle, fontWeight: "500", maxWidth: "300px" }}>{v.caption || "Untitled"}</td>
                               <td style={tdStyle}><span style={cfCategoryBadgeStyle(v.category)}>{v.category}</span></td>
@@ -1475,7 +1855,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               <tr key={c.id} style={trStyle}>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                    <img src={c.avatar_url || '/assets/default-avatar.png'} alt="" style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} />
+                                    <img src={c.avatar_url || '/assets/default-avatar.png'} alt="" style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} />
                                     <div>
                                       <div style={{ fontWeight: "600", color: CF.textPrimary, fontSize: "13px" }}>{c.display_name || c.username}</div>
                                       <div style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.username}</div>
@@ -1483,8 +1863,8 @@ export default function AdminDashboard({ user, onLogout }) {
                                   </div>
                                 </td>
                                 <td style={{ ...tdStyle, color: CF.textSecondary }}>{c.creator_category || "Creator"}</td>
-                                <td style={{ ...tdStyle, fontFamily: CF.mono, color: Number(c.subscription_price) > 0 ? CF.textPrimary : CF.textMuted, fontWeight: "600" }}>
-                                  {Number(c.subscription_price) > 0 ? `$${Number(c.subscription_price).toLocaleString()}/mo` : "Free"}
+                                <td style={{ ...tdStyle, fontFamily: CF.mono, color: Number(c.subscription_price) > 0 ? CF.accent : CF.textMuted, fontWeight: "600" }}>
+                                  {Number(c.subscription_price) > 0 ? `${Number(c.subscription_price).toLocaleString()} Stars/mo` : "Free"}
                                 </td>
                                 <td style={tdStyle}>
                                   {c.is_verified ? <TwitterVerifiedBadge size={14} /> : <span style={{ color: CF.textMuted, fontSize: "12px" }}>Unverified</span>}
@@ -1504,11 +1884,12 @@ export default function AdminDashboard({ user, onLogout }) {
                 )}
               </div>
             ) : <div style={centerFlex}><p style={{ color: CF.textMuted }}>No results found.</p></div>
-          ) : loading && !statsData && !storyAnalytics ? (
+          ) : loading && !statsData && !storyAnalytics && activeTab !== "support" ? (
             <div style={centerFlex}><RefreshCw size={28} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} /></div>
           ) : (
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
+              <div key={activeTab} className="admin-calm-tab-panel">
               {activeTab === "overview" && statsData && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
                   
@@ -1544,6 +1925,18 @@ export default function AdminDashboard({ user, onLogout }) {
                       subtitle={`${overview.today_downloads || 0} completed in last 24h`}
                       icon={<Download size={15} color={CF.textMuted} />}
                     />
+                    <div
+                      onClick={() => handleTabSwitch("userbots")}
+                      style={{ cursor: "pointer" }}
+                      title="Click to open Userbot Command Center"
+                    >
+                      <StatCard
+                        title="Autonomous Userbots"
+                        value={`${(overview.active_userbots || 0).toLocaleString()} / ${(overview.total_userbots || 0).toLocaleString()}`}
+                        subtitle={`${(overview.userbot_posts_total || 0).toLocaleString()} community drops • ${(overview.userbot_engagements_24h || 0).toLocaleString()} 24h actions`}
+                        icon={<Bot size={15} color={CF.accent} />}
+                      />
+                    </div>
                   </div>
 
                   {/* Row 2: Interactive Platform Growth Chart */}
@@ -1563,7 +1956,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
                       <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                         {/* Metric Selector */}
-                        <div style={{ display: "flex", gap: "4px", background: CF.bgCanvas, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
+                        <div style={{ display: "flex", gap: "4px", background: CF.bgCanvas, borderRadius: "9999px", padding: "4px", border: `1px solid ${CF.borderSubtle}` }}>
                           {[
                             { id: "signups", label: "Signups" },
                             { id: "uploads", label: "Uploads" },
@@ -1575,15 +1968,14 @@ export default function AdminDashboard({ user, onLogout }) {
                               onClick={() => setChartMetric(m.id)}
                               style={{
                                 border: "none",
-                                background: chartMetric === m.id ? CF.bgElevated : "transparent",
-                                borderBottom: chartMetric === m.id ? `2px solid ${CF.accent}` : "2px solid transparent",
-                                color: chartMetric === m.id ? CF.textPrimary : CF.textSecondary,
-                                padding: "5px 11px",
-                                borderRadius: "4px",
+                                background: chartMetric === m.id ? CF.accentBg : "transparent",
+                                color: chartMetric === m.id ? CF.accent : CF.textSecondary,
+                                padding: "6px 13px",
+                                borderRadius: "9999px",
                                 fontSize: "12px",
                                 fontWeight: chartMetric === m.id ? "600" : "500",
                                 cursor: "pointer",
-                                transition: "all 0.12s ease"
+                                transition: `all 0.18s ${CF.ease}`
                               }}
                             >
                               {m.label}
@@ -1592,7 +1984,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         </div>
 
                         {/* Timeframe Selector */}
-                        <div style={{ display: "flex", gap: "2px", background: CF.bgCanvas, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
+                        <div style={{ display: "flex", gap: "3px", background: CF.bgCanvas, borderRadius: "9999px", padding: "4px", border: `1px solid ${CF.borderSubtle}` }}>
                           {[
                             { id: "7", label: "7D" },
                             { id: "14", label: "14D" },
@@ -1605,18 +1997,29 @@ export default function AdminDashboard({ user, onLogout }) {
                                 border: "none",
                                 background: chartTimeframe === tf.id ? CF.accentBg : "transparent",
                                 color: chartTimeframe === tf.id ? CF.accent : CF.textMuted,
-                                padding: "5px 9px",
-                                borderRadius: "4px",
+                                padding: "6px 11px",
+                                borderRadius: "9999px",
                                 fontSize: "11px",
                                 fontWeight: "600",
                                 fontFamily: CF.mono,
-                                cursor: "pointer"
+                                cursor: "pointer",
+                                transition: `all 0.18s ${CF.ease}`
                               }}
                             >
                               {tf.label}
                             </button>
                           ))}
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => openExportModal({ dataset: "overview", filters: { timeframe: chartTimeframe }, currentViewRows: timeSeries.slice(-parseInt(chartTimeframe)) })}
+                          style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                          title="Export Overview KPIs, Time-Series, Categories & Top Creators"
+                        >
+                          <FileDown size={13} color={CF.accent} />
+                          <span>Export</span>
+                        </button>
                       </div>
                     </div>
 
@@ -1665,10 +2068,10 @@ export default function AdminDashboard({ user, onLogout }) {
                               style={{
                                 background: CF.bgElevated,
                                 border: `1px solid ${CF.borderSubtle}`,
-                                borderRadius: "6px",
-                                padding: "8px 10px",
+                                borderRadius: "12px",
+                                padding: "10px 12px",
                                 cursor: "pointer",
-                                transition: "border-color 0.12s"
+                                transition: `border-color 0.18s ${CF.ease}, background 0.18s ${CF.ease}`
                               }}
                               title="Click to inspect videos in this category"
                             >
@@ -1732,6 +2135,38 @@ export default function AdminDashboard({ user, onLogout }) {
                           <EngagementCard title="Bookmark Saves" count={overview.total_saves || 0} icon={<Star size={13} color={CF.textMuted} />} />
                           <EngagementCard title="Creator Follows" count={overview.total_follows || 0} icon={<Users size={13} color={CF.textMuted} />} />
                         </div>
+
+                        <div
+                          onClick={() => handleTabSwitch("userbots")}
+                          style={{
+                            marginTop: "10px",
+                            background: CF.accentBg,
+                            border: `1px solid ${CF.accentBorder}`,
+                            borderRadius: "14px",
+                            padding: "12px 14px",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "10px",
+                            cursor: "pointer",
+                            transition: `background 0.18s ${CF.ease}, border-color 0.18s ${CF.ease}`
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <Bot size={15} color={CF.accent} />
+                            <div>
+                              <div style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary }}>
+                                Userbot Fleet: {overview.active_userbots || 0} Active • {overview.userbot_posts_total || 0} Posts
+                              </div>
+                              <div style={{ fontSize: "11px", color: CF.textSecondary, fontFamily: CF.mono }}>
+                                +{overview.userbot_posts_24h || 0} posts & {overview.userbot_engagements_24h || 0} engagements in last 24h
+                              </div>
+                            </div>
+                          </div>
+                          <span style={{ fontSize: "11px", fontWeight: "600", color: CF.accent, display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                            Inspect Fleet <ArrowUpRight size={12} />
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1745,12 +2180,23 @@ export default function AdminDashboard({ user, onLogout }) {
                           Top Content Producers
                         </h3>
                       </div>
-                      <button 
-                        onClick={() => handleTabSwitch("creators")} 
-                        style={{ ...cfStyles.btnSecondary, padding: "5px 10px", color: CF.accent, borderColor: CF.accentBorder, background: CF.accentBg }}
-                      >
-                        View All {overview.total_creators || 0} Creators <ArrowUpRight size={13} />
-                      </button>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => openExportModal({ dataset: "overview", filters: { subSection: "top_creators" }, currentViewRows: topCreators })}
+                          style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                          title="Export Top Producers"
+                        >
+                          <FileDown size={13} color={CF.accent} />
+                          <span>Export</span>
+                        </button>
+                        <button 
+                          onClick={() => handleTabSwitch("creators")} 
+                          style={{ ...cfStyles.btnSecondary, padding: "5px 10px", color: CF.accent, borderColor: CF.accentBorder, background: CF.accentBg }}
+                        >
+                          View All {overview.total_creators || 0} Creators <ArrowUpRight size={13} />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
@@ -1778,7 +2224,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                   <img 
                                     src={c.avatar_url || '/assets/default-avatar.png'} 
                                     alt="" 
-                                    style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} 
+                                    style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }} 
                                     onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                   />
                                   <div>
@@ -1887,7 +2333,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       {/* Search & Sort Bar */}
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "12px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, padding: "6px 10px", borderRadius: "6px", width: "250px" }}>
+                          <div className="cf-focus-wrap" style={{ display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, padding: "7px 14px", borderRadius: "9999px", width: "260px", transition: `all 0.18s ${CF.ease}` }}>
                             <Search size={14} color={CF.textMuted} />
                             <input 
                               type="text" 
@@ -1916,8 +2362,19 @@ export default function AdminDashboard({ user, onLogout }) {
                           </div>
                         </div>
 
-                        {/* Horizontal Table Scroll Controls */}
-                        {renderTableScrollControls("creator-story-table-container", 10)}
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            onClick={() => openExportModal({ dataset: "story_creators", filters: { search: creatorStorySearch.trim() }, sortConfig: { key: creatorStorySort, direction: "desc" }, currentViewRows: filteredStoryCreators, totalMatchingCount: filteredStoryCreators.length })}
+                            style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                            title="Export Creator Story Performance"
+                          >
+                            <FileDown size={13} color={CF.accent} />
+                            <span>Export</span>
+                          </button>
+                          {/* Horizontal Table Scroll Controls */}
+                          {renderTableScrollControls("creator-story-table-container", 10)}
+                        </div>
                       </div>
 
                       {/* Creators Story Analytics Table */}
@@ -1958,7 +2415,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                         <img 
                                           src={c.avatar_url || '/assets/default-avatar.png'} 
                                           alt="" 
-                                          style={{ width: "32px", height: "32px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                                          style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                           onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                         />
                                         <div>
@@ -2050,7 +2507,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                         <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                           {/* Status Filter */}
-                          <div style={{ display: "flex", gap: "4px", background: CF.bgSurface, borderRadius: "6px", padding: "3px", border: `1px solid ${CF.borderSubtle}` }}>
+                          <div style={{ display: "flex", gap: "4px", background: CF.bgSurface, borderRadius: "9999px", padding: "4px", border: `1px solid ${CF.borderSubtle}` }}>
                             {[
                               { id: "all", label: "All Stories" },
                               { id: "active", label: `Active (${storyAnalytics?.summary?.active_stories_count || 0})` },
@@ -2063,11 +2520,12 @@ export default function AdminDashboard({ user, onLogout }) {
                                   border: "none",
                                   background: storyFilter === sf.id ? CF.accentBg : "transparent",
                                   color: storyFilter === sf.id ? CF.accent : CF.textSecondary,
-                                  padding: "5px 10px",
-                                  borderRadius: "4px",
+                                  padding: "6px 12px",
+                                  borderRadius: "9999px",
                                   fontSize: "12px",
                                   fontWeight: storyFilter === sf.id ? "600" : "500",
-                                  cursor: "pointer"
+                                  cursor: "pointer",
+                                  transition: `all 0.18s ${CF.ease}`
                                 }}
                               >
                                 {sf.label}
@@ -2090,7 +2548,7 @@ export default function AdminDashboard({ user, onLogout }) {
                           </select>
 
                           {/* Search Input */}
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "6px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+                          <div className="cf-focus-wrap" style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "7px 14px", borderRadius: "9999px", border: `1px solid ${CF.borderSubtle}`, transition: `all 0.18s ${CF.ease}` }}>
                             <Search size={13} color={CF.textMuted} />
                             <input
                               type="text"
@@ -2108,6 +2566,15 @@ export default function AdminDashboard({ user, onLogout }) {
                           <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
                             Total: <strong style={{ color: CF.textPrimary }}>{storiesData.total.toLocaleString()}</strong>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => openExportModal({ dataset: "stories", filters: { status: storyFilter, creator: storyCreatorFilter, search: storySearchTerm.trim() }, currentViewRows: storiesData.stories || [], totalMatchingCount: storiesData.total })}
+                            style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                            title="Export Story Catalog"
+                          >
+                            <FileDown size={13} color={CF.accent} />
+                            <span>Export</span>
+                          </button>
                           {renderTableScrollControls("catalog-story-table-container", 9)}
                         </div>
                       </div>
@@ -2145,12 +2612,12 @@ export default function AdminDashboard({ user, onLogout }) {
                                         style={{ 
                                           width: "44px", 
                                           height: "58px", 
-                                          borderRadius: "4px", 
+                                          borderRadius: "8px", 
                                           background: CF.bgElevated, 
                                           position: "relative", 
                                           overflow: "hidden", 
                                           cursor: "pointer",
-                                          border: isActive ? `1px solid ${CF.success}` : `1px solid ${CF.borderStrong}`
+                                          border: isActive ? `1px solid ${CF.success}` : `1px solid ${CF.borderSubtle}`
                                         }}
                                         title="Preview vertical story clip"
                                       >
@@ -2170,7 +2637,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                         <img 
                                           src={s.avatar_url || '/assets/default-avatar.png'} 
                                           alt="" 
-                                          style={{ width: "28px", height: "28px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                                          style={{ width: "30px", height: "30px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                           onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                         />
                                         <div>
@@ -2272,7 +2739,18 @@ export default function AdminDashboard({ user, onLogout }) {
                           </p>
                         </div>
 
-                        {renderTableScrollControls("feed-story-table-container", 7)}
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            onClick={() => openExportModal({ dataset: "story_views", filters: {}, currentViewRows: paginatedRecentViews, totalMatchingCount: recentStoryViews.length })}
+                            style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                            title="Export Story Views Telemetry"
+                          >
+                            <FileDown size={13} color={CF.accent} />
+                            <span>Export</span>
+                          </button>
+                          {renderTableScrollControls("feed-story-table-container", 7)}
+                        </div>
                       </div>
 
                       <div 
@@ -2308,7 +2786,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                     <img 
                                       src={rv.viewer_avatar_url || '/assets/default-avatar.png'} 
                                       alt="" 
-                                      style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                                      style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                       onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                     />
                                     <div>
@@ -2426,6 +2904,15 @@ export default function AdminDashboard({ user, onLogout }) {
                             </button>
                           );
                         })}
+                        <button
+                          type="button"
+                          onClick={() => openExportModal({ dataset: "reports", filters: { status: reportStatusFilter }, currentViewRows: reportsList || [], totalMatchingCount: reportsList.length })}
+                          style={{ ...cfStyles.btnSecondary, padding: "5px 10px" }}
+                          title="Export Incident & Moderation Queue"
+                        >
+                          <FileDown size={13} color={CF.accent} />
+                          <span>Export</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -2459,7 +2946,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               <tr key={r.id} style={trStyle}>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                    <div style={{ width: "44px", height: "44px", borderRadius: "4px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, overflow: "hidden", flexShrink: 0, position: "relative" }}>
+                                    <div style={{ width: "44px", height: "44px", borderRadius: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, overflow: "hidden", flexShrink: 0, position: "relative" }}>
                                       {r.cloudflare_id && r.cloudflare_id !== "none" && !r.cloudflare_id.startsWith("r2:") ? (
                                         <img src={`https://videodelivery.net/${r.cloudflare_id.split('?')[0]}/thumbnails/thumbnail.jpg?time=1s&height=200`} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                                       ) : (
@@ -2546,7 +3033,52 @@ export default function AdminDashboard({ user, onLogout }) {
 
               {/* 🟢 DOWNLOAD INTELLIGENCE & AUDIT TAB */}
               {activeTab === "downloads" && (
-                <AdminDownloadsTab overviewStats={overview} />
+                <AdminDownloadsTab overviewStats={overview} onOpenExport={openExportModal} />
+              )}
+
+              {/* 🟢 CREATOR 18+ KYC VERIFICATION QUEUE TAB */}
+              {activeTab === "kyc" && (
+                <AdminKycTab onPendingCountChange={handleKycPendingCountChange} />
+              )}
+
+              {/* 🟢 BEHAVIOR & AI INTELLIGENCE TAB */}
+              {activeTab === "behavior" && (
+                <AdminUserBehaviorTab
+                  onOpenExport={openExportModal}
+                  onInspectUser={(uid) => setInspectBehaviorUserId(uid)}
+                  onOpenSupportTab={() => handleTabSwitch("support")}
+                />
+              )}
+
+              {/* 🟢 ISSUES & USER SUPPORT TRIAGE TAB */}
+              {activeTab === "support" && (
+                <AdminSupportTab
+                  onOpenCountChange={handleSupportCountChange}
+                  onInspectUser={(uid) => setInspectBehaviorUserId(uid)}
+                />
+              )}
+
+              {/* 🟢 ENGINE TASKS & AUTOMATION CONTROL TAB */}
+              {activeTab === "tasks" && (
+                <AdminTasksTab
+                  refreshSignal={tasksRefreshSignal}
+                  onOverviewMetaChange={setEngineTasksMeta}
+                />
+              )}
+
+              {/* 🟢 AUTONOMOUS USERBOTS FLEET TAB */}
+              {activeTab === "userbots" && (
+                <AdminUserbotsTab
+                  userbots={userbotsData.userbots}
+                  stats={userbotsData.stats}
+                  recentActivity={userbotsData.recent_activity}
+                  loading={userbotsLoading}
+                  onRefresh={fetchData}
+                  onToggleBan={handleToggleUserbotBan}
+                  onEditUserbot={(bot) => setEditingItem({ type: "userbot", data: { ...bot } })}
+                  onDeleteUserbot={(bot) => setDeleteWarning({ type: "user", id: bot.id, name: `@${bot.username}` })}
+                  onOpenExport={openExportModal}
+                />
               )}
 
               {/* 🟢 CREATORS TAB */}
@@ -2572,10 +3104,10 @@ export default function AdminDashboard({ user, onLogout }) {
                       icon={<Users size={15} color={CF.textMuted} />} 
                     />
                     <StatCard 
-                      title="Total Tips Volume" 
-                      value={`$${Number(creatorAnalytics.totalTips).toLocaleString()}`} 
-                      subtitle="Direct creator tips received"
-                      icon={<Heart size={15} color={CF.textMuted} />} 
+                      title="Total Gifts Volume" 
+                      value={`${Number(creatorAnalytics.totalTips).toLocaleString()} Stars`} 
+                      subtitle="Collectible fan gifts in Stars"
+                      icon={<Heart size={15} color={CF.accent} />} 
                     />
                   </div>
 
@@ -2632,6 +3164,16 @@ export default function AdminDashboard({ user, onLogout }) {
                         <option value="Blogger">Blogger</option>
                         <option value="Musician">Musician</option>
                       </select>
+
+                      <button
+                        type="button"
+                        onClick={() => openExportModal({ dataset: "creators", filters: { filter: creatorFilter, category: creatorCategoryFilter }, sortConfig, currentViewRows: processedCreators, totalMatchingCount: processedCreators.length })}
+                        style={cfStyles.btnSecondary}
+                        title="Export Creators & CRM Roster"
+                      >
+                        <FileDown size={13} color={CF.accent} />
+                        <span>Export</span>
+                      </button>
                     </div>
                   </div>
 
@@ -2654,7 +3196,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               VIP Fans <SortIcon columnKey="subscribers_count" />
                             </th>
                             <th onClick={() => handleSort('tips_total')} style={{ ...thStyle, cursor: "pointer" }}>
-                              Tips Received <SortIcon columnKey="tips_total" />
+                              Gifts Received <SortIcon columnKey="tips_total" />
                             </th>
                             <th onClick={() => handleSort('posts_count')} style={{ ...thStyle, cursor: "pointer" }}>
                               Posts / Views <SortIcon columnKey="posts_count" />
@@ -2682,7 +3224,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                     <img 
                                       src={c.avatar_url || '/assets/default-avatar.png'} 
                                       alt="" 
-                                      style={{ width: "32px", height: "32px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                                      style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                                       onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                                     />
                                     <div>
@@ -2692,7 +3234,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                       </div>
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>
                                         <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{c.username}</span>
-                                        <span style={{ ...cfBadgeStyle(c.is_managed ? "neutral" : "accent"), fontSize: "9px", padding: "1px 5px" }}>
+                                        <span style={{ ...cfBadgeStyle(c.is_managed ? "neutral" : "accent"), fontSize: "9px", padding: "1px 6px" }}>
                                           {c.is_managed ? "TELEGRAM" : "WEB"}
                                         </span>
                                       </div>
@@ -2706,7 +3248,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                 </td>
                                 <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono }}>
                                   {Number(c.subscription_price) > 0 ? (
-                                    <span style={{ color: CF.accent }}>${Number(c.subscription_price).toLocaleString()}/mo</span>
+                                    <span style={{ color: CF.accent }}>{Number(c.subscription_price).toLocaleString()} Stars/mo</span>
                                   ) : (
                                     <span style={{ color: CF.textMuted }}>Free</span>
                                   )}
@@ -2715,8 +3257,8 @@ export default function AdminDashboard({ user, onLogout }) {
                                   {c.subscribers_count || 0}
                                 </td>
                                 <td style={tdStyle}>
-                                  <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>${(c.tips_total || 0).toLocaleString()}</span>
-                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{c.tips_count || 0} tips</span>
+                                  <span style={{ fontWeight: "600", color: CF.accent, fontFamily: CF.mono }}>{(c.tips_total || 0).toLocaleString()} Stars</span>
+                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{c.tips_count || 0} gifts</span>
                                 </td>
                                 <td style={tdStyle}>
                                   <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>{c.posts_count || 0} posts</span>
@@ -2794,7 +3336,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                       <FileText size={12} />
                                       <span>CRM</span>
                                       {Number(c.notes_count || 0) > 0 && (
-                                        <span style={{ background: CF.accent, color: CF.accentTextOnFill, borderRadius: "4px", padding: "0 5px", fontSize: "9px", fontWeight: "700", fontFamily: CF.mono }}>
+                                        <span style={{ background: CF.accent, color: CF.accentTextOnFill, borderRadius: "9999px", padding: "0 6px", fontSize: "9px", fontWeight: "700", fontFamily: CF.mono }}>
                                           {c.notes_count}
                                         </span>
                                       )}
@@ -2859,7 +3401,17 @@ export default function AdminDashboard({ user, onLogout }) {
                         ))}
                       </select>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "6px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+                      <select
+                        value={videoSourceFilter}
+                        onChange={(e) => { setVideoSourceFilter(e.target.value); setCurrentPage(1); }}
+                        style={cfStyles.select}
+                      >
+                        <option value="all">All Uploaders</option>
+                        <option value="creator">Creators Only</option>
+                        <option value="userbot">Userbots Only</option>
+                      </select>
+
+                      <div className="cf-focus-wrap" style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "7px 14px", borderRadius: "9999px", border: `1px solid ${CF.borderSubtle}`, transition: `all 0.18s ${CF.ease}` }}>
                         <Search size={13} color={CF.textMuted} />
                         <input
                           type="text"
@@ -2873,8 +3425,19 @@ export default function AdminDashboard({ user, onLogout }) {
                       </div>
                     </div>
 
-                    <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
-                      Showing {(videosData.videos || []).length} of {videosData.total.toLocaleString()} clips
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
+                        Showing {(videosData.videos || []).length} of {videosData.total.toLocaleString()} clips
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openExportModal({ dataset: "videos", filters: { category: videoCategoryFilter, source: videoSourceFilter, search: videoSearchTerm.trim() }, sortConfig, currentViewRows: videosData.videos || [], totalMatchingCount: videosData.total })}
+                        style={cfStyles.btnSecondary}
+                        title="Export Content Catalog"
+                      >
+                        <FileDown size={13} color={CF.accent} />
+                        <span>Export</span>
+                      </button>
                     </div>
                   </div>
 
@@ -2884,7 +3447,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         <thead>
                           <tr>
                             <th style={thStyle}>Preview</th>
-                            <th onClick={() => handleSort('caption')} style={{ ...thStyle, cursor: "pointer" }}>Caption <SortIcon columnKey="caption" /></th>
+                            <th onClick={() => handleSort('caption')} style={{ ...thStyle, cursor: "pointer" }}>Caption & Uploader <SortIcon columnKey="caption" /></th>
                             <th onClick={() => handleSort('category')} style={{ ...thStyle, cursor: "pointer" }}>Category <SortIcon columnKey="category" /></th>
                             <th onClick={() => handleSort('views')} style={{ ...thStyle, cursor: "pointer" }}>Views <SortIcon columnKey="views" /></th>
                             <th onClick={() => handleSort('created_at')} style={{ ...thStyle, cursor: "pointer" }}>Uploaded <SortIcon columnKey="created_at" /></th>
@@ -2895,9 +3458,20 @@ export default function AdminDashboard({ user, onLogout }) {
                           {(videosData.videos || []).map(v => (
                             <tr key={v.id} style={trStyle}>
                               <td style={tdStyle}>
-                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "4px", border: `1px solid ${CF.borderStrong}` }} onError={(e) => { e.target.src = "/assets/default-avatar.png"; }} />
+                                <img src={v.thumbnail_url || '/assets/default-avatar.png'} alt="" style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "8px", border: `1px solid ${CF.borderSubtle}` }} onError={(e) => { e.target.src = "/assets/default-avatar.png"; }} />
                               </td>
-                              <td style={{ ...tdStyle, fontWeight: "500", minWidth: "220px", maxWidth: "340px" }}>{v.caption || "Untitled"}</td>
+                              <td style={{ ...tdStyle, fontWeight: "500", minWidth: "220px", maxWidth: "340px" }}>
+                                <div>{v.caption || "Untitled"}</div>
+                                {(v.uploader_username || v.uploader_is_userbot) && (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px" }}>
+                                    {v.uploader_username && (
+                                      <span style={{ fontSize: "11px", color: CF.textMuted, fontFamily: CF.mono }}>@{v.uploader_username}</span>
+                                    )}
+                                    {v.uploader_is_userbot && <CfStatusPill tone="accent" label="USERBOT" mono />}
+                                    {v.is_community && !v.uploader_is_userbot && <CfStatusPill tone="neutral" label="COMMUNITY" mono />}
+                                  </div>
+                                )}
+                              </td>
                               <td style={tdStyle}>
                                 <span style={cfCategoryBadgeStyle(v.category)}>
                                   {v.category}
@@ -2938,6 +3512,71 @@ export default function AdminDashboard({ user, onLogout }) {
                     <StatCard title="Admin Accounts" value="1" subtitle="Privileged access" icon={<ShieldCheck size={15} color={CF.textMuted} />} />
                   </div>
 
+                  {/* Users Filter & Export Bar */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                      <div className="cf-focus-wrap" style={{ display: "flex", alignItems: "center", gap: "6px", background: CF.bgElevated, padding: "7px 14px", borderRadius: "9999px", border: `1px solid ${CF.borderSubtle}`, transition: `all 0.18s ${CF.ease}` }}>
+                        <Search size={13} color={CF.textMuted} />
+                        <input
+                          type="text"
+                          placeholder="Search username or email..."
+                          value={userSearchTerm}
+                          onChange={(e) => setUserSearchTerm(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { setCurrentPage(1); fetchData(); } }}
+                          style={{ background: "transparent", border: "none", color: CF.textPrimary, fontSize: "12px", outline: "none", width: "190px" }}
+                        />
+                        {userSearchTerm && <X size={12} color={CF.textMuted} style={{ cursor: "pointer" }} onClick={() => { setUserSearchTerm(""); setCurrentPage(1); }} />}
+                      </div>
+
+                      <select
+                        value={userAccountTypeFilter}
+                        onChange={(e) => { setUserAccountTypeFilter(e.target.value); setCurrentPage(1); }}
+                        style={cfStyles.select}
+                      >
+                        <option value="all">All Account Types</option>
+                        <option value="userbot">Userbots Only ({overview.total_userbots || 0})</option>
+                        <option value="organic">Organic Users</option>
+                        <option value="creator">Creators ({overview.total_creators || 0})</option>
+                        <option value="admin">Admins</option>
+                      </select>
+
+                      <select
+                        value={userTierFilter}
+                        onChange={(e) => { setUserTierFilter(e.target.value); setCurrentPage(1); }}
+                        style={cfStyles.select}
+                      >
+                        <option value="all">All Tiers</option>
+                        <option value="premium">Premium VIP</option>
+                        <option value="free">Free Accounts</option>
+                      </select>
+
+                      <select
+                        value={userRoleFilter}
+                        onChange={(e) => { setUserRoleFilter(e.target.value); setCurrentPage(1); }}
+                        style={cfStyles.select}
+                      >
+                        <option value="all">All Roles</option>
+                        <option value="user">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <div style={{ fontSize: "12px", color: CF.textMuted, fontFamily: CF.mono }}>
+                        Showing {(usersData.users || []).length} of {(usersData.total || 0).toLocaleString()} accounts
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openExportModal({ dataset: "users", filters: { search: userSearchTerm.trim(), tier: userTierFilter, role: userRoleFilter, accountType: userAccountTypeFilter }, sortConfig, currentViewRows: usersData.users || [], totalMatchingCount: usersData.total })}
+                        style={cfStyles.btnSecondary}
+                        title="Export User Accounts"
+                      >
+                        <FileDown size={13} color={CF.accent} />
+                        <span>Export</span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div style={tableContainerStyle}>
                     <div className="admin-table-scroll" onWheel={handleTableWheel} style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
                       <table className="cf-table" style={{ ...tableStyle, minWidth: "1050px" }}>
@@ -2945,8 +3584,10 @@ export default function AdminDashboard({ user, onLogout }) {
                           <tr>
                             <th onClick={() => handleSort('username')} style={{ ...thStyle, cursor: "pointer" }}>Username <SortIcon columnKey="username" /></th>
                             <th onClick={() => handleSort('email')} style={{ ...thStyle, cursor: "pointer" }}>Email <SortIcon columnKey="email" /></th>
+                            <th style={thStyle}>Type</th>
                             <th onClick={() => handleSort('is_premium')} style={{ ...thStyle, cursor: "pointer" }}>Tier <SortIcon columnKey="is_premium" /></th>
                             <th onClick={() => handleSort('role')} style={{ ...thStyle, cursor: "pointer" }}>Role <SortIcon columnKey="role" /></th>
+                            <th style={thStyle}>Last Active</th>
                             <th onClick={() => handleSort('created_at')} style={{ ...thStyle, cursor: "pointer" }}>Joined <SortIcon columnKey="created_at" /></th>
                             <th style={thStyle}>Actions</th>
                           </tr>
@@ -2954,16 +3595,35 @@ export default function AdminDashboard({ user, onLogout }) {
                         <tbody>
                           {(usersData.users || []).map(u => (
                             <tr key={u.id} style={trStyle}>
-                              <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>{u.username}</td>
+                              <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                  <span>{u.username}</span>
+                                  {u.is_banned && <CfStatusPill tone="danger" label="Banned" />}
+                                </div>
+                              </td>
                               <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono, fontSize: "12px" }}>{u.email}</td>
+                              <td style={tdStyle}>
+                                {u.is_userbot ? (
+                                  <CfStatusPill tone="accent" label="Userbot" mono />
+                                ) : (u.is_creator || u.is_managed) ? (
+                                  <CfStatusPill tone="success" label="Creator" mono />
+                                ) : (
+                                  <span style={freeBadge}>Member</span>
+                                )}
+                              </td>
                               <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
                               <td style={tdStyle}>
                                 {u.role === 'admin' ? <CfStatusPill tone="danger" label="Admin" /> : <span style={{ color: CF.textSecondary, textTransform: "capitalize", fontSize: "12px" }}>{u.role}</span>}
                               </td>
+                              <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "125px", fontSize: "11.5px", fontFamily: CF.mono }}>
+                                {u.last_active_at ? new Date(u.last_active_at).toLocaleDateString() : "—"}
+                                {u.signup_source ? <span style={{ display: "block", fontSize: "10px", opacity: 0.7 }}>{u.signup_source}{u.signup_country ? ` · ${u.signup_country}` : ""}</span> : null}
+                              </td>
                               <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "110px", fontSize: "12px", fontFamily: CF.mono }}>{new Date(u.created_at).toLocaleDateString()}</td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
-                                  <button onClick={() => setEditingItem({ type: 'user', data: u })} style={iconBtnStyle} title="Edit User Tier/Role"><Edit3 size={14} /></button>
+                                  <button onClick={() => setInspectBehaviorUserId(u.id)} style={{ ...iconBtnStyle, color: CF.accent }} title="Inspect Behavior & AI Dossier"><Brain size={14} /></button>
+                                  <button onClick={() => setEditingItem({ type: u.is_userbot ? 'userbot' : 'user', data: u })} style={iconBtnStyle} title="Edit User Tier/Role"><Edit3 size={14} /></button>
                                   <button onClick={() => setDeleteWarning({ type: 'user', id: u.id, name: u.username })} style={{ ...iconBtnStyle, color: CF.danger }} title="Delete Account"><Trash2 size={14} /></button>
                                 </div>
                               </td>
@@ -3032,7 +3692,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       ))}
                     </div>
 
-                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                       {[
                         { id: "all", label: "All Statuses" },
                         { id: "APPROVED", label: "Approved Only" },
@@ -3046,6 +3706,15 @@ export default function AdminDashboard({ user, onLogout }) {
                           {s.label}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        onClick={() => openExportModal({ dataset: "transactions", filters: { currency: txCurrencyFilter, status: txStatusFilter }, sortConfig, currentViewRows: txData.transactions || [], totalMatchingCount: txData.total })}
+                        style={cfStyles.btnSecondary}
+                        title="Export Financial Transactions Ledger"
+                      >
+                        <FileDown size={13} color={CF.accent} />
+                        <span>Export</span>
+                      </button>
                     </div>
                   </div>
 
@@ -3105,6 +3774,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
                 </>
               )}
+              </div>
             </>
           )}
         </div>
@@ -3128,9 +3798,30 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
                 )}
               </div>
-              <button type="button" onClick={() => setViewersModalData(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
-                <X size={15} />
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  onClick={() => openExportModal({
+                    dataset: "story_views",
+                    filters: {
+                      ...(viewersModalData.type === 'story'
+                        ? { storyId: viewersModalData.item.id }
+                        : { creator: viewersModalData.item.creator_username || viewersModalData.item.username }),
+                      search: viewerSearchFilter.trim()
+                    },
+                    currentViewRows: filteredModalViewers,
+                    totalMatchingCount: filteredModalViewers.length
+                  })}
+                  style={{ ...cfStyles.btnSecondary, padding: "5px 10px", fontSize: "11px" }}
+                  title="Export Story Viewers"
+                >
+                  <FileDown size={12} color={CF.accent} />
+                  <span>Export Viewers</span>
+                </button>
+                <button type="button" onClick={() => setViewersModalData(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
+                  <X size={15} />
+                </button>
+              </div>
             </div>
 
             {/* Quick Metrics Bar */}
@@ -3158,7 +3849,7 @@ export default function AdminDashboard({ user, onLogout }) {
             </div>
 
             {/* Filter Search */}
-            <div style={{ marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, padding: "7px 10px", borderRadius: "6px", border: `1px solid ${CF.borderStrong}` }}>
+            <div className="cf-focus-wrap" style={{ marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, padding: "8px 14px", borderRadius: "9999px", border: `1px solid ${CF.borderSubtle}`, transition: `all 0.18s ${CF.ease}` }}>
               <Search size={13} color={CF.textMuted} />
               <input
                 type="text"
@@ -3187,8 +3878,8 @@ export default function AdminDashboard({ user, onLogout }) {
                       alignItems: "center",
                       justifyContent: "space-between",
                       background: CF.bgElevated,
-                      borderRadius: "6px",
-                      padding: "9px 12px",
+                      borderRadius: "12px",
+                      padding: "10px 14px",
                       border: `1px solid ${CF.borderSubtle}`
                     }}
                   >
@@ -3196,7 +3887,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       <img
                         src={v.avatar_url || '/assets/default-avatar.png'}
                         alt=""
-                        style={{ width: "30px", height: "30px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                        style={{ width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                         onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                       />
                       <div>
@@ -3287,7 +3978,7 @@ export default function AdminDashboard({ user, onLogout }) {
               </button>
             </div>
 
-            <div style={{ width: "100%", maxHeight: "72vh", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}`, overflow: "hidden", background: "#000", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ width: "100%", maxHeight: "72vh", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}`, overflow: "hidden", background: "#000", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <video
                 src={storyPreviewModal.video_url}
                 controls
@@ -3306,10 +3997,10 @@ export default function AdminDashboard({ user, onLogout }) {
       {/* Item Edit Modal */}
       {editingItem && (
         <div style={modalOverlayStyle}>
-          <form onSubmit={handleSaveEdit} style={modalBoxStyle}>
+          <form onSubmit={handleSaveEdit} style={{ ...modalBoxStyle, maxHeight: "90vh", overflowY: "auto" }}>
             <div style={modalHeaderStyle}>
               <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "600", color: CF.textPrimary }}>
-                Edit {editingItem.type === 'video' ? 'Video Metadata' : 'User Privileges'}
+                Edit {editingItem.type === 'video' ? 'Video Metadata' : editingItem.type === 'userbot' ? `Userbot @${editingItem.data.username}` : 'User Privileges'}
               </h2>
               <button type="button" onClick={() => setEditingItem(null)} style={{ ...iconBtnStyle, width: "28px", height: "28px" }}>
                 <X size={15} />
@@ -3340,6 +4031,46 @@ export default function AdminDashboard({ user, onLogout }) {
               </>
             ) : (
               <>
+                {(editingItem.type === 'userbot' || editingItem.data.is_userbot) && (
+                  <>
+                    <div style={inputGroupStyle}>
+                      <label style={labelStyle}>Display Name</label>
+                      <input
+                        type="text"
+                        value={editingItem.data.display_name || ""}
+                        onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, display_name: e.target.value}})}
+                        style={formInputStyle}
+                      />
+                    </div>
+                    <div style={inputGroupStyle}>
+                      <label style={labelStyle}>Persona Bio</label>
+                      <textarea
+                        rows={3}
+                        value={editingItem.data.creator_bio || ""}
+                        onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, creator_bio: e.target.value}})}
+                        style={{ ...formInputStyle, resize: "vertical", fontFamily: "inherit" }}
+                      />
+                    </div>
+                    <div style={inputGroupStyle}>
+                      <label style={labelStyle}>Location</label>
+                      <input
+                        type="text"
+                        value={editingItem.data.location || ""}
+                        onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, location: e.target.value}})}
+                        style={formInputStyle}
+                      />
+                    </div>
+                    <div style={inputGroupStyle}>
+                      <label style={labelStyle}>Telegram Source Channel ID</label>
+                      <input
+                        type="text"
+                        value={editingItem.data.source_channel || ""}
+                        onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, source_channel: e.target.value}})}
+                        style={formInputStyle}
+                      />
+                    </div>
+                  </>
+                )}
                 <div style={inputGroupStyle}>
                   <label style={labelStyle}>User Role</label>
                   <select value={editingItem.data.role || "user"} onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, role: e.target.value}})} style={formInputStyle}>
@@ -3464,11 +4195,11 @@ export default function AdminDashboard({ user, onLogout }) {
             </div>
 
             <div style={inputGroupStyle}>
-              <label style={labelStyle}>Monthly Subscription Price ($ USD)</label>
+              <label style={labelStyle}>Monthly Subscription Price (Stars · 100 Stars = $1)</label>
               <input
                 type="number"
                 min={0}
-                step={1}
+                step={100}
                 value={editingCreator.subscription_price || 0}
                 onChange={e => setEditingCreator({ ...editingCreator, subscription_price: e.target.value })}
                 style={formInputStyle}
@@ -3512,7 +4243,7 @@ export default function AdminDashboard({ user, onLogout }) {
                 <img
                   src={selectedCrmCreator.avatar_url || '/assets/default-avatar.png'}
                   alt=""
-                  style={{ width: "42px", height: "42px", borderRadius: "6px", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
+                  style={{ width: "44px", height: "44px", borderRadius: "50%", objectFit: "cover", border: `1px solid ${CF.borderStrong}` }}
                   onError={(e) => { e.target.src = "/assets/default-avatar.png"; }}
                 />
                 <div>
@@ -3549,6 +4280,20 @@ export default function AdminDashboard({ user, onLogout }) {
                 )}
                 <button
                   type="button"
+                  onClick={() => openExportModal({
+                    dataset: "creator_notes",
+                    filters: { creatorId: selectedCrmCreator.id },
+                    currentViewRows: crmNotes,
+                    totalMatchingCount: crmNotes.length
+                  })}
+                  style={{ ...cfStyles.btnSecondary, padding: "6px 10px", fontSize: "11px" }}
+                  title="Export Creator CRM Dossier & Private Notes"
+                >
+                  <FileDown size={12} color={CF.accent} />
+                  <span>Export Dossier</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: selectedCrmCreator.username }))}
                   style={{ ...cfStyles.btnSecondary, padding: "6px 10px", fontSize: "11px" }}
                   title="View Public Profile"
@@ -3566,7 +4311,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px" }}>
               {/* Vital Signs Grid */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", marginBottom: "20px" }}>
-                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}` }}>
                   <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>24h Output</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span style={{
@@ -3584,7 +4329,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
                 </div>
 
-                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}` }}>
                   <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Active Stories</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span style={{ fontSize: "18px", fontWeight: "600", color: CF.accent, fontFamily: CF.mono }}>
@@ -3597,7 +4342,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   </div>
                 </div>
 
-                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}` }}>
                   <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>VIP Members</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span style={{ fontSize: "18px", fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>
@@ -3605,16 +4350,16 @@ export default function AdminDashboard({ user, onLogout }) {
                     </span>
                     <span style={{ fontSize: "11px", color: CF.textMuted }}>fans</span>
                   </div>
-                  <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px", fontFamily: CF.mono }}>
-                    {Number(selectedCrmCreator.subscription_price || 0) > 0 ? `$${Number(selectedCrmCreator.subscription_price)}/mo` : "Free membership"}
+                  <div style={{ fontSize: "10px", color: CF.accent, marginTop: "2px", fontFamily: CF.mono }}>
+                    {Number(selectedCrmCreator.subscription_price || 0) > 0 ? `${Number(selectedCrmCreator.subscription_price).toLocaleString()} Stars/mo` : "Free membership"}
                   </div>
                 </div>
 
-                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}` }}>
-                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Tips & Catalog</div>
+                <div style={{ background: CF.bgElevated, padding: "12px 14px", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}` }}>
+                  <div style={{ fontSize: "11px", color: CF.textSecondary, fontWeight: "600", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Gifts & Catalog</div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "18px", fontWeight: "600", color: CF.success, fontFamily: CF.mono }}>
-                      ${(selectedCrmCreator.tips_total || 0).toLocaleString()}
+                    <span style={{ fontSize: "18px", fontWeight: "600", color: CF.accent, fontFamily: CF.mono }}>
+                      {(selectedCrmCreator.tips_total || 0).toLocaleString()} Stars
                     </span>
                   </div>
                   <div style={{ fontSize: "10px", color: CF.textMuted, marginTop: "2px", fontFamily: CF.mono }}>
@@ -3636,7 +4381,7 @@ export default function AdminDashboard({ user, onLogout }) {
                 </p>
 
                 {/* Add Note Form */}
-                <form onSubmit={handleAddCreatorNote} style={{ background: CF.bgElevated, padding: "14px", borderRadius: "6px", border: `1px solid ${CF.borderSubtle}`, marginBottom: "16px" }}>
+                <form onSubmit={handleAddCreatorNote} style={{ background: CF.bgElevated, padding: "14px", borderRadius: "14px", border: `1px solid ${CF.borderSubtle}`, marginBottom: "16px" }}>
                   {/* Tag Pills */}
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "10px", flexWrap: "wrap" }}>
                     <span style={{ fontSize: "11px", fontWeight: "600", color: CF.textMuted, display: "inline-flex", alignItems: "center", gap: "3px", marginRight: "4px" }}>
@@ -3711,7 +4456,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       Loading creator dossier...
                     </div>
                   ) : crmNotes.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: "28px 0", background: CF.bgElevated, borderRadius: "6px", border: `1px dashed ${CF.borderStrong}`, color: CF.textMuted, fontSize: "12px" }}>
+                    <div style={{ textAlign: "center", padding: "28px 0", background: CF.bgElevated, borderRadius: "14px", border: `1px dashed ${CF.borderStrong}`, color: CF.textMuted, fontSize: "12px" }}>
                       <MessageSquare size={22} style={{ margin: "0 auto 8px auto", opacity: 0.5, display: "block" }} />
                       No private notes yet. Record terms, Telegram details, or reminders above.
                     </div>
@@ -3727,7 +4472,7 @@ export default function AdminDashboard({ user, onLogout }) {
                             style={{
                               background: CF.bgElevated,
                               border: `1px solid ${CF.borderSubtle}`,
-                              borderRadius: "6px",
+                              borderRadius: "12px",
                               padding: "11px 13px"
                             }}
                           >
@@ -3780,7 +4525,7 @@ export default function AdminDashboard({ user, onLogout }) {
       {deleteWarning && (
         <div style={modalOverlayStyle}>
           <div style={{ ...modalBoxStyle, textAlign: "center", maxWidth: "360px" }}>
-            <div style={{ width: "42px", height: "42px", borderRadius: "8px", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 12px auto" }}>
+            <div style={{ width: "44px", height: "44px", borderRadius: "50%", background: CF.dangerBg, border: `1px solid ${CF.dangerBorder}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 12px auto" }}>
               <AlertTriangle size={20} color={CF.danger} />
             </div>
             <h2 style={{ margin: "0 0 6px 0", color: CF.textPrimary, fontSize: "15px", fontWeight: "600" }}>Confirm Deletion</h2>
@@ -3797,6 +4542,29 @@ export default function AdminDashboard({ user, onLogout }) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Enterprise Data Export Modal */}
+      <AdminExportModal
+        open={Boolean(exportModalConfig)}
+        onClose={() => setExportModalConfig(null)}
+        initialDataset={exportModalConfig?.dataset || "overview"}
+        context={{
+          filters: exportModalConfig?.filters || {},
+          sortConfig: exportModalConfig?.sortConfig || null,
+          currentViewRows: exportModalConfig?.currentViewRows || null,
+          totalMatchingCount: exportModalConfig?.totalMatchingCount,
+          lockDataset: exportModalConfig?.lockDataset,
+          adminUsername: user?.username || "admin"
+        }}
+      />
+
+      {/* User Behavioral & AI Intelligence Dossier Modal */}
+      {inspectBehaviorUserId && (
+        <UserBehaviorDossierModal
+          userId={inspectBehaviorUserId}
+          onClose={() => setInspectBehaviorUserId(null)}
+        />
       )}
     </div>
   );
@@ -3965,10 +4733,12 @@ function InteractiveTimeSeriesChart({ data = [], metric = "signups" }) {
               left: `${(hoveredPoint.x / width) * 100}%`,
               top: `${Math.max(10, ((hoveredPoint.y - 45) / height) * 100)}%`,
               transform: "translate(-50%, -50%)",
-              background: CF.bgSurface,
+              background: "rgba(17, 18, 21, 0.92)",
+              backdropFilter: "blur(12px)",
+              WebkitBackdropFilter: "blur(12px)",
               border: `1px solid ${CF.borderStrong}`,
-              borderRadius: "6px",
-              padding: "6px 10px",
+              borderRadius: "12px",
+              padding: "8px 12px",
               pointerEvents: "none",
               boxShadow: "0 8px 24px rgba(0,0,0,0.65)",
               whiteSpace: "nowrap",
@@ -3994,7 +4764,7 @@ function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCat
 
   return (
     <div>
-      <div style={{ display: "flex", height: "8px", borderRadius: "4px", overflow: "hidden", background: CF.bgCanvas, gap: "1px", border: `1px solid ${CF.borderSubtle}` }}>
+      <div style={{ display: "flex", height: "8px", borderRadius: "9999px", overflow: "hidden", background: CF.bgCanvas, gap: "2px", border: `1px solid ${CF.borderSubtle}` }}>
         {categories.map((c, i) => {
           const pct = Math.max(0.5, ((c.count || 0) / totalVideos) * 100);
           const key = String(c.category || "").toLowerCase();
@@ -4009,7 +4779,7 @@ function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCat
                 background: color,
                 opacity: selectedCategory ? (isSelected ? 1 : 0.3) : 0.9,
                 cursor: "pointer",
-                transition: "opacity 0.15s"
+                transition: `opacity 0.18s ${CF.ease}`
               }}
               title={`${c.category}: ${c.count.toLocaleString()} videos (${pct.toFixed(1)}%)`}
             />
@@ -4018,7 +4788,7 @@ function CategoryDistributionBar({ categories = [], totalVideos = 1, onSelectCat
       </div>
 
       {selectedCategory && (
-        <div style={{ marginTop: "10px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, borderRadius: "6px", padding: "8px 12px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ marginTop: "10px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, borderRadius: "12px", padding: "9px 14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <span style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, textTransform: "capitalize" }}>
               {selectedCategory.category}
@@ -4083,15 +4853,14 @@ const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "a
       alignItems: "center", 
       justifyContent: "space-between",
       width: "100%", 
-      padding: "8px 10px", 
-      borderRadius: "6px", 
-      border: "none",
-      borderLeft: active ? `3px solid ${CF.accent}` : "3px solid transparent",
+      padding: "9px 12px", 
+      borderRadius: "9999px", 
+      border: `1px solid ${active ? CF.accentBorder : "transparent"}`,
       cursor: "pointer", 
       fontSize: "13px", 
       fontWeight: active ? "600" : "500", 
-      transition: "all 0.12s ease", 
-      background: active ? CF.bgElevated : "transparent", 
+      transition: `all 0.18s ${CF.ease}`, 
+      background: active ? CF.accentBg : "transparent", 
       color: active ? CF.textPrimary : CF.textSecondary 
     }}
   >
@@ -4107,8 +4876,8 @@ const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "a
         fontSize: "10px",
         fontWeight: "600",
         fontFamily: CF.mono,
-        padding: "1px 6px",
-        borderRadius: "4px",
+        padding: "2px 8px",
+        borderRadius: "9999px",
         whiteSpace: "nowrap"
       }}>
         {badge}
@@ -4122,10 +4891,10 @@ const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "a
 );
 
 const StatCard = ({ title, value, subtitle, icon }) => (
-  <div style={{ background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, borderRadius: "6px", padding: "16px 18px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
+  <div className="admin-calm-card" style={{ background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, borderRadius: "16px", padding: "18px 20px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
       <div style={{ color: CF.textSecondary, fontSize: "11px", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.05em" }}>{title}</div>
-      {icon && <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>}
+      {icon && <div style={{ width: "28px", height: "28px", borderRadius: "50%", background: CF.bgElevated, display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</div>}
     </div>
     <div style={{ color: CF.textPrimary, fontSize: "24px", fontWeight: "600", letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{value}</div>
     {subtitle && <div style={{ color: CF.textMuted, fontSize: "12px", fontVariantNumeric: "tabular-nums" }}>{subtitle}</div>}
@@ -4136,19 +4905,19 @@ const StorageRow = ({ name, count, total, color }) => {
   const pct = Math.max(1, ((count / total) * 100).toFixed(1));
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "4px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "5px" }}>
         <span style={{ color: CF.textPrimary, fontWeight: "500" }}>{name}</span>
         <span style={{ color: CF.textMuted, fontFamily: CF.mono }}>{count.toLocaleString()} ({pct}%)</span>
       </div>
-      <div style={{ height: "5px", background: CF.bgCanvas, border: `1px solid ${CF.borderSubtle}`, borderRadius: "3px", overflow: "hidden" }}>
-        <div style={{ width: `${pct}%`, height: "100%", background: color, borderRadius: "2px" }} />
+      <div style={{ height: "6px", background: CF.bgCanvas, border: `1px solid ${CF.borderSubtle}`, borderRadius: "9999px", overflow: "hidden" }}>
+        <div style={{ width: `${pct}%`, height: "100%", background: color, borderRadius: "9999px", transition: `width 0.35s ${CF.ease}` }} />
       </div>
     </div>
   );
 };
 
 const EngagementCard = ({ title, count, icon }) => (
-  <div style={{ background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, borderRadius: "6px", padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+  <div className="admin-calm-card" style={{ background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, borderRadius: "12px", padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
     <div>
       <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500" }}>{title}</div>
       <div style={{ fontSize: "15px", fontWeight: "600", color: CF.textPrimary, marginTop: "2px", fontFamily: CF.mono, fontVariantNumeric: "tabular-nums" }}>{count.toLocaleString()}</div>
@@ -4158,18 +4927,18 @@ const EngagementCard = ({ title, count, icon }) => (
 );
 
 // -------------------------------------------------------------
-// Enterprise Cloudflare Dark Styles
+// Fluid/Flow Calm Enterprise Styles
 // -------------------------------------------------------------
 const dashboardContainerStyle = { display: "flex", height: "100%", maxHeight: "100%", width: "100vw", background: CF.bgCanvas, color: CF.textPrimary, position: "fixed", zIndex: 999999, top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden", fontFamily: CF.sans };
 const sidebarStyle = { width: "248px", height: "100%", background: CF.bgSurface, borderRight: `1px solid ${CF.borderSubtle}`, padding: "18px 14px", display: "flex", flexDirection: "column", justifyContent: "space-between", flexShrink: 0, overflowY: "auto" };
-const logoStyle = { margin: 0, fontSize: "14px", fontWeight: "600", letterSpacing: "-0.01em", color: CF.textPrimary };
+const logoStyle = { margin: 0, fontSize: "14px", fontWeight: "600", letterSpacing: "-0.01em", color: CF.textPrimary, fontFamily: CF.display };
 const mainContentStyle = { flex: 1, display: "flex", flexDirection: "column", height: "100%", maxHeight: "100%", minHeight: 0, minWidth: 0, width: "100%", position: "relative", overflow: "hidden" };
-const topBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 24px", borderBottom: `1px solid ${CF.borderSubtle}`, background: CF.bgSurface, minWidth: 0, flexShrink: 0, gap: "12px" };
+const topBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 24px", borderBottom: `1px solid ${CF.borderSubtle}`, background: CF.bgGlass, backdropFilter: "blur(18px)", WebkitBackdropFilter: "blur(18px)", minWidth: 0, flexShrink: 0, gap: "12px", zIndex: 20 };
 const contentAreaStyle = { flex: 1, height: "100%", minHeight: 0, minWidth: 0, width: "100%", overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch", overscrollBehaviorY: "contain", touchAction: "pan-y", padding: "24px", background: CF.bgCanvas };
 const gridStatsStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" };
 const cardContainerStyle = cfStyles.card;
 const tableContainerStyle = cfStyles.tableContainer;
-const tableNavBtnStyle = { ...cfStyles.iconBtn, width: "28px", height: "28px" };
+const tableNavBtnStyle = { ...cfStyles.iconBtn, width: "30px", height: "30px" };
 const tableStyle = cfStyles.table;
 const thStyle = cfStyles.th;
 const trStyle = cfStyles.tr;
@@ -4181,8 +4950,8 @@ const approvedBadge = cfBadgeStyle("success");
 const waitingBadge = cfBadgeStyle("warning");
 const pendingBadgeStyle = cfBadgeStyle("neutral");
 const iconBtnStyle = cfStyles.iconBtn;
-const reportActionBtn = { border: "1px solid", borderRadius: "6px", padding: "5px 9px", fontSize: "11px", fontWeight: "600", cursor: "pointer" };
-const searchBarStyle = { display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderStrong}`, padding: "6px 10px", borderRadius: "6px", width: "260px", marginLeft: "auto" };
+const reportActionBtn = { border: "1px solid", borderRadius: "9999px", padding: "6px 12px", fontSize: "11px", fontWeight: "600", cursor: "pointer", transition: `all 0.18s ${CF.ease}` };
+const searchBarStyle = { display: "flex", alignItems: "center", gap: "8px", background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, padding: "7px 14px", borderRadius: "9999px", width: "260px", marginLeft: "auto", transition: `all 0.18s ${CF.ease}` };
 const searchInputStyle = { background: "transparent", border: "none", color: CF.textPrimary, outline: "none", width: "100%", fontSize: "12px" };
 const logoutBtnStyle = { ...cfStyles.btnSecondary, width: "100%" };
 const refreshBtnStyle = cfStyles.btnSecondary;

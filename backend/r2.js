@@ -4,10 +4,14 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { promisify } from "util";
-import { exec } from "child_process";
+import { exec, execFile } from "child_process";
+import os from "os";
 import "dotenv/config";
 
 const execPromise = promisify(exec);
+const execFilePromise = promisify(execFile);
+const pendingThumbGenerations = new Map();
+const pendingCodecNormalizations = new Map();
 
 export const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || "videos-bucket";
 export const R2_PUBLIC_DOMAIN = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
@@ -21,6 +25,69 @@ export const r2 = new S3Client({
     secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
   },
 });
+
+const CLOCK_SYNC_TTL_MS = 5 * 60 * 1000;
+const CLOCK_SKEW_THRESHOLD_MS = 30 * 1000;
+let clockOffsetMs = 0;
+let lastClockSyncAt = 0;
+let clockSyncInFlight = null;
+
+/**
+ * Probes Cloudflare edge UTC Date header (cached 5m, singleflight) and corrects
+ * SigV4 signing timestamps whenever host clock drifts >30s (e.g. after VM pause/resume).
+ */
+async function syncR2ClockOffset() {
+  const now = Date.now();
+  if (lastClockSyncAt > 0 && now - lastClockSyncAt < CLOCK_SYNC_TTL_MS) {
+    return clockOffsetMs;
+  }
+  if (clockSyncInFlight) return clockSyncInFlight;
+
+  clockSyncInFlight = (async () => {
+    const probeUrl = R2_PUBLIC_DOMAIN || "https://1.1.1.1";
+    try {
+      const res = await fetch(probeUrl, {
+        method: "HEAD",
+        signal: AbortSignal.timeout(4000),
+      });
+      const dateHeader = res.headers.get("date");
+      if (dateHeader) {
+        const edgeMs = Date.parse(dateHeader);
+        if (Number.isFinite(edgeMs)) {
+          const driftMs = edgeMs - Date.now();
+          const nextOffset = Math.abs(driftMs) >= CLOCK_SKEW_THRESHOLD_MS ? driftMs : 0;
+          if (nextOffset !== clockOffsetMs) {
+            clockOffsetMs = nextOffset;
+            r2.config.systemClockOffset = clockOffsetMs;
+            if (clockOffsetMs !== 0) {
+              console.warn(
+                `⚠️ [R2 CLOCK] Host clock skew detected (${Math.round(clockOffsetMs / 1000)}s); applying SigV4 signing offset.`
+              );
+            }
+          }
+        }
+      }
+    } catch {
+      // Keep previous offset if probe fails transiently
+    } finally {
+      lastClockSyncAt = Date.now();
+      clockSyncInFlight = null;
+    }
+    return clockOffsetMs;
+  })();
+
+  return clockSyncInFlight;
+}
+
+syncR2ClockOffset().catch(() => {});
+
+async function signR2Url(command, expiresIn = 1800) {
+  const offset = await syncR2ClockOffset();
+  const options = offset !== 0
+    ? { expiresIn, signingDate: new Date(Date.now() + offset) }
+    : { expiresIn };
+  return getSignedUrl(r2, command, options);
+}
 
 export const ALLOWED_VIDEO_EXTENSIONS = ["mp4", "mov", "webm", "m4v", "mkv"];
 export const ALLOWED_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"];
@@ -49,11 +116,98 @@ const getMimeType = (extension) => {
 };
 
 /**
+ * Inspects file magic bytes to confirm actual JPEG, PNG, or WEBP binary signature.
+ * Prevents renamed non-image payloads (HTML/SVG/scripts) from entering image or KYC storage.
+ * @param {Buffer} buffer
+ * @returns {{ valid: boolean, ext: string|null, mimeType: string|null }}
+ */
+export function inspectImageSignature(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return { valid: false, ext: null, mimeType: null };
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { valid: true, ext: "jpg", mimeType: "image/jpeg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { valid: true, ext: "png", mimeType: "image/png" };
+  }
+  // WEBP: "RIFF" .... "WEBP"
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { valid: true, ext: "webp", mimeType: "image/webp" };
+  }
+  return { valid: false, ext: null, mimeType: null };
+}
+
+/**
+ * Extracts a validated KYC hex filename from proxy paths or legacy R2 URLs.
+ * Returns null if the URL does not point to an allowed KYC path/domain.
+ * @param {string} rawUrl
+ * @returns {string|null}
+ */
+export function extractKycFilename(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  const cleanUrl = rawUrl.trim();
+  const extractFromPath = (pathname) => {
+    const cleanPath = String(pathname || "").split("?")[0];
+    if (!cleanPath.startsWith("/api/creator/kyc/media/") && !cleanPath.startsWith("/kyc/")) {
+      return null;
+    }
+    const base = path.basename(cleanPath).trim();
+    return /^[a-f0-9]+\.(jpg|jpeg|png|webp)$/i.test(base) ? base : null;
+  };
+  if (cleanUrl.startsWith("/api/creator/kyc/media/") || cleanUrl.startsWith("/kyc/")) {
+    return extractFromPath(cleanUrl);
+  }
+  try {
+    const parsed = new URL(cleanUrl);
+    const allowedHosts = [
+      "videos.naijahomemade.com",
+      "bucket.naijahomemade.com",
+      "naijahomemade.com"
+    ];
+    if (R2_PUBLIC_DOMAIN) {
+      try {
+        allowedHosts.push(new URL(R2_PUBLIC_DOMAIN).hostname);
+      } catch (_) {}
+    }
+    const isAllowedHost = allowedHosts.includes(parsed.hostname) || parsed.hostname.endsWith(".r2.cloudflarestorage.com");
+    if (!isAllowedHost) return null;
+    return extractFromPath(parsed.pathname);
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Normalizes any stored KYC URL (legacy R2 URL or proxy path) to the private proxy path.
+ * @param {string|null} rawUrl
+ * @returns {string|null}
+ */
+export function toKycProxyUrl(rawUrl) {
+  const filename = extractKycFilename(rawUrl);
+  return filename ? `/api/creator/kyc/media/${filename}` : null;
+}
+
+/**
  * Uploads an image file (avatar, banner, KYC document/selfie) to Cloudflare R2.
  * @param {string} filePath - Local path to the uploaded image file
  * @param {string} folder - Folder prefix (e.g. 'profiles', 'kyc')
  * @param {string} originalName - Original filename to preserve extension
- * @returns {Promise<{ r2Key: string, staticUrl: string }>}
+ * @returns {Promise<{ r2Key: string, filename: string, sha256Hash: string, mimeType: string, sizeBytes: number, staticUrl: string, url: string }>}
  */
 export async function uploadImageToR2(filePath, folder = "profiles", originalName = "image.jpg") {
   if (!fs.existsSync(filePath)) {
@@ -61,32 +215,50 @@ export async function uploadImageToR2(filePath, folder = "profiles", originalNam
   }
 
   const safeFolder = (folder || "profiles").toLowerCase().replace(/[^a-z0-9_-]/g, "") || "profiles";
-  const extension = path.extname(originalName).replace(".", "").toLowerCase() || "jpg";
-  if (!ALLOWED_IMAGE_EXTENSIONS.includes(extension)) {
-    throw new Error(`Unsupported image format: .${extension}. Allowed formats: ${ALLOWED_IMAGE_EXTENSIONS.join(", ").toUpperCase()}`);
+  const claimedExt = path.extname(originalName).replace(".", "").toLowerCase();
+  if (claimedExt && !ALLOWED_IMAGE_EXTENSIONS.includes(claimedExt)) {
+    throw new Error(`Unsupported image format: .${claimedExt}. Allowed formats: ${ALLOWED_IMAGE_EXTENSIONS.join(", ").toUpperCase()}`);
   }
 
-  // 🛡️ SECURITY: Cryptographically secure unguessable random tokens
-  const entropyToken = safeFolder === "kyc" 
-    ? crypto.randomBytes(32).toString("hex") 
-    : `${Date.now()}_${crypto.randomBytes(16).toString("hex")}`;
-  const r2Key = `${safeFolder}/${entropyToken}.${extension}`;
-  const mimeType = getMimeType(extension);
-
   const fileBuffer = fs.readFileSync(filePath);
+  const sig = inspectImageSignature(fileBuffer);
+  if (!sig.valid) {
+    throw new Error("Uploaded file is not a valid JPG, PNG, or WEBP image.");
+  }
+
+  const extension = sig.ext;
+  const mimeType = sig.mimeType;
+  const sha256Hash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
+
+  // 🛡️ SECURITY: Cryptographically secure unguessable random tokens
+  const entropyToken = safeFolder === "kyc"
+    ? crypto.randomBytes(32).toString("hex")
+    : `${Date.now()}_${crypto.randomBytes(16).toString("hex")}`;
+  const filename = `${entropyToken}.${extension}`;
+  const r2Key = `${safeFolder}/${filename}`;
+
   await r2.send(new PutObjectCommand({
     Bucket: R2_BUCKET_NAME,
     Key: r2Key,
     Body: fileBuffer,
     ContentType: mimeType,
-    CacheControl: "public, max-age=31536000, immutable",
+    CacheControl: safeFolder === "kyc" ? "private, no-store" : "public, max-age=31536000, immutable",
   }));
 
   const apiBaseUrl = (process.env.API_BASE_URL || "https://naijahomemade.com").replace(/\/+$/, "");
-  const directUrl = safeFolder === "avatars" ? `${apiBaseUrl}/${r2Key}` : `${R2_PUBLIC_DOMAIN}/${r2Key}`;
+  let directUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
+  if (safeFolder === "avatars") {
+    directUrl = `${apiBaseUrl}/${r2Key}`;
+  } else if (safeFolder === "kyc") {
+    directUrl = `/api/creator/kyc/media/${filename}`;
+  }
 
   return {
     r2Key,
+    filename,
+    sha256Hash,
+    mimeType,
+    sizeBytes: fileBuffer.length,
     staticUrl: directUrl,
     url: directUrl
   };
@@ -188,7 +360,7 @@ export async function generatePresignedUploadUrls(category = "community", origin
     ContentType: mimeType,
     CacheControl: "public, max-age=31536000, immutable"
   });
-  const videoUploadUrl = await getSignedUrl(r2, videoCommand, { expiresIn: 7200 });
+  const videoUploadUrl = await signR2Url(videoCommand, 7200);
 
   // Thumbnail presigned PUT URL (valid for 2 hours)
   const thumbCommand = new PutObjectCommand({
@@ -197,7 +369,7 @@ export async function generatePresignedUploadUrls(category = "community", origin
     ContentType: "image/jpeg",
     CacheControl: "public, max-age=31536000, immutable"
   });
-  const thumbUploadUrl = await getSignedUrl(r2, thumbCommand, { expiresIn: 7200 });
+  const thumbUploadUrl = await signR2Url(thumbCommand, 7200);
 
   return {
     internalId,
@@ -209,6 +381,74 @@ export async function generatePresignedUploadUrls(category = "community", origin
     mimeType,
     staticUrl: `${R2_PUBLIC_DOMAIN}/${r2Key}`,
     thumbnailUrl: `${R2_PUBLIC_DOMAIN}/${thumbKey}`
+  };
+}
+
+/**
+ * Generates presigned PUT URLs for direct browser-to-R2 upload of a 24h Story (video or image).
+ * Keys live cleanly under stories/<username>/story_<ts>_<rand>.<ext> (+ thumbs/story_<internalId>.jpg for videos).
+ */
+export async function generateStoryPresignedUploadUrls({
+  username = "creator",
+  originalName = "story.mp4",
+  mediaType = "video",
+  mimeType: requestedMime = ""
+} = {}) {
+  const safeUsername = String(username || "creator").trim().toLowerCase().replace(/[^a-z0-9_]/g, "") || "creator";
+  const normalizedMediaType = mediaType === "image" ? "image" : "video";
+  const extension = path.extname(originalName || "").replace(".", "").toLowerCase()
+    || (normalizedMediaType === "image" ? "jpg" : "mp4");
+
+  if (normalizedMediaType === "image") {
+    if (!ALLOWED_IMAGE_EXTENSIONS.includes(extension)) {
+      throw new Error(`Unsupported story image format: .${extension}. Allowed: ${ALLOWED_IMAGE_EXTENSIONS.join(", ")}`);
+    }
+  } else {
+    if (!ALLOWED_VIDEO_EXTENSIONS.includes(extension)) {
+      throw new Error(`Unsupported story video format: .${extension}. Allowed: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`);
+    }
+  }
+
+  const internalId = `story_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+  const r2Key = `stories/${safeUsername}/${internalId}.${extension}`;
+  const resolvedMime = normalizedMediaType === "image"
+    ? (requestedMime && ["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(requestedMime.toLowerCase())
+        ? (requestedMime.toLowerCase() === "image/jpg" ? "image/jpeg" : requestedMime.toLowerCase())
+        : getMimeType(extension))
+    : getMimeType(extension);
+
+  const mediaCommand = new PutObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: r2Key,
+    ContentType: resolvedMime,
+    CacheControl: "public, max-age=31536000, immutable"
+  });
+  const mediaUploadUrl = await signR2Url(mediaCommand, 3600);
+
+  let thumbKey = null;
+  let thumbUploadUrl = null;
+  if (normalizedMediaType === "video") {
+    thumbKey = `thumbs/story_${internalId}.jpg`;
+    const thumbCommand = new PutObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: thumbKey,
+      ContentType: "image/jpeg",
+      CacheControl: "public, max-age=31536000, immutable"
+    });
+    thumbUploadUrl = await signR2Url(thumbCommand, 3600);
+  }
+
+  const staticUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
+  return {
+    internalId,
+    mediaType: normalizedMediaType,
+    r2Key,
+    thumbKey,
+    mediaUploadUrl,
+    thumbUploadUrl,
+    mimeType: resolvedMime,
+    staticUrl,
+    thumbnailUrl: thumbKey ? `${R2_PUBLIC_DOMAIN}/${thumbKey}` : staticUrl
   };
 }
 
@@ -274,6 +514,33 @@ export async function deleteMediaFromR2(cloudflareId, messageId) {
 }
 
 /**
+ * Deletes an arbitrary R2 object given either an R2 key or a public R2 URL.
+ * Only deletes keys within recognized story/thumb prefixes to avoid unintended deletions.
+ */
+export async function deleteR2ObjectByUrlOrKey(urlOrKey) {
+  if (!urlOrKey || typeof urlOrKey !== "string") return;
+  let key = urlOrKey.trim();
+  if (key.startsWith("http://") || key.startsWith("https://")) {
+    try {
+      const parsed = new URL(key);
+      key = parsed.pathname.replace(/^\/+/, "");
+    } catch (_) {
+      return;
+    }
+  }
+  key = key.replace(/^r2:/, "").replace(/^\/+/, "");
+  if (!key.startsWith("stories/") && !key.startsWith("thumbs/story_")) return;
+  try {
+    await r2.send(new DeleteObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: key,
+    }));
+  } catch (err) {
+    console.warn(`⚠️ [R2 DELETE] Could not delete story object ${key}:`, err.message);
+  }
+}
+
+/**
  * Generate a secure, presigned Cloudflare R2 download URL with attachment Content-Disposition
  * Only accessible to authenticated and email-verified users.
  */
@@ -289,11 +556,333 @@ export async function generateDownloadUrl(cloudflareId, filename = "video.mp4") 
       ResponseContentDisposition: `attachment; filename="${safeFilename}"`
     });
     // Valid for 30 minutes (1800 seconds)
-    const signedUrl = await getSignedUrl(r2, command, { expiresIn: 1800 });
+    const signedUrl = await signR2Url(command, 1800);
     return signedUrl;
   } catch (err) {
     console.warn(`[R2 DOWNLOAD SIGN ERROR] ${cleanKey}:`, err.message);
     const publicDomain = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
     return `${publicDomain}/${cleanKey}`;
   }
+}
+
+const PUBLIC_MEDIA_FALLBACK_PREFIXES = [
+  "baddies/",
+  "hotties/",
+  "knacks/",
+  "amateurs/",
+  "college/",
+  "community/",
+  "creator_uploads/",
+  "stories/",
+  "videos/",
+  "trends/",
+];
+
+const FALLBACK_VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv)$/i;
+const FALLBACK_STORY_IMAGE_EXT_RE = /\.(jpg|jpeg|png|webp)$/i;
+
+/**
+ * Normalizes and strictly validates a public R2 video or story media key/URL.
+ * Explicitly blocks private buckets/prefixes (kyc/, kyc_documents/, dm/, database_backups/, etc.).
+ * @param {string} urlOrKey
+ * @param {{ allowPremium?: boolean }} [options]
+ * @returns {string|null}
+ */
+export function extractPublicMediaFallbackKey(urlOrKey, { allowPremium = false } = {}) {
+  if (!urlOrKey || typeof urlOrKey !== "string") return null;
+  let key = urlOrKey.trim();
+  if (!key) return null;
+
+  if (key.startsWith("http://") || key.startsWith("https://")) {
+    try {
+      const parsed = new URL(key);
+      const allowedHosts = new Set(["bucket.naijahomemade.com"]);
+      if (R2_PUBLIC_DOMAIN) {
+        try {
+          allowedHosts.add(new URL(R2_PUBLIC_DOMAIN).hostname.toLowerCase());
+        } catch {}
+      }
+      if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
+        return null;
+      }
+      key = decodeURIComponent(parsed.pathname || "");
+    } catch {
+      return null;
+    }
+  } else {
+    key = key.replace(/^r2:/i, "").split(/[?#]/)[0];
+  }
+
+  key = key.replace(/^\/+/, "");
+  if (!key || key.includes("..") || key.includes("\\") || /[\x00-\x1f\s]/.test(key)) {
+    return null;
+  }
+
+  const lower = key.toLowerCase();
+  const hasPublicPrefix = PUBLIC_MEDIA_FALLBACK_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  const hasPremiumPrefix = allowPremium && lower.startsWith("premium/");
+  if (!hasPublicPrefix && !hasPremiumPrefix) {
+    return null;
+  }
+
+  if (FALLBACK_VIDEO_EXT_RE.test(lower)) {
+    return key;
+  }
+  if (lower.startsWith("stories/") && FALLBACK_STORY_IMAGE_EXT_RE.test(lower)) {
+    return key;
+  }
+  return null;
+}
+
+/**
+ * Generates a short-lived presigned R2 GetObject URL for inline playback recovery
+ * when mobile browsers strip Referer headers and Cloudflare Hotlink Protection returns 403.
+ * @param {string} urlOrKey
+ * @param {{ allowPremium?: boolean }} [options]
+ * @returns {Promise<string|null>}
+ */
+export async function getSignedMediaFallbackUrl(urlOrKey, { allowPremium = false } = {}) {
+  const cleanKey = extractPublicMediaFallbackKey(urlOrKey, { allowPremium });
+  if (!cleanKey) return null;
+
+  try {
+    const command = new GetObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: cleanKey,
+    });
+    return await signR2Url(command, 1800);
+  } catch (err) {
+    console.warn(`[R2 FALLBACK SIGN ERROR] ${cleanKey}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Ensures a JPEG thumbnail exists in R2 for an R2-stored video.
+ * If missing, extracts a crisp frame via FFmpeg directly from a short-lived presigned R2 GET URL.
+ */
+export async function ensureVideoThumbnailInR2(r2VideoKey, thumbKey) {
+  const cleanVideoKey = String(r2VideoKey || "").replace(/^r2:/i, "").replace(/^\/+/, "").trim();
+  const cleanThumbKey = String(thumbKey || "").replace(/^\/+/, "").trim();
+  if (!cleanVideoKey || !cleanThumbKey) return { ok: false };
+
+  const existing = await verifyR2ObjectExists(cleanThumbKey);
+  if (existing.exists && existing.contentLength > 200) {
+    return { ok: true, existed: true, buffer: null };
+  }
+
+  if (pendingThumbGenerations.has(cleanThumbKey)) {
+    return pendingThumbGenerations.get(cleanThumbKey);
+  }
+
+  const job = (async () => {
+    const tmpOut = path.join(
+      os.tmpdir(),
+      `nhm_thumb_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.jpg`
+    );
+    try {
+      const signedVideoUrl = await signR2Url(
+        new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }),
+        300
+      );
+
+      const extractFrameAt = async (seekSec) => {
+        await execFilePromise(
+          "ffmpeg",
+          [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            seekSec,
+            "-i",
+            signedVideoUrl,
+            "-vframes",
+            "1",
+            "-vf",
+            "scale='min(720,iw)':-2",
+            "-q:v",
+            "4",
+            "-y",
+            tmpOut,
+          ],
+          { timeout: 25000 }
+        );
+      };
+
+      try {
+        await extractFrameAt("00:00:00.800");
+      } catch {
+        // Retry at t=0 for very short clips or edge timestamps
+        await extractFrameAt("00:00:00.000");
+      }
+
+      if (!fs.existsSync(tmpOut)) return { ok: false };
+      const thumbBuffer = fs.readFileSync(tmpOut);
+      if (!thumbBuffer || thumbBuffer.length < 200) return { ok: false };
+
+      await r2.send(
+        new PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: cleanThumbKey,
+          Body: thumbBuffer,
+          ContentType: "image/jpeg",
+          CacheControl: "public, max-age=31536000, immutable",
+        })
+      );
+      return { ok: true, generated: true, buffer: thumbBuffer };
+    } catch (err) {
+      console.warn(`[R2 THUMB REPAIR WARN] ${cleanVideoKey} -> ${cleanThumbKey}:`, err.message);
+      return { ok: false, error: err.message };
+    } finally {
+      if (fs.existsSync(tmpOut)) {
+        try {
+          fs.unlinkSync(tmpOut);
+        } catch {}
+      }
+      pendingThumbGenerations.delete(cleanThumbKey);
+    }
+  })();
+
+  pendingThumbGenerations.set(cleanThumbKey, job);
+  return job;
+}
+
+/**
+ * Probes an uploaded web video and normalizes non-H.264 (e.g. iPhone HEVC/hvc1) or .mov clips
+ * into universal H.264/AAC faststart MP4 in R2 so all mobile & desktop browsers decode frames properly.
+ */
+export async function normalizeVideoCodecForWebInR2({ db = null, videoId = null, r2VideoKey, thumbKey = null } = {}) {
+  const cleanVideoKey = String(r2VideoKey || "").replace(/^r2:/i, "").replace(/^\/+/, "").trim();
+  if (!cleanVideoKey) return { ok: false };
+  if (pendingCodecNormalizations.has(cleanVideoKey)) {
+    return pendingCodecNormalizations.get(cleanVideoKey);
+  }
+
+  const job = (async () => {
+    const tmpIn = path.join(os.tmpdir(), `nhm_in_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}${path.extname(cleanVideoKey) || ".mp4"}`);
+    const tmpOut = path.join(os.tmpdir(), `nhm_out_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.mp4`);
+    try {
+      const head = await verifyR2ObjectExists(cleanVideoKey);
+      if (!head.exists || head.contentLength <= 0 || head.contentLength > 150 * 1024 * 1024) {
+        return { ok: false, skipped: true };
+      }
+
+      const signedUrl = await signR2Url(
+        new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }),
+        900
+      );
+
+      const { stdout: probeOut } = await execFilePromise(
+        "ffprobe",
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "format=format_name,duration:stream=index,codec_type,codec_name,codec_tag_string,pix_fmt",
+          "-of",
+          "json",
+          signedUrl,
+        ],
+        { timeout: 20000 }
+      );
+
+      const probe = JSON.parse(probeOut || "{}");
+      const streams = Array.isArray(probe.streams) ? probe.streams : [];
+      const vStream = streams.find((s) => s.codec_type === "video");
+      const aStream = streams.find((s) => s.codec_type === "audio");
+      const vCodec = String(vStream?.codec_name || "").toLowerCase();
+      const pixFmt = String(vStream?.pix_fmt || "").toLowerCase();
+      const aCodec = String(aStream?.codec_name || "").toLowerCase();
+      const isMp4 = /\.mp4$/i.test(cleanVideoKey);
+      const isUniversalH264 = vCodec === "h264" && (pixFmt === "yuv420p" || pixFmt === "yuvj420p");
+      const isUniversalAudio = !aStream || aCodec === "aac";
+
+      if (isUniversalH264 && isUniversalAudio && isMp4) {
+        return { ok: true, skipped: true };
+      }
+
+      const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }));
+      const inBytes = Buffer.from(await obj.Body.transformToByteArray());
+      fs.writeFileSync(tmpIn, inBytes);
+
+      const videoEncodeArgs = isUniversalH264
+        ? ["-c:v", "copy"]
+        : ["-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"];
+      const audioEncodeArgs = aStream
+        ? (aCodec === "aac" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "128k"])
+        : ["-an"];
+
+      await execFilePromise(
+        "ffmpeg",
+        [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-i",
+          tmpIn,
+          "-map",
+          "0:v:0",
+          ...(aStream ? ["-map", "0:a:0"] : []),
+          ...videoEncodeArgs,
+          ...audioEncodeArgs,
+          "-movflags",
+          "+faststart",
+          "-y",
+          tmpOut,
+        ],
+        { timeout: 120000 }
+      );
+
+      if (!fs.existsSync(tmpOut)) return { ok: false };
+      const outStat = fs.statSync(tmpOut);
+      if (outStat.size < 1024) return { ok: false };
+
+      const targetMp4Key = isMp4
+        ? (cleanVideoKey.endsWith("_h264.mp4") ? cleanVideoKey : cleanVideoKey.replace(/\.mp4$/i, "_h264.mp4"))
+        : cleanVideoKey.replace(/\.[^.]+$/i, ".mp4");
+
+      const outStream = fs.createReadStream(tmpOut);
+      await r2.send(
+        new PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: targetMp4Key,
+          Body: outStream,
+          ContentType: "video/mp4",
+          CacheControl: "public, max-age=31536000, immutable",
+        })
+      );
+
+      if (db && videoId && targetMp4Key !== cleanVideoKey) {
+        await db.query(
+          "UPDATE videos SET cloudflare_id = $1 WHERE id = $2",
+          [`r2:${targetMp4Key}`, videoId]
+        );
+        try {
+          await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }));
+        } catch {}
+      }
+
+      if (thumbKey) {
+        await ensureVideoThumbnailInR2(targetMp4Key, thumbKey);
+      }
+
+      return { ok: true, normalized: true, r2Key: targetMp4Key, transcoded: !isUniversalH264 };
+    } catch (err) {
+      console.warn(`[R2 CODEC NORMALIZE WARN] ${cleanVideoKey}:`, err.message);
+      return { ok: false, error: err.message };
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        if (fs.existsSync(f)) {
+          try {
+            fs.unlinkSync(f);
+          } catch {}
+        }
+      }
+      pendingCodecNormalizations.delete(cleanVideoKey);
+    }
+  })();
+
+  pendingCodecNormalizations.set(cleanVideoKey, job);
+  return job;
 }

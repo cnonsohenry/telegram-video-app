@@ -189,9 +189,9 @@ export default function AccountSecurityModals({
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <div style={headerIconBadgeStyle}>
               {mode === "username" ? (
-                <User size={18} strokeWidth={2.3} color="#e4e4e7" />
+                <User size={18} strokeWidth={1.75} color="#f3f4f6" />
               ) : (
-                <Lock size={18} strokeWidth={2.3} color="#e4e4e7" />
+                <Lock size={18} strokeWidth={1.75} color="#f3f4f6" />
               )}
             </div>
             <div>
@@ -400,9 +400,9 @@ const PasswordInputField = ({
 const backdropStyle = {
   position: "fixed",
   inset: 0,
-  backgroundColor: "rgba(0, 0, 0, 0.78)",
-  backdropFilter: "blur(8px)",
-  WebkitBackdropFilter: "blur(8px)",
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   zIndex: 100020,
   display: "flex",
   justifyContent: "center",
@@ -412,11 +412,11 @@ const backdropStyle = {
 const cardStyle = {
   width: "100%",
   maxWidth: "430px",
-  backgroundColor: "#18181b",
-  borderRadius: "20px",
+  backgroundColor: "#0e0f13",
+  borderRadius: "24px",
   border: "1px solid rgba(255, 255, 255, 0.08)",
-  padding: "18px",
-  boxShadow: "0 24px 70px rgba(0, 0, 0, 0.85)",
+  padding: "22px",
+  boxShadow: "0 12px 34px rgba(0, 0, 0, 0.34)",
   color: "#f4f4f5",
   height: "fit-content"
 };
@@ -430,10 +430,11 @@ const headerStyle = {
 };
 
 const headerIconBadgeStyle = {
-  width: "38px",
-  height: "38px",
-  borderRadius: "11px",
-  backgroundColor: "#27272a",
+  width: "40px",
+  height: "40px",
+  borderRadius: "50%",
+  backgroundColor: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -442,8 +443,10 @@ const headerIconBadgeStyle = {
 
 const titleStyle = {
   margin: 0,
-  fontSize: "17px",
+  fontFamily: "inherit",
+  fontSize: "18px",
   fontWeight: "700",
+  letterSpacing: "-0.02em",
   color: "#f4f4f5"
 };
 
@@ -452,7 +455,7 @@ const closeBtnStyle = {
   height: "48px",
   marginTop: "-8px",
   marginRight: "-8px",
-  borderRadius: "12px",
+  borderRadius: "50%",
   border: "none",
   background: "transparent",
   display: "flex",
@@ -472,19 +475,19 @@ const labelStyle = {
   display: "flex",
   flexDirection: "column",
   gap: "7px",
-  fontSize: "13px",
+  fontSize: "12.5px",
   fontWeight: "600",
-  color: "#d4d4d8"
+  color: "#d1d5db"
 };
 
 const inputShellStyle = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  backgroundColor: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.07)",
-  borderRadius: "12px",
-  padding: "0 12px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "0 16px",
   minHeight: "48px"
 };
 
@@ -523,7 +526,7 @@ const feedbackRowStyle = {
 const hintParagraphStyle = {
   margin: 0,
   fontSize: "12.5px",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   lineHeight: "1.45"
 };
 
@@ -531,10 +534,10 @@ const errorBannerStyle = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  padding: "10px 12px",
-  borderRadius: "12px",
+  padding: "11px 14px",
+  borderRadius: "14px",
   backgroundColor: "rgba(244, 63, 94, 0.14)",
-  border: "1px solid rgba(244, 63, 94, 0.35)",
+  border: "none",
   color: "#fda4af",
   fontSize: "13px",
   fontWeight: "600",
@@ -542,10 +545,11 @@ const errorBannerStyle = {
 };
 
 const infoBannerStyle = {
-  padding: "10px 12px",
-  borderRadius: "12px",
-  backgroundColor: "rgba(255, 255, 255, 0.05)",
-  color: "#d4d4d8",
+  padding: "11px 14px",
+  borderRadius: "14px",
+  backgroundColor: "#14161b",
+  border: "none",
+  color: "#d1d5db",
   fontSize: "12.5px",
   lineHeight: "1.45"
 };
@@ -558,11 +562,11 @@ const footerActionsStyle = {
 
 const secondaryBtnStyle = {
   flex: 1,
-  height: "46px",
-  borderRadius: "12px",
+  height: "48px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#27272a",
-  color: "#f4f4f5",
+  backgroundColor: "#16181e",
+  color: "#e5e7eb",
   fontSize: "14.5px",
   fontWeight: "600",
   cursor: "pointer"
@@ -570,11 +574,11 @@ const secondaryBtnStyle = {
 
 const primaryBtnStyle = {
   flex: 1.35,
-  height: "46px",
-  borderRadius: "12px",
+  height: "48px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#e4e4e7",
-  color: "#09090b",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   fontSize: "14.5px",
   fontWeight: "700"
 };

@@ -15,6 +15,7 @@ import {
   X
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
+import { AtelierCrest, AtelierWordmark } from "./AtelierIdentity";
 import NativeSelectSheet from "./NativeSelectSheet";
 import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
@@ -45,9 +46,9 @@ const AuthField = ({
   const [isFocused, setIsFocused] = useState(false);
   const active = isFocused || Boolean(prefix) || (value !== undefined && String(value).length > 0);
 
-  let borderColor = "rgba(255, 255, 255, 0.1)";
+  let borderColor = "rgba(255, 255, 255, 0.085)";
   if (statusColor) borderColor = statusColor;
-  else if (isFocused) borderColor = "rgba(255, 255, 255, 0.42)";
+  else if (isFocused) borderColor = "rgba(243, 244, 246, 0.25)";
 
   return (
     <div style={{ position: "relative", width: "100%" }}>
@@ -57,8 +58,9 @@ const AuthField = ({
           left: "16px",
           top: active ? "9px" : "50%",
           transform: active ? "none" : "translateY(-50%)",
-          fontSize: active ? "11.5px" : "15px",
-          color: active ? (isFocused ? "#e4e4e7" : "#a1a1aa") : "#71717a",
+          fontSize: active ? "11px" : "14.5px",
+          letterSpacing: active ? "0.02em" : "0",
+          color: active ? (isFocused ? "#e5e7eb" : "#8e929c") : "#6b7280",
           fontWeight: active ? "600" : "500",
           pointerEvents: "none",
           transition: "all 0.18s cubic-bezier(0.22, 1, 0.36, 1)"
@@ -73,20 +75,20 @@ const AuthField = ({
           alignItems: "center",
           width: "100%",
           minHeight: "56px",
-          backgroundColor: isFocused ? "#202024" : "#18181b",
-          border: `1.5px solid ${borderColor}`,
-          borderRadius: "14px",
+          backgroundColor: isFocused ? "#1b1e26" : "#14161b",
+          border: statusColor ? `1px solid ${statusColor}` : "none",
+          borderRadius: "18px",
           padding: rightIcon ? "22px 48px 8px 16px" : "22px 16px 8px 16px",
           boxSizing: "border-box",
-          transition: "border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease",
-          boxShadow: isFocused && !statusColor ? "0 0 0 3px rgba(255, 255, 255, 0.08)" : "none"
+          transition: "background-color 0.2s ease, box-shadow 0.2s ease",
+          boxShadow: "none"
         }}
       >
         {prefix && (
           <span
             style={{
-              color: "#71717a",
-              fontWeight: "700",
+              color: "#8a877f",
+              fontWeight: "600",
               fontSize: "15.5px",
               marginRight: "4px",
               lineHeight: 1.2
@@ -107,8 +109,8 @@ const AuthField = ({
             background: "transparent",
             border: "none",
             outline: "none",
-            color: "#f4f4f5",
-            fontSize: "15.5px",
+            color: "var(--atelier-ivory, #f2efe9)",
+            fontSize: "15px",
             fontWeight: "500",
             padding: 0,
             lineHeight: 1.3
@@ -412,7 +414,7 @@ export default function AuthForm({
               style={navIconBtnStyle}
               aria-label="Back"
             >
-              <ArrowLeft size={21} strokeWidth={2.2} color="#f4f4f5" />
+              <ArrowLeft size={19} strokeWidth={1.6} color="var(--atelier-ivory, #f2efe9)" />
             </button>
           )}
         </div>
@@ -428,13 +430,13 @@ export default function AuthForm({
                     ...progressSegmentStyle,
                     backgroundColor:
                       idx <= onboardingStepIndex
-                        ? "#f4f4f5"
-                        : "rgba(255, 255, 255, 0.14)"
+                        ? "#f3f4f6"
+                        : "rgba(255, 255, 255, 0.12)"
                   }}
                 />
               ))}
             </div>
-            <span style={progressCaptionStyle}>Step {onboardingStepIndex} of 3</span>
+            <span className="nhm-tabular" style={progressCaptionStyle}>STEP 0{onboardingStepIndex} / 03</span>
           </div>
         )}
 
@@ -446,7 +448,7 @@ export default function AuthForm({
             style={navIconBtnStyle}
             aria-label="Close"
           >
-            <X size={20} strokeWidth={2.2} color="#e4e4e7" />
+            <X size={18} strokeWidth={1.75} color="#f4f4f5" />
           </button>
         </div>
       </div>
@@ -461,14 +463,14 @@ export default function AuthForm({
         <div
           style={{
             ...authCardStyle,
-            backgroundColor: isDesktop ? "rgba(20, 20, 23, 0.88)" : "transparent",
-            backdropFilter: isDesktop ? "blur(24px)" : "none",
-            WebkitBackdropFilter: isDesktop ? "blur(24px)" : "none",
+            backgroundColor: isDesktop ? "rgba(14, 15, 19, 0.94)" : "transparent",
+            backdropFilter: isDesktop ? "blur(12px)" : "none",
+            WebkitBackdropFilter: isDesktop ? "blur(12px)" : "none",
             border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-            borderRadius: isDesktop ? "26px" : "0",
-            padding: isDesktop ? "36px 34px 32px" : "12px 24px 32px",
+            borderRadius: isDesktop ? "24px" : "0",
+            padding: isDesktop ? "38px 34px 32px" : "12px 24px 32px",
             margin: isDesktop ? "auto 0" : "8px 0 auto",
-            boxShadow: isDesktop ? "0 24px 70px rgba(0, 0, 0, 0.72)" : "none"
+            boxShadow: isDesktop ? "0 12px 36px rgba(0, 0, 0, 0.36)" : "none"
           }}
         >
           {/* VIEW 0: AIRY WELCOME ONBOARDING SCREEN */}
@@ -478,38 +480,26 @@ export default function AuthForm({
               style={{ ...viewStackStyle, animation: "nhmAuthFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1)" }}
             >
               <div style={welcomeHeroStyle}>
-                {!logoFailed && (
-                  <div style={brandIconBadgeStyle}>
-                    <img
-                      src="/logo-192.png"
-                      alt={brandName}
-                      onError={() => setLogoFailed(true)}
-                      style={{
-                        width: "34px",
-                        height: "34px",
-                        borderRadius: "10px",
-                        objectFit: "cover"
-                      }}
-                    />
-                  </div>
-                )}
-                <h1 style={heroTitleStyle}>{brandName}</h1>
+                <div style={brandIconBadgeStyle}>
+                  <AtelierCrest size={26} />
+                </div>
+                <AtelierWordmark variant="desktop" showCrest={false} style={{ justifyContent: "center" }} />
                 <p style={heroSubtitleStyle}>
-                  Discover fresh clips, follow favorite creators, and unlock private VIP communities.
+                  Discover intimate drops, follow creators, and enter private VIP collections.
                 </p>
 
-                {/* Minimalist Value Highlights (Clean monochrome rows, tons of breathing room) */}
+                {/* Minimalist Value Highlights */}
                 <div style={highlightPillsRowStyle}>
                   <span style={highlightChipStyle}>
-                    <Play size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <Play size={12} strokeWidth={1.75} color="#e5e7eb" />
                     <span>Short feeds</span>
                   </span>
                   <span style={highlightChipStyle}>
-                    <MessageCircle size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <MessageCircle size={12} strokeWidth={1.75} color="#e5e7eb" />
                     <span>Creator DMs</span>
                   </span>
                   <span style={highlightChipStyle}>
-                    <Lock size={13} strokeWidth={2.2} color="#d4d4d8" />
+                    <Lock size={12} strokeWidth={1.75} color="#e5e7eb" />
                     <span>VIP drops</span>
                   </span>
                 </div>
@@ -577,15 +567,12 @@ export default function AuthForm({
                   onClick={() => setAccountType("member")}
                   style={{
                     ...choiceCardStyle,
-                    backgroundColor: accountType === "member" ? "#222227" : "#161619",
-                    borderColor:
-                      accountType === "member"
-                        ? "#f4f4f5"
-                        : "rgba(255, 255, 255, 0.08)"
+                    backgroundColor: accountType === "member" ? "#1b1f29" : "#111215",
+                    borderColor: "transparent"
                   }}
                 >
                   <div style={choiceIconCircleStyle}>
-                    <Compass size={20} strokeWidth={2.1} color="#f4f4f5" />
+                    <Compass size={19} strokeWidth={1.7} color={accountType === "member" ? "#ffffff" : "#9ca3af"} />
                   </div>
                   <div style={{ flex: 1, textAlign: "left" }}>
                     <div style={choiceTitleStyle}>Explore &amp; Watch</div>
@@ -596,13 +583,13 @@ export default function AuthForm({
                   <div
                     style={{
                       ...choiceRadioStyle,
-                      backgroundColor: accountType === "member" ? "#f4f4f5" : "transparent",
+                      backgroundColor: accountType === "member" ? "#f3f4f6" : "transparent",
                       borderColor:
-                        accountType === "member" ? "#f4f4f5" : "rgba(255, 255, 255, 0.25)"
+                        accountType === "member" ? "#f3f4f6" : "rgba(255, 255, 255, 0.22)"
                     }}
                   >
                     {accountType === "member" && (
-                      <Check size={13} strokeWidth={3} color="#09090b" />
+                      <Check size={12} strokeWidth={2.8} color="#0a0b0d" />
                     )}
                   </div>
                 </button>
@@ -613,15 +600,12 @@ export default function AuthForm({
                   onClick={() => setAccountType("creator")}
                   style={{
                     ...choiceCardStyle,
-                    backgroundColor: accountType === "creator" ? "#222227" : "#161619",
-                    borderColor:
-                      accountType === "creator"
-                        ? "#f4f4f5"
-                        : "rgba(255, 255, 255, 0.08)"
+                    backgroundColor: accountType === "creator" ? "#1b1f29" : "#111215",
+                    borderColor: "transparent"
                   }}
                 >
                   <div style={choiceIconCircleStyle}>
-                    <Sparkles size={20} strokeWidth={2.1} color="#f4f4f5" />
+                    <Sparkles size={19} strokeWidth={1.7} color={accountType === "creator" ? "#ffffff" : "#9ca3af"} />
                   </div>
                   <div style={{ flex: 1, textAlign: "left" }}>
                     <div style={choiceTitleStyle}>Publish as a Creator</div>
@@ -632,13 +616,13 @@ export default function AuthForm({
                   <div
                     style={{
                       ...choiceRadioStyle,
-                      backgroundColor: accountType === "creator" ? "#f4f4f5" : "transparent",
+                      backgroundColor: accountType === "creator" ? "#f3f4f6" : "transparent",
                       borderColor:
-                        accountType === "creator" ? "#f4f4f5" : "rgba(255, 255, 255, 0.25)"
+                        accountType === "creator" ? "#f3f4f6" : "rgba(255, 255, 255, 0.22)"
                     }}
                   >
                     {accountType === "creator" && (
-                      <Check size={13} strokeWidth={3} color="#09090b" />
+                      <Check size={12} strokeWidth={2.8} color="#0a0b0d" />
                     )}
                   </div>
                 </button>
@@ -834,11 +818,11 @@ export default function AuthForm({
                       options={CREATOR_CATEGORIES}
                       triggerStyle={{
                         width: "100%",
-                        background: "#18181b",
-                        border: "1.5px solid rgba(255, 255, 255, 0.1)",
+                        background: "#111114",
+                        border: "1px solid rgba(255, 255, 255, 0.085)",
                         borderRadius: "14px",
                         padding: "11px 16px",
-                        color: "#f4f4f5",
+                        color: "var(--atelier-ivory, #f2efe9)",
                         fontSize: "15px",
                         boxSizing: "border-box"
                       }}
@@ -1004,7 +988,7 @@ const backdropContainerStyle = {
   inset: 0,
   width: "100%",
   height: "100dvh",
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   zIndex: 1000050,
   display: "flex",
   flexDirection: "column",
@@ -1016,7 +1000,7 @@ const ambientSheenStyle = {
   inset: 0,
   pointerEvents: "none",
   background:
-    "radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 255, 255, 0.055) 0%, transparent 68%)",
+    "radial-gradient(ellipse 75% 42% at 50% -10%, rgba(255, 255, 255, 0.04) 0%, transparent 68%)",
   zIndex: 0
 };
 
@@ -1043,8 +1027,8 @@ const navIconBtnStyle = {
   width: "44px",
   height: "44px",
   borderRadius: "50%",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  backgroundColor: "rgba(255, 255, 255, 0.05)",
+  border: "none",
+  backgroundColor: "#16181e",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -1068,16 +1052,17 @@ const progressTrackRowStyle = {
 
 const progressSegmentStyle = {
   flex: 1,
-  height: "3px",
+  height: "2px",
   borderRadius: "999px",
   transition: "background-color 0.25s ease"
 };
 
 const progressCaptionStyle = {
-  fontSize: "11px",
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: "10px",
   fontWeight: "600",
-  color: "#71717a",
-  letterSpacing: "0.02em"
+  color: "var(--atelier-muted, #8a877f)",
+  letterSpacing: "0.1em"
 };
 
 const scrollShellStyle = {
@@ -1116,32 +1101,33 @@ const welcomeHeroStyle = {
 };
 
 const brandIconBadgeStyle = {
-  width: "56px",
-  height: "56px",
+  width: "54px",
+  height: "54px",
   borderRadius: "16px",
-  backgroundColor: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+  backgroundColor: "#111114",
+  border: "1px solid rgba(230, 213, 184, 0.24)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   marginBottom: "18px",
-  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.45)"
+  boxShadow: "0 12px 32px rgba(0, 0, 0, 0.55)"
 };
 
 const heroTitleStyle = {
   margin: 0,
-  fontSize: "26px",
-  fontWeight: "800",
+  fontFamily: "inherit",
+  fontSize: "24px",
+  fontWeight: "700",
   letterSpacing: "-0.025em",
-  color: "#ffffff"
+  color: "#f4f4f5"
 };
 
 const heroSubtitleStyle = {
   margin: "10px 0 0",
-  fontSize: "14.5px",
-  color: "#a1a1aa",
-  lineHeight: "1.5",
-  maxWidth: "320px"
+  fontSize: "14px",
+  color: "#9ca3af",
+  lineHeight: "1.55",
+  maxWidth: "310px"
 };
 
 const highlightPillsRowStyle = {
@@ -1156,12 +1142,12 @@ const highlightChipStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  padding: "7px 12px",
-  borderRadius: "999px",
-  backgroundColor: "rgba(255, 255, 255, 0.045)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#d4d4d8",
-  fontSize: "12.5px",
+  padding: "7px 13px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
+  border: "none",
+  color: "#e5e7eb",
+  fontSize: "12px",
   fontWeight: "500"
 };
 
@@ -1176,29 +1162,31 @@ const roleBadgeTagStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  padding: "5px 11px",
-  borderRadius: "999px",
-  backgroundColor: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  color: "#d4d4d8",
-  fontSize: "12px",
+  padding: "5px 12px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
+  border: "none",
+  color: "#e5e7eb",
+  fontSize: "11.5px",
   fontWeight: "600",
+  letterSpacing: "0.02em",
   marginBottom: "12px"
 };
 
 const stepTitleStyle = {
   margin: 0,
+  fontFamily: "inherit",
   fontSize: "24px",
-  fontWeight: "800",
-  letterSpacing: "-0.02em",
-  color: "#ffffff"
+  fontWeight: "700",
+  letterSpacing: "-0.025em",
+  color: "#f4f4f5"
 };
 
 const stepSubtitleStyle = {
   margin: "8px 0 0",
-  fontSize: "14px",
-  color: "#a1a1aa",
-  lineHeight: "1.5"
+  fontSize: "13.5px",
+  color: "#9ca3af",
+  lineHeight: "1.55"
 };
 
 const choiceCardStyle = {
@@ -1206,18 +1194,19 @@ const choiceCardStyle = {
   display: "flex",
   alignItems: "center",
   gap: "14px",
-  padding: "18px 16px",
-  borderRadius: "16px",
-  border: "1.5px solid",
+  padding: "17px 16px",
+  borderRadius: "20px",
+  border: "none",
   cursor: "pointer",
-  transition: "all 0.18s ease"
+  transition: "all 0.2s ease"
 };
 
 const choiceIconCircleStyle = {
-  width: "42px",
-  height: "42px",
+  width: "40px",
+  height: "40px",
   borderRadius: "12px",
-  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  backgroundColor: "rgba(255, 255, 255, 0.035)",
+  border: "1px solid rgba(255, 255, 255, 0.07)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -1321,29 +1310,29 @@ const strengthDotStyle = {
 
 const primaryCtaBtnStyle = {
   width: "100%",
-  height: "52px",
-  borderRadius: "14px",
+  height: "50px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#f4f4f5",
-  color: "#09090b",
-  fontSize: "15px",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
+  fontSize: "14.5px",
   fontWeight: "700",
+  letterSpacing: "-0.01em",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  cursor: "pointer",
-  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.35)"
+  cursor: "pointer"
 };
 
 const secondaryCtaBtnStyle = {
   width: "100%",
   height: "48px",
-  borderRadius: "14px",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
-  color: "#e4e4e7",
-  fontSize: "14px",
+  borderRadius: "9999px",
+  border: "none",
+  backgroundColor: "#16181e",
+  color: "#e5e7eb",
+  fontSize: "13.5px",
   fontWeight: "600",
   cursor: "pointer"
 };
@@ -1360,7 +1349,7 @@ const inlineLightLinkStyle = {
   padding: 0,
   color: "#f4f4f5",
   fontSize: "13.5px",
-  fontWeight: "700",
+  fontWeight: "600",
   textDecoration: "underline",
   textUnderlineOffset: "3px",
   cursor: "pointer"

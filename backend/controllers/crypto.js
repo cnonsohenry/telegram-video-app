@@ -1,6 +1,9 @@
 import axios from "axios";
 import crypto from "crypto";
 import crmService from "../services/crmService.js";
+import { findStarBundleByAmountOrId, creditUserStars, STARS_PER_USD, MIN_STAR_DEPOSIT, MIN_STAR_DEPOSIT_USD } from "../stars.js";
+import { createNotification } from "../notifications.js";
+import { recordServerBehaviorEvent } from "../behaviorAnalytics.js";
 
 // ==========================================
 // 1. GENERATE CRYPTO WALLET ADDRESS
@@ -15,18 +18,32 @@ export const createCryptoPayment = async (req, res, pool) => {
       crypto_currency, 
       payment_type = 'premium', 
       creator_username, 
-      message 
+      message,
+      bundle_id,
+      stars_amount
     } = req.body; 
 
     if (!app_user_id) {
       return res.status(401).json({ success: false, error: "Authentication required" });
     }
 
-    if (!amount_usd || !crypto_currency) {
+    if (!crypto_currency || (payment_type !== 'star_topup' && !amount_usd)) {
       return res.status(400).json({ success: false, error: "Missing required fields" });
     }
 
-    const numericAmount = Number(amount_usd);
+    let numericAmount = Number(amount_usd);
+    let starBundle = null;
+    if (payment_type === 'star_topup') {
+      starBundle = findStarBundleByAmountOrId({ bundle_id, stars_amount, amount_usd });
+      if (!starBundle || starBundle.stars < MIN_STAR_DEPOSIT || starBundle.price_usd < MIN_STAR_DEPOSIT_USD || starBundle.price_usd > 2000) {
+        return res.status(400).json({
+          success: false,
+          error: `Minimum Star deposit is ${MIN_STAR_DEPOSIT.toLocaleString()} Stars ($${MIN_STAR_DEPOSIT_USD} USD).`
+        });
+      }
+      numericAmount = Number(starBundle.price_usd);
+    }
+
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       return res.status(400).json({ success: false, error: "Invalid payment amount" });
     }
@@ -35,7 +52,9 @@ export const createCryptoPayment = async (req, res, pool) => {
     let targetCreator = null;
     let orderDescription = `Premium Upgrade for User ${app_user_id}`;
 
-    if (payment_type === 'creator_sub' || payment_type === 'creator_tip') {
+    if (payment_type === 'star_topup') {
+      orderDescription = `Purchase ${starBundle.stars.toLocaleString()} Stars for User ${app_user_id}`;
+    } else if (payment_type === 'creator_sub' || payment_type === 'creator_tip') {
       if (!creator_username) {
         return res.status(400).json({ success: false, error: "Creator username required" });
       }
@@ -75,7 +94,7 @@ export const createCryptoPayment = async (req, res, pool) => {
       if (payment_type === 'creator_sub') {
         orderDescription = `VIP Subscription to @${targetCreator.username} for User ${app_user_id}`;
       } else {
-        orderDescription = `Tip to @${targetCreator.username} from User ${app_user_id}`;
+        orderDescription = `Gift to @${targetCreator.username} from User ${app_user_id}`;
       }
     } else {
       // Platform VIP subscription
@@ -92,6 +111,8 @@ export const createCryptoPayment = async (req, res, pool) => {
     // 1. Log the transaction in your database with metadata and creator link
     const metadata = {
       payment_type,
+      stars: starBundle?.stars || null,
+      bundle_id: starBundle?.id || null,
       creator_username: targetCreator?.username || null,
       creator_display_name: targetCreator?.display_name || null,
       message: message ? String(message).trim().slice(0, 300) : "",
@@ -130,6 +151,17 @@ export const createCryptoPayment = async (req, res, pool) => {
       `UPDATE transactions SET metadata = $1 WHERE id = $2`,
       [JSON.stringify(metadata), orderId]
     );
+
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: app_user_id,
+      eventType: "checkout_start",
+      targetType: payment_type,
+      targetId: bundle_id || creator_username || String(numericAmount),
+      category: `crypto_${String(crypto_currency || "coin").toLowerCase()}`,
+      valueNum: numericAmount,
+      metadata: { order_id: orderId, payment_type }
+    });
 
     // 3. Send the Wallet Address and Exact Crypto Amount back to React
     return res.json({
@@ -184,15 +216,33 @@ export const fulfillCryptoOrder = async (pool, orderId) => {
 
     await client.query(`UPDATE transactions SET status = 'APPROVED' WHERE id = $1`, [orderId]);
     const txType = tx.transaction_type || 'premium';
+    let creditedStars = 0;
 
-    if (txType === 'creator_sub' && tx.creator_id) {
-      // Activate creator VIP subscription for 30 days
+    if (txType === 'star_topup') {
+      const starsToCredit = Math.round(
+        Number(tx.metadata?.stars || Math.round(Number(tx.expected_amount || 0) * STARS_PER_USD))
+      );
+      if (starsToCredit > 0) {
+        await creditUserStars(client, {
+          userId: tx.app_user_id,
+          stars: starsToCredit,
+          txType: "topup_crypto",
+          title: `Purchased ${starsToCredit.toLocaleString()} Stars (Crypto)`,
+          referenceId: String(orderId),
+          usdEquivalent: Number(tx.expected_amount || 0),
+          metadata: { order_id: orderId, bundle_id: tx.metadata?.bundle_id || null }
+        });
+        creditedStars = starsToCredit;
+      }
+      console.log(`✅ User ${tx.app_user_id} topped up +${starsToCredit} ⭐ via Crypto ($${tx.expected_amount})!`);
+    } else if (txType === 'creator_sub' && tx.creator_id) {
+      const starsPaid = Math.round(Number(tx.expected_amount || 0) * STARS_PER_USD);
       await client.query(
-        `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, status, expires_at)
-         VALUES ($1, $2, $3, 'active', NOW() + INTERVAL '30 days')
+        `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
+         VALUES ($1, $2, $3, $4, 'active', NOW() + INTERVAL '30 days')
          ON CONFLICT (subscriber_id, creator_id)
-         DO UPDATE SET status = 'active', amount_paid = $3, expires_at = NOW() + INTERVAL '30 days'`,
-        [tx.app_user_id, tx.creator_id, tx.expected_amount]
+         DO UPDATE SET status = 'active', amount_paid = $3, stars_paid = $4, expires_at = NOW() + INTERVAL '30 days'`,
+        [tx.app_user_id, tx.creator_id, tx.expected_amount, starsPaid]
       );
       await client.query(
         `INSERT INTO creator_follows (follower_id, creator_id)
@@ -202,14 +252,24 @@ export const fulfillCryptoOrder = async (pool, orderId) => {
       ).catch(() => {});
       console.log(`✅ User ${tx.app_user_id} subscribed to Creator ID ${tx.creator_id} via Crypto ($${tx.expected_amount})!`);
     } else if (txType === 'creator_tip' && tx.creator_id) {
-      // Record creator tip
       const tipMsg = tx.metadata?.message || "";
+      const starsEquivalent = Math.round(Number(tx.expected_amount || 0) * STARS_PER_USD);
       await client.query(
-        `INSERT INTO creator_tips (sender_id, creator_id, amount, message)
-         VALUES ($1, $2, $3, $4)`,
-        [tx.app_user_id, tx.creator_id, tx.expected_amount, tipMsg]
+        `INSERT INTO creator_tips (sender_id, creator_id, amount, stars_amount, usd_value, gift_id, gift_name, gift_emoji, message)
+         VALUES ($1, $2, $3, $4, $5, 'rose', 'Crypto Fan Gift', '🌹', $6)`,
+        [tx.app_user_id, tx.creator_id, starsEquivalent, starsEquivalent, tx.expected_amount, tipMsg]
       );
-      console.log(`✅ User ${tx.app_user_id} tipped Creator ID ${tx.creator_id} ($${tx.expected_amount}) via Crypto!`);
+      await creditUserStars(client, {
+        userId: tx.creator_id,
+        stars: starsEquivalent,
+        txType: "gift_received",
+        title: `Received ${starsEquivalent.toLocaleString()} ⭐ Gift via Crypto`,
+        counterpartyId: tx.app_user_id,
+        usdEquivalent: Number(tx.expected_amount || 0),
+        countAsEarned: true,
+        metadata: { order_id: orderId }
+      }).catch(() => {});
+      console.log(`✅ User ${tx.app_user_id} sent Gift to Creator ID ${tx.creator_id} ($${tx.expected_amount}) via Crypto!`);
     } else {
       // Platform VIP Upgrade
       await client.query(`UPDATE app_users SET is_premium = TRUE WHERE id = $1`, [tx.app_user_id]);
@@ -218,12 +278,13 @@ export const fulfillCryptoOrder = async (pool, orderId) => {
           "SELECT id FROM app_users WHERE id = 458 OR LOWER(username) = 'naijaxxx' LIMIT 1"
         );
         if (mainCreator.rows.length > 0) {
+          const starsPaid = Math.round(Number(tx.expected_amount || 0) * STARS_PER_USD);
           await client.query(
-            `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, status, expires_at)
-             VALUES ($1, $2, $3, 'active', NOW() + INTERVAL '30 days')
+            `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
+             VALUES ($1, $2, $3, $4, 'active', NOW() + INTERVAL '30 days')
              ON CONFLICT (subscriber_id, creator_id) DO UPDATE
-             SET status = 'active', amount_paid = $3, expires_at = NOW() + INTERVAL '30 days'`,
-            [tx.app_user_id, mainCreator.rows[0].id, tx.expected_amount || 0]
+             SET status = 'active', amount_paid = $3, stars_paid = $4, expires_at = NOW() + INTERVAL '30 days'`,
+            [tx.app_user_id, mainCreator.rows[0].id, tx.expected_amount || 0, starsPaid]
           );
         }
       } catch (subErr) {
@@ -233,6 +294,26 @@ export const fulfillCryptoOrder = async (pool, orderId) => {
     }
 
     await client.query('COMMIT');
+
+    recordServerBehaviorEvent(pool, {
+      userId: tx.app_user_id,
+      eventType: "checkout_complete",
+      targetType: txType,
+      targetId: String(orderId),
+      category: "crypto",
+      valueNum: Number(tx.expected_amount || 0),
+      metadata: { order_id: orderId, credited_stars: creditedStars || 0 }
+    });
+
+    if (txType === 'star_topup' && creditedStars > 0) {
+      createNotification(pool, {
+        userId: tx.app_user_id,
+        type: "star_topup",
+        title: `+${creditedStars.toLocaleString()} Stars added ⭐`,
+        body: "Your crypto payment settled and Stars were credited to your wallet.",
+        entityId: String(orderId)
+      }).catch(() => {});
+    }
 
     // 🟢 CRM Integration: Record Deal / Revenue & Update User in Twenty CRM
     (async () => {

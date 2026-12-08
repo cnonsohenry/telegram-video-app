@@ -1,11 +1,26 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { Eye, Sparkles, Trash2, Loader2, Check, Plus, X } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
 import { APP_CONFIG } from "../config";
-import { promptLogin, promptEmailVerification } from "../utils/toast";
+import { dispatchPauseAllMedia, pauseMediaElement } from "../utils/viewer";
+import { promptLogin, promptEmailVerification, showToast } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
-import { isUserAdExempt } from "../utils/subscription";
+import { isSessionAdExempt } from "../utils/subscription";
+import { trackEvent, reportPlaybackError } from "../utils/behaviorTracker";
+import { recoverMediaElementWithR2Fallback, stripMediaQuery, safePlay } from "../utils/mediaFallback";
+
+function getStoryMediaUrl(item) {
+  return item?.video_url || item?.raw_video_url || "";
+}
+
+function isStoryImageItem(item) {
+  if (!item) return false;
+  if (item.media_type === "image") return true;
+  const clean = String(getStoryMediaUrl(item)).split("?")[0].toLowerCase();
+  return /\.(jpe?g|png|webp)$/.test(clean);
+}
 
 function formatStoryTimeAgo(story) {
   if (!story) return "";
@@ -27,7 +42,7 @@ function formatStoryTimeAgo(story) {
   return `${diffDays}d ago`;
 }
 
-export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
+export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIndex = 1000220 }) {
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 768 : false
   );
@@ -45,6 +60,22 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [isAdShowing, setIsAdShowing] = useState(false);
+  const activeSlotRef = useRef(0);
+  const isPausedRef = useRef(false);
+  activeSlotRef.current = activeSlot;
+  isPausedRef.current = isPaused;
+
+  // Owner action sheets & image-slide timer state
+  const [removedStoryIds, setRemovedStoryIds] = useState(() => new Set());
+  const [ownerSheet, setOwnerSheet] = useState(null); // null | "viewers" | "highlight" | "delete"
+  const [viewersLoading, setViewersLoading] = useState(false);
+  const [viewersMap, setViewersMap] = useState({});
+  const [highlightsList, setHighlightsList] = useState([]);
+  const [highlightsLoading, setHighlightsLoading] = useState(false);
+  const [newHighlightTitle, setNewHighlightTitle] = useState("");
+  const [savingHighlight, setSavingHighlight] = useState(false);
+  const [deletingStory, setDeletingStory] = useState(false);
+  const imageElapsedMsRef = useRef(0);
 
   useEffect(() => {
     const handleResize = () => {
@@ -56,34 +87,49 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
 
   const zoneId = APP_CONFIG.ads?.storyInterstitialZoneId || "5968872";
 
-  // Check if current user is exempt from ads (VIP subscriber, creator, admin)
-  const isAdExempt = useMemo(() => {
-    try {
-      const userStr = localStorage.getItem("user");
-      const u = userStr ? JSON.parse(userStr) : null;
-      return isUserAdExempt(u);
-    } catch (_) {
-      return false;
-    }
-  }, []);
+  // Check if current user is exempt from ads (VIP subscriber, creator, admin, email-verified)
+  const isAdExempt = isOpen ? isSessionAdExempt(null) : false;
 
   const pauseTimeoutRef = useRef(null);
   const pointerStartRef = useRef({ time: 0, x: 0, y: 0, isHolding: false });
   const lastNavTimeRef = useRef(0);
 
-  // Normalize list of active stories
+  // Normalize list of active stories (excluding any deleted during this session)
   const storyList = useMemo(() => {
-    if (Array.isArray(stories) && stories.length > 0) return stories;
-    if (story) return [story];
-    return [];
-  }, [stories, story]);
+    const raw = Array.isArray(stories) && stories.length > 0 ? stories : (story ? [story] : []);
+    return raw.filter((s) => s && !removedStoryIds.has(s.id));
+  }, [stories, story, removedStoryIds]);
 
-  const currentStory = storyList[currentIndex] || story;
+  const safeIndex = Math.min(currentIndex, Math.max(0, storyList.length - 1));
+  const currentStory = storyList[safeIndex] || null;
+  const isImageStory = isStoryImageItem(currentStory);
+
+  const isOwner = useMemo(() => {
+    if (!isOpen || !currentStory) return false;
+    try {
+      const u = JSON.parse(localStorage.getItem("user") || "null");
+      if (!u) return false;
+      if (u.role === "admin") return true;
+      if (u.id && currentStory.creator_id && Number(u.id) === Number(currentStory.creator_id)) return true;
+      const targetUname = String(creator?.username || currentStory.username || "").replace(/^@/, "").toLowerCase();
+      if (u.username && targetUname && String(u.username).toLowerCase() === targetUname) return true;
+    } catch (_) {}
+    return false;
+  }, [isOpen, currentStory, creator?.username]);
 
   // Helper to retrieve the currently active video DOM element
   const getActiveVideo = useCallback(() => {
     return activeSlot === 0 ? videoRef0.current : videoRef1.current;
   }, [activeSlot]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setRemovedStoryIds(new Set());
+      setOwnerSheet(null);
+      setNewHighlightTitle("");
+      setIsPaused(false);
+    }
+  }, [isOpen]);
 
   // Enforce authentication & email verification: Only verified users can view stories
   useEffect(() => {
@@ -109,20 +155,24 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   // 🟢 Pause background feed videos when story modal is open, resume when closed
   useEffect(() => {
     if (isOpen) {
-      document.querySelectorAll("video").forEach((el) => {
-        if (el !== videoRef0.current && el !== videoRef1.current) {
-          try { el.pause(); } catch (_) {}
-        }
+      dispatchPauseAllMedia({
+        except: "story",
+        exceptElements: [videoRef0.current, videoRef1.current]
       });
       window.dispatchEvent(new CustomEvent("pauseMainVideo"));
     }
+
+    const handleGlobalPause = (e) => {
+      if (e?.detail?.except === "story") return;
+      pauseMediaElement(videoRef0.current);
+      pauseMediaElement(videoRef1.current);
+    };
+    window.addEventListener("pauseAllMedia", handleGlobalPause);
+
     return () => {
-      if (videoRef0.current) {
-        try { videoRef0.current.pause(); videoRef0.current.currentTime = 0; } catch (_) {}
-      }
-      if (videoRef1.current) {
-        try { videoRef1.current.pause(); videoRef1.current.currentTime = 0; } catch (_) {}
-      }
+      window.removeEventListener("pauseAllMedia", handleGlobalPause);
+      pauseMediaElement(videoRef0.current, { detach: true, resetTime: true });
+      pauseMediaElement(videoRef1.current, { detach: true, resetTime: true });
       window.dispatchEvent(new CustomEvent("resumeMainVideo"));
     };
   }, [isOpen]);
@@ -172,7 +222,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
       setIsAdShowing(false);
       const activeVid = getActiveVideo();
       if (activeVid) {
-        activeVid.play().catch(() => {});
+        safePlay(activeVid);
       }
     };
 
@@ -250,51 +300,115 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
     };
   }, [isOpen, isAdExempt, zoneId, getActiveVideo]);
 
-  // Initialize Dual-Player on open: Slot 0 plays current, Slot 1 pre-buffers next
-  useEffect(() => {
-    if (isOpen && storyList.length > 0) {
-      let initIdx = 0;
-      if (story?.id) {
-        const found = storyList.findIndex((s) => s.id === story.id);
-        if (found !== -1) initIdx = found;
-      } else {
-        const unviewedIdx = storyList.findIndex((s) => !s.has_viewed);
-        if (unviewedIdx !== -1) initIdx = unviewedIdx;
-      }
-
-      setCurrentIndex(initIdx);
-      setActiveSlot(0);
-      setProgress(0);
-      setIsPaused(false);
-      setIsVideoReady(false);
-
-      const currentStoryObj = storyList[initIdx];
-      const currentUrl = currentStoryObj?.video_url || currentStoryObj?.raw_video_url;
-
-      const nextStoryObj = storyList[initIdx + 1];
-      const nextUrl = nextStoryObj?.video_url || nextStoryObj?.raw_video_url;
-
-      if (videoRef0.current && currentUrl) {
-        videoRef0.current.src = currentUrl;
-        videoRef0.current.currentTime = 0;
-        videoRef0.current.play().catch(() => {});
-      }
-
-      if (videoRef1.current) {
-        if (nextUrl) {
-          videoRef1.current.src = nextUrl;
-          videoRef1.current.preload = "auto";
-          videoRef1.current.load();
-        } else {
-          videoRef1.current.removeAttribute("src");
+  const loadSlotMedia = useCallback((videoEl, storyObj, autoPlay = false) => {
+    if (!videoEl) return;
+    const url = getStoryMediaUrl(storyObj);
+    if (!url || isStoryImageItem(storyObj)) {
+      try {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        if (videoEl.dataset?.r2FallbackAttemptedFor) {
+          delete videoEl.dataset.r2FallbackAttemptedFor;
         }
-      }
+        videoEl.load();
+      } catch (_) {}
+      return;
     }
-  }, [isOpen, story?.id, storyList]);
+    if (videoEl.src !== url && !videoEl.src.endsWith(url)) {
+      if (videoEl.dataset?.r2FallbackAttemptedFor) {
+        delete videoEl.dataset.r2FallbackAttemptedFor;
+      }
+      videoEl.src = url;
+    }
+    videoEl.currentTime = 0;
+    if (autoPlay) {
+      safePlay(videoEl);
+    } else {
+      videoEl.preload = "auto";
+      videoEl.load();
+    }
+  }, []);
+
+  const handleStoryVideoError = useCallback(async (slotIdx, e) => {
+    const videoEl = e.currentTarget;
+    const errCode = videoEl?.error?.code;
+    const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || "";
+    if (!currentSrc || Number(errCode) === 1) return;
+
+    const storySnapId = activeSlotRef.current === slotIdx ? currentStory?.id : null;
+    const recovered = await recoverMediaElementWithR2Fallback({
+      element: videoEl,
+      currentUrl: currentSrc,
+      onRecovered: (signedUrl, cleanFailed) => {
+        const liveSrc = stripMediaQuery(videoEl.currentSrc || videoEl.getAttribute?.("src") || "");
+        if (liveSrc && liveSrc !== cleanFailed) return;
+        videoEl.src = signedUrl;
+        videoEl.load();
+        if (activeSlotRef.current === slotIdx && !isPausedRef.current) {
+          safePlay(videoEl);
+        }
+      },
+    });
+    if (recovered) return;
+
+    if (activeSlotRef.current === slotIdx) {
+      reportPlaybackError({
+        component: "StoryPlayerModal",
+        targetType: "story",
+        targetId: storySnapId || currentStory?.id,
+        videoEl,
+      });
+    }
+  }, [currentStory?.id]);
+
+  // Initialize Dual-Player on open: Slot 0 plays current, Slot 1 pre-buffers next
+  const initListRef = useRef(null);
+  useEffect(() => {
+    if (!isOpen) {
+      initListRef.current = null;
+      return;
+    }
+    if (storyList.length === 0) return;
+    // Only re-initialize slide index on open or when incoming props change (not on local slide removal)
+    const propKey = `${story?.id || ""}:${stories?.length || 0}`;
+    if (initListRef.current === propKey) return;
+    initListRef.current = propKey;
+
+    let initIdx = 0;
+    if (story?.id) {
+      const found = storyList.findIndex((s) => s.id === story.id);
+      if (found !== -1) initIdx = found;
+    } else {
+      const unviewedIdx = storyList.findIndex((s) => !s.has_viewed);
+      if (unviewedIdx !== -1) initIdx = unviewedIdx;
+    }
+
+    setCurrentIndex(initIdx);
+    setActiveSlot(0);
+    setProgress(0);
+    imageElapsedMsRef.current = 0;
+    setIsPaused(false);
+    setIsVideoReady(false);
+
+    const currentStoryObj = storyList[initIdx];
+    const nextStoryObj = storyList[initIdx + 1];
+    loadSlotMedia(videoRef0.current, currentStoryObj, true);
+    loadSlotMedia(videoRef1.current, nextStoryObj, false);
+  }, [isOpen, story?.id, stories?.length, storyList, loadSlotMedia]);
 
   // Record story view when player is open and currentStory is loaded
   useEffect(() => {
     if (!isOpen || !currentStory) return;
+    const uname = creator?.username || currentStory?.username;
+    if (uname && currentStory.id) {
+      trackEvent("story_slide_view", {
+        target_type: "story",
+        target_id: String(currentStory.id),
+        category: uname,
+        metadata: { story_index: currentIndex, creator_username: uname },
+        dedupMs: 1200
+      });
+    }
     const token = localStorage.getItem("token");
     if (!token) return;
 
@@ -327,6 +441,14 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           })
         );
 
+        trackEvent("story_slide_view", {
+          target_type: "story",
+          target_id: String(currentStory.id),
+          category: uname,
+          metadata: { story_index: currentIndex, creator_username: uname },
+          dedupMs: 1200
+        });
+
         // Send view record to backend
         await fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(uname)}/story/view`, {
           method: "POST",
@@ -346,7 +468,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
 
   // Video time tracking (filtered strictly to the active slot)
   const handleTimeUpdate = (e, slotId) => {
-    if (isAdShowing) {
+    if (isImageStory) return;
+    if (isAdShowing || ownerSheet) {
       const v = e.currentTarget;
       if (v && !v.paused) {
         try { v.pause(); } catch (_) {}
@@ -364,12 +487,15 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
   // Jump directly to an arbitrary story segment
   const jumpToStory = useCallback(
     (targetIdx) => {
-      if (isAdShowing) return;
-      if (targetIdx === currentIndex) {
-        const activeVid = getActiveVideo();
-        if (activeVid) {
-          activeVid.currentTime = 0;
-          activeVid.play().catch(() => {});
+      if (isAdShowing || ownerSheet) return;
+      if (targetIdx === safeIndex) {
+        imageElapsedMsRef.current = 0;
+        if (!isStoryImageItem(storyList[targetIdx])) {
+          const activeVid = getActiveVideo();
+          if (activeVid) {
+            activeVid.currentTime = 0;
+            safePlay(activeVid);
+          }
         }
         setProgress(0);
         return;
@@ -377,7 +503,6 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
 
       const targetStory = storyList[targetIdx];
       if (!targetStory) return;
-      const targetUrl = targetStory.video_url || targetStory.raw_video_url;
       const newSlot = activeSlot === 0 ? 1 : 0;
 
       const currentVid = activeSlot === 0 ? videoRef0.current : videoRef1.current;
@@ -390,31 +515,17 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         } catch (_) {}
       }
 
-      if (targetVid) {
-        targetVid.src = targetUrl;
-        targetVid.currentTime = 0;
-        targetVid.play().catch(() => {});
-      }
+      loadSlotMedia(targetVid, targetStory, true);
+      loadSlotMedia(currentVid, storyList[targetIdx + 1], false);
 
-      // Preload next upcoming story into the standby slot
-      const nextStory = storyList[targetIdx + 1];
-      if (nextStory && currentVid) {
-        const nextUrl = nextStory.video_url || nextStory.raw_video_url;
-        if (nextUrl) {
-          currentVid.src = nextUrl;
-          currentVid.preload = "auto";
-          currentVid.load();
-        } else {
-          currentVid.removeAttribute("src");
-        }
-      }
-
+      imageElapsedMsRef.current = 0;
       setActiveSlot(newSlot);
       setCurrentIndex(targetIdx);
       setProgress(0);
+      setIsPaused(false);
       setIsVideoReady(true);
     },
-    [currentIndex, storyList, activeSlot, getActiveVideo]
+    [safeIndex, storyList, activeSlot, getActiveVideo, isAdShowing, ownerSheet, loadSlotMedia]
   );
 
   // Debounced, 0ms latency navigation handlers
@@ -425,16 +536,14 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
       lastNavTimeRef.current = now;
 
       if (direction === "next") {
-        if (currentIndex < storyList.length - 1) {
-          const nextIdx = currentIndex + 1;
+        if (safeIndex < storyList.length - 1) {
+          const nextIdx = safeIndex + 1;
           const nextStoryObj = storyList[nextIdx];
-          const nextUrl = nextStoryObj?.video_url || nextStoryObj?.raw_video_url;
           const newSlot = activeSlot === 0 ? 1 : 0;
 
           const currentVideo = activeSlot === 0 ? videoRef0.current : videoRef1.current;
           const upcomingVideo = newSlot === 0 ? videoRef0.current : videoRef1.current;
 
-          // 1. Pause previous video
           if (currentVideo) {
             try {
               currentVideo.pause();
@@ -442,49 +551,30 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             } catch (_) {}
           }
 
-          // 2. Play upcoming video (already pre-loaded into hardware buffer!)
-          if (upcomingVideo) {
-            if (nextUrl && upcomingVideo.src !== nextUrl && !upcomingVideo.src.endsWith(nextUrl)) {
-              upcomingVideo.src = nextUrl;
-            }
-            upcomingVideo.currentTime = 0;
-            upcomingVideo.play().catch(() => {});
-          }
+          loadSlotMedia(upcomingVideo, nextStoryObj, true);
+          loadSlotMedia(currentVideo, storyList[nextIdx + 1], false);
 
-          // 3. Pre-load the next-next story into the standby slot
-          const futureIdx = nextIdx + 1;
-          if (futureIdx < storyList.length && currentVideo) {
-            const futureStory = storyList[futureIdx];
-            const futureUrl = futureStory?.video_url || futureStory?.raw_video_url;
-            if (futureUrl) {
-              currentVideo.src = futureUrl;
-              currentVideo.preload = "auto";
-              currentVideo.load();
-            } else {
-              currentVideo.removeAttribute("src");
-            }
-          }
-
+          imageElapsedMsRef.current = 0;
           setActiveSlot(newSlot);
           setCurrentIndex(nextIdx);
           setProgress(0);
+          setIsPaused(false);
           setIsVideoReady(true);
         } else {
           handleSafeClose();
         }
       } else if (direction === "prev") {
         const currentVideo = getActiveVideo();
-        if (currentVideo && currentVideo.currentTime > 2) {
+        if (!isImageStory && currentVideo && currentVideo.currentTime > 2) {
           currentVideo.currentTime = 0;
           setProgress(0);
-          currentVideo.play().catch(() => {});
+          safePlay(currentVideo);
           return;
         }
 
-        if (currentIndex > 0) {
-          const prevIdx = currentIndex - 1;
+        if (safeIndex > 0) {
+          const prevIdx = safeIndex - 1;
           const prevStoryObj = storyList[prevIdx];
-          const prevUrl = prevStoryObj?.video_url || prevStoryObj?.raw_video_url;
           const newSlot = activeSlot === 0 ? 1 : 0;
 
           const activeVid = activeSlot === 0 ? videoRef0.current : videoRef1.current;
@@ -497,45 +587,218 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             } catch (_) {}
           }
 
-          if (targetVid) {
-            if (prevUrl && targetVid.src !== prevUrl && !targetVid.src.endsWith(prevUrl)) {
-              targetVid.src = prevUrl;
-            }
-            targetVid.currentTime = 0;
-            targetVid.play().catch(() => {});
-          }
+          loadSlotMedia(targetVid, prevStoryObj, true);
+          loadSlotMedia(activeVid, storyList[prevIdx + 1], false);
 
-          // Preload next story into the standby slot
-          const futureStory = storyList[prevIdx + 1];
-          const futureUrl = futureStory?.video_url || futureStory?.raw_video_url;
-          if (futureUrl && activeVid) {
-            activeVid.src = futureUrl;
-            activeVid.preload = "auto";
-            activeVid.load();
-          }
-
+          imageElapsedMsRef.current = 0;
           setActiveSlot(newSlot);
           setCurrentIndex(prevIdx);
           setProgress(0);
+          setIsPaused(false);
           setIsVideoReady(true);
         } else {
-          if (currentVideo) {
+          imageElapsedMsRef.current = 0;
+          if (!isImageStory && currentVideo) {
             currentVideo.currentTime = 0;
-            currentVideo.play().catch(() => {});
+            safePlay(currentVideo);
           }
           setProgress(0);
         }
       }
     },
-    [currentIndex, storyList, activeSlot, getActiveVideo, handleSafeClose]
+    [safeIndex, storyList, activeSlot, getActiveVideo, handleSafeClose, isImageStory, loadSlotMedia]
   );
 
   const goToNext = useCallback(() => navigateWithDebounce("next"), [navigateWithDebounce]);
   const goToPrev = useCallback(() => navigateWithDebounce("prev"), [navigateWithDebounce]);
 
   const handleVideoEnded = () => {
-    if (isAdShowing) return;
+    if (isAdShowing || ownerSheet || isImageStory) return;
     goToNext();
+  };
+
+  // Smooth timer progression for image stories
+  useEffect(() => {
+    imageElapsedMsRef.current = 0;
+  }, [currentStory?.id, safeIndex]);
+
+  useEffect(() => {
+    if (!isOpen || !isImageStory || !currentStory || isPaused || isAdShowing || ownerSheet) return;
+    const rawDur = Number(currentStory.duration || 6);
+    const totalMs = Math.max(3, Math.min(15, Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 6)) * 1000;
+    const tick = setInterval(() => {
+      imageElapsedMsRef.current += 50;
+      const pct = Math.min(100, (imageElapsedMsRef.current / totalMs) * 100);
+      setProgress(pct);
+      if (imageElapsedMsRef.current >= totalMs) {
+        clearInterval(tick);
+        goToNext();
+      }
+    }, 50);
+    return () => clearInterval(tick);
+  }, [isOpen, isImageStory, currentStory, isPaused, isAdShowing, ownerSheet, goToNext]);
+
+  // Owner Viewers, Highlight & Delete Helpers
+  const fetchStoryViewers = useCallback(async (storyId, force = false) => {
+    if (!storyId || Number.isNaN(Number(storyId))) return;
+    if (!force && viewersMap[storyId]) return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    setViewersLoading(true);
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/${storyId}/viewers`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setViewersMap((prev) => ({ ...prev, [storyId]: data }));
+      }
+    } catch (_) {}
+    finally {
+      setViewersLoading(false);
+    }
+  }, [viewersMap]);
+
+  useEffect(() => {
+    if (isOpen && isOwner && currentStory?.id && !Number.isNaN(Number(currentStory.id))) {
+      fetchStoryViewers(currentStory.id);
+    }
+  }, [isOpen, isOwner, currentStory?.id, fetchStoryViewers]);
+
+  const ownerUname = String(creator?.username || currentStory?.username || "").replace(/^@/, "").trim();
+
+  const openOwnerSheet = useCallback(async (sheetName) => {
+    setOwnerSheet(sheetName);
+    setIsPaused(true);
+    const activeVid = getActiveVideo();
+    if (activeVid && !activeVid.paused) {
+      try { activeVid.pause(); } catch (_) {}
+    }
+
+    if (sheetName === "viewers" && currentStory?.id) {
+      fetchStoryViewers(currentStory.id, true);
+    } else if (sheetName === "highlight" && ownerUname) {
+      setHighlightsLoading(true);
+      try {
+        const token = localStorage.getItem("token");
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(ownerUname)}/highlights`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setHighlightsList((data.highlights || []).filter((h) => !h.is_auto));
+        }
+      } catch (_) {}
+      finally {
+        setHighlightsLoading(false);
+      }
+    }
+  }, [getActiveVideo, currentStory?.id, fetchStoryViewers, ownerUname]);
+
+  const closeOwnerSheet = useCallback(() => {
+    setOwnerSheet(null);
+    setNewHighlightTitle("");
+    setIsPaused(false);
+    if (!isImageStory) {
+      const activeVid = getActiveVideo();
+      if (activeVid) safePlay(activeVid);
+    }
+  }, [getActiveVideo, isImageStory]);
+
+  const handleAddToExistingHighlight = async (hl) => {
+    if (!hl?.id || !currentStory?.id || !ownerUname || savingHighlight) return;
+    setSavingHighlight(true);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(ownerUname)}/highlights/${hl.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ story_id: currentStory.id })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update highlight");
+      showToast(`Added to "${hl.title}"`, "success");
+      window.dispatchEvent(new CustomEvent("highlightsUpdated", { detail: { highlight: data.highlight, username: ownerUname } }));
+      closeOwnerSheet();
+    } catch (err) {
+      showToast(err.message || "Failed to add to highlight", "error");
+    } finally {
+      setSavingHighlight(false);
+    }
+  };
+
+  const handleCreateHighlightFromStory = async () => {
+    const cleanTitle = newHighlightTitle.trim();
+    if (!cleanTitle || !currentStory?.id || !ownerUname || savingHighlight) return;
+    setSavingHighlight(true);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(ownerUname)}/highlights`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            title: cleanTitle,
+            cover_url: currentStory.thumbnail_url || creator?.avatar_url,
+            story_ids: [currentStory.id]
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not create highlight");
+      showToast(`Highlight "${cleanTitle}" created!`, "success");
+      window.dispatchEvent(new CustomEvent("highlightsUpdated", { detail: { highlight: data.highlight, username: ownerUname } }));
+      closeOwnerSheet();
+    } catch (err) {
+      showToast(err.message || "Failed to create highlight", "error");
+    } finally {
+      setSavingHighlight(false);
+    }
+  };
+
+  const handleConfirmDeleteStory = async () => {
+    if (!currentStory?.id || deletingStory) return;
+    setDeletingStory(true);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/${currentStory.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to delete story");
+
+      const deletedId = currentStory.id;
+      const remaining = storyList.filter((s) => s.id !== deletedId);
+      showToast("Story deleted", "info");
+      window.dispatchEvent(new CustomEvent("storiesUpdated", { detail: { action: "deleted", deletedId, username: ownerUname } }));
+      window.dispatchEvent(new CustomEvent("highlightsUpdated", { detail: { action: "storyDeleted", deletedId, username: ownerUname } }));
+
+      setOwnerSheet(null);
+      setIsPaused(false);
+      if (remaining.length === 0) {
+        setRemovedStoryIds((prev) => new Set([...prev, deletedId]));
+        handleSafeClose();
+      } else {
+        const nextIdx = Math.min(safeIndex, remaining.length - 1);
+        setRemovedStoryIds((prev) => new Set([...prev, deletedId]));
+        setCurrentIndex(nextIdx);
+        imageElapsedMsRef.current = 0;
+        setProgress(0);
+        const targetVid = activeSlot === 0 ? videoRef0.current : videoRef1.current;
+        const standbyVid = activeSlot === 0 ? videoRef1.current : videoRef0.current;
+        loadSlotMedia(targetVid, remaining[nextIdx], true);
+        loadSlotMedia(standbyVid, remaining[nextIdx + 1], false);
+      }
+    } catch (err) {
+      showToast(err.message || "Failed to delete story", "error");
+    } finally {
+      setDeletingStory(false);
+    }
   };
 
   // Suppress native context menus (long-press on mobile / right-click on desktop)
@@ -547,7 +810,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
 
   // Pointer Down / Up tap & hold handling (unified across touch and mouse)
   const handlePointerDown = (e) => {
-    if (isAdShowing) return;
+    if (isAdShowing || ownerSheet) return;
     if (e.button && e.button !== 0) return;
     pointerStartRef.current = {
       time: Date.now(),
@@ -559,16 +822,18 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
     if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     pauseTimeoutRef.current = setTimeout(() => {
       pointerStartRef.current.isHolding = true;
-      const activeVid = getActiveVideo();
-      if (activeVid && !activeVid.paused) {
-        activeVid.pause();
-        setIsPaused(true);
+      if (!isImageStory) {
+        const activeVid = getActiveVideo();
+        if (activeVid && !activeVid.paused) {
+          activeVid.pause();
+        }
       }
+      setIsPaused(true);
     }, 200);
   };
 
   const handlePointerUp = (e) => {
-    if (isAdShowing) return;
+    if (isAdShowing || ownerSheet) return;
     if (pauseTimeoutRef.current) {
       clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
@@ -578,8 +843,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
 
     if (pointerStartRef.current.isHolding) {
       pointerStartRef.current.isHolding = false;
-      if (activeVid && isPaused) {
-        activeVid.play().catch(() => {});
+      if (isPaused) {
+        if (!isImageStory && activeVid) safePlay(activeVid);
         setIsPaused(false);
       }
       return;
@@ -605,13 +870,15 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
     }
     if (pointerStartRef.current.isHolding) {
       pointerStartRef.current.isHolding = false;
-      const activeVid = getActiveVideo();
-      if (activeVid && isPaused) {
-        activeVid.play().catch(() => {});
+      if (isPaused) {
+        if (!isImageStory) {
+          const activeVid = getActiveVideo();
+          if (activeVid) safePlay(activeVid);
+        }
         setIsPaused(false);
       }
     }
-  }, [getActiveVideo, isPaused]);
+  }, [getActiveVideo, isPaused, isImageStory]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -619,7 +886,10 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
     const handleKeyDown = (e) => {
       if (isAdShowing) return;
       if (e.key === "Escape") {
-        handleSafeClose();
+        if (ownerSheet) closeOwnerSheet();
+        else handleSafeClose();
+      } else if (ownerSheet) {
+        return;
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         goToPrev();
@@ -628,21 +898,25 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         goToNext();
       } else if (e.key === " ") {
         e.preventDefault();
-        const activeVid = getActiveVideo();
-        if (activeVid) {
-          if (activeVid.paused) {
-            activeVid.play().catch(() => {});
-            setIsPaused(false);
-          } else {
-            activeVid.pause();
-            setIsPaused(true);
+        if (isImageStory) {
+          setIsPaused((prev) => !prev);
+        } else {
+          const activeVid = getActiveVideo();
+          if (activeVid) {
+            if (activeVid.paused) {
+              safePlay(activeVid);
+              setIsPaused(false);
+            } else {
+              activeVid.pause();
+              setIsPaused(true);
+            }
           }
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, handleSafeClose, goToPrev, goToNext, getActiveVideo, isAdShowing]);
+  }, [isOpen, handleSafeClose, goToPrev, goToNext, getActiveVideo, isAdShowing, isImageStory, ownerSheet, closeOwnerSheet]);
 
   // Volume / Mute Toggle (applies to both players simultaneously)
   const toggleMute = (e) => {
@@ -651,6 +925,11 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
       const next = !prev;
       if (videoRef0.current) videoRef0.current.muted = next;
       if (videoRef1.current) videoRef1.current.muted = next;
+      trackEvent("video_audio_toggle", {
+        target_type: "story",
+        target_id: String(currentStory?.id || ""),
+        value_num: next ? 0 : 1
+      });
       return next;
     });
   };
@@ -676,7 +955,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 1000200,
+        zIndex,
         backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.95)" : "#000",
         backdropFilter: isDesktop ? "blur(20px)" : "none",
         WebkitBackdropFilter: isDesktop ? "blur(20px)" : "none",
@@ -779,7 +1058,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             zIndex: 100,
             transition: "all 0.2s"
           }}
-          title={currentIndex < storyList.length - 1 ? "Next Story" : "Close Story"}
+          title={safeIndex < storyList.length - 1 ? "Next Story" : "Close Story"}
         >
           <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
@@ -813,9 +1092,43 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           touchAction: "manipulation"
         }}
       >
+        {/* 🟢 Image Story Layer */}
+        {isImageStory && getStoryMediaUrl(currentStory) && (
+          <img
+            src={getStoryMediaUrl(currentStory)}
+            alt={displayName}
+            referrerPolicy="no-referrer-when-downgrade"
+            draggable={false}
+            onContextMenu={handleContextMenu}
+            onError={(e) => {
+              recoverMediaElementWithR2Fallback({
+                element: e.currentTarget,
+                currentUrl: getStoryMediaUrl(currentStory),
+                onRecovered: (signedUrl) => {
+                  e.currentTarget.src = signedUrl;
+                },
+              });
+            }}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              backgroundColor: "#09090b",
+              zIndex: 3,
+              pointerEvents: "none",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              WebkitTouchCallout: "none"
+            }}
+          />
+        )}
+
         {/* 🟢 Dual-Player Ping-Pong Slot 0 */}
         <video
           ref={videoRef0}
+          referrerPolicy="no-referrer-when-downgrade"
           preload="auto"
           playsInline
           muted={isMuted}
@@ -826,6 +1139,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           onTimeUpdate={(e) => handleTimeUpdate(e, 0)}
           onEnded={() => { if (activeSlot === 0) handleVideoEnded(); }}
           onCanPlay={() => { if (activeSlot === 0) setIsVideoReady(true); }}
+          onError={(e) => handleStoryVideoError(0, e)}
           style={{
             position: "absolute",
             inset: 0,
@@ -833,8 +1147,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             height: "100%",
             objectFit: "cover",
             backgroundColor: "#09090b",
-            opacity: activeSlot === 0 ? 1 : 0,
-            zIndex: activeSlot === 0 ? 2 : 1,
+            opacity: !isImageStory && activeSlot === 0 ? 1 : 0,
+            zIndex: !isImageStory && activeSlot === 0 ? 2 : 1,
             pointerEvents: "none",
             WebkitTouchCallout: "none",
             WebkitUserSelect: "none",
@@ -846,6 +1160,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
         {/* 🟢 Dual-Player Ping-Pong Slot 1 */}
         <video
           ref={videoRef1}
+          referrerPolicy="no-referrer-when-downgrade"
           preload="auto"
           playsInline
           muted={isMuted}
@@ -856,6 +1171,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           onTimeUpdate={(e) => handleTimeUpdate(e, 1)}
           onEnded={() => { if (activeSlot === 1) handleVideoEnded(); }}
           onCanPlay={() => { if (activeSlot === 1) setIsVideoReady(true); }}
+          onError={(e) => handleStoryVideoError(1, e)}
           style={{
             position: "absolute",
             inset: 0,
@@ -863,8 +1179,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
             height: "100%",
             objectFit: "cover",
             backgroundColor: "#09090b",
-            opacity: activeSlot === 1 ? 1 : 0,
-            zIndex: activeSlot === 1 ? 2 : 1,
+            opacity: !isImageStory && activeSlot === 1 ? 1 : 0,
+            zIndex: !isImageStory && activeSlot === 1 ? 2 : 1,
             pointerEvents: "none",
             WebkitTouchCallout: "none",
             WebkitUserSelect: "none",
@@ -973,9 +1289,9 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           <div style={{ display: "flex", gap: "3.5px", width: "100%" }}>
             {storyList.map((item, idx) => {
               let fill = 0;
-              if (idx < currentIndex) {
+              if (idx < safeIndex) {
                 fill = 100;
-              } else if (idx === currentIndex) {
+              } else if (idx === safeIndex) {
                 fill = progress;
               } else {
                 fill = 0;
@@ -1002,7 +1318,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
                       height: "100%",
                       width: `${fill}%`,
                       backgroundColor: "#d4d4d8",
-                      transition: idx === currentIndex && !isPaused && !isAdShowing ? "width 0.1s linear" : "none"
+                      transition: idx === safeIndex && !isPaused && !isAdShowing && !ownerSheet ? "width 0.1s linear" : "none"
                     }}
                   />
                 </div>
@@ -1124,10 +1440,10 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
                 style={{
                   background: "transparent",
                   border: "none",
-                  minWidth: "44px",
-                  minHeight: "44px",
-                  width: "44px",
-                  height: "44px",
+                  minWidth: "48px",
+                  minHeight: "48px",
+                  width: "48px",
+                  height: "48px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -1141,7 +1457,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
                 }}
                 title="Close Story"
               >
-                <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.6" viewBox="0 0 24 24">
+                <svg width="27" height="27" fill="none" stroke="currentColor" strokeWidth="2.6" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -1174,42 +1490,449 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator }) {
           </div>
         )}
 
-        {/* Lower Left Corner Volume / Mute Button */}
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            if (!isAdShowing) toggleMute(e);
-          }}
-          style={{
-            position: "absolute",
-            bottom: "18px",
-            left: "16px",
-            zIndex: 35,
-            background: "transparent",
-            border: "none",
-            width: "36px",
-            height: "36px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-            color: "#d4d4d8",
-            padding: 0,
-            filter: "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.7))"
-          }}
-          title={isMuted ? "Unmute" : "Mute"}
-        >
-          {isMuted ? (
-            <svg width="22" height="22" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" />
-            </svg>
-          ) : (
-            <svg width="22" height="22" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-            </svg>
-          )}
-        </button>
+        {/* Story Caption Overlay */}
+        {currentStory.caption && !ownerSheet && (
+          <div
+            style={{
+              position: "absolute",
+              left: "16px",
+              right: "16px",
+              bottom: isOwner ? "76px" : "70px",
+              zIndex: 25,
+              display: "flex",
+              justifyContent: "center",
+              pointerEvents: "none"
+            }}
+          >
+            <div
+              style={{
+                maxWidth: "360px",
+                backgroundColor: "rgba(10, 11, 13, 0.72)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "none",
+                borderRadius: "14px",
+                padding: "9px 15px",
+                color: "#f3f4f6",
+                fontSize: "13px",
+                fontWeight: "500",
+                lineHeight: "1.45",
+                textAlign: "center",
+                wordBreak: "break-word",
+                boxShadow: "0 6px 20px rgba(0, 0, 0, 0.34)"
+              }}
+            >
+              {currentStory.caption}
+            </div>
+          </div>
+        )}
+
+        {/* Lower Left Corner Volume / Mute Button (Video stories only) */}
+        {!isImageStory && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              if (!isAdShowing) toggleMute(e);
+            }}
+            style={{
+              position: "absolute",
+              bottom: "14px",
+              left: "12px",
+              zIndex: 35,
+              background: "transparent",
+              border: "none",
+              minWidth: "48px",
+              minHeight: "48px",
+              width: "48px",
+              height: "48px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              color: "#d4d4d8",
+              padding: 0,
+              touchAction: "manipulation",
+              filter: "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.7))"
+            }}
+            title={isMuted ? "Unmute" : "Mute"}
+          >
+            {isMuted ? (
+              <svg width="26" height="26" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" />
+              </svg>
+            ) : (
+              <svg width="26" height="26" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+              </svg>
+            )}
+          </button>
+        )}
+
+        {/* Owner Story Controls Bar (Viewers, Pin Highlight, Delete) */}
+        {isOwner && currentStory?.id && !Number.isNaN(Number(currentStory.id)) && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              bottom: "16px",
+              right: "14px",
+              zIndex: 35,
+              display: "flex",
+              alignItems: "center",
+              gap: "8px"
+            }}
+          >
+            <button
+              type="button"
+              className="nhm-tactile"
+              onClick={() => openOwnerSheet("viewers")}
+              style={{
+                height: "36px",
+                padding: "0 13px",
+                borderRadius: "9999px",
+                backgroundColor: "rgba(14, 15, 19, 0.78)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "none",
+                color: "#f3f4f6",
+                fontSize: "12.5px",
+                fontWeight: "600",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                cursor: "pointer",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)"
+              }}
+              title="Viewers"
+            >
+              <Eye size={14} />
+              <span>{viewersMap[currentStory.id]?.views_count ?? currentStory.views_count ?? 0}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nhm-tactile"
+              onClick={() => openOwnerSheet("highlight")}
+              style={{
+                height: "36px",
+                padding: "0 13px",
+                borderRadius: "9999px",
+                backgroundColor: "rgba(14, 15, 19, 0.78)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "none",
+                color: "#f3f4f6",
+                fontSize: "12.5px",
+                fontWeight: "600",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                cursor: "pointer",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)"
+              }}
+              title="Add to Highlight"
+            >
+              <Sparkles size={14} />
+              <span>Highlight</span>
+            </button>
+
+            <button
+              type="button"
+              className="nhm-tactile"
+              onClick={() => openOwnerSheet("delete")}
+              style={{
+                width: "36px",
+                height: "36px",
+                borderRadius: "9999px",
+                backgroundColor: "rgba(14, 15, 19, 0.78)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "none",
+                color: "#fca5a5",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)"
+              }}
+              title="Delete story"
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* Owner Slide-up Bottom Sheet (Viewers / Highlight Picker / Delete Confirm) */}
+        {ownerSheet && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeOwnerSheet();
+            }}
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 60,
+              backgroundColor: "rgba(0, 0, 0, 0.54)",
+              display: "flex",
+              alignItems: "flex-end",
+              justifyContent: "center"
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%",
+                maxHeight: "68%",
+                backgroundColor: "#0e0f13",
+                borderTop: "1px solid rgba(255, 255, 255, 0.07)",
+                borderRadius: "24px 24px 0 0",
+                padding: "10px 18px max(22px, env(safe-area-inset-bottom)) 18px",
+                boxSizing: "border-box",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                color: "#e5e7eb",
+                overflowY: "auto",
+                boxShadow: "0 -10px 32px rgba(0, 0, 0, 0.45)",
+                animation: "nhmSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "center", paddingBottom: "2px", flexShrink: 0 }}>
+                <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.16)" }} />
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f3f4f6" }}>
+                  {ownerSheet === "viewers"
+                    ? `Seen by ${viewersMap[currentStory.id]?.views_count ?? 0}`
+                    : ownerSheet === "highlight"
+                      ? "Add to Profile Highlight"
+                      : "Delete this Story?"}
+                </div>
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={closeOwnerSheet}
+                  style={{
+                    width: "36px",
+                    height: "36px",
+                    borderRadius: "50%",
+                    backgroundColor: "#16181e",
+                    border: "none",
+                    color: "#9ca3af",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer"
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {ownerSheet === "viewers" && (
+                viewersLoading && !viewersMap[currentStory.id] ? (
+                  <div style={{ padding: "28px 0", textAlign: "center", color: "#9ca3af", fontSize: "13px" }}>
+                    <Loader2 size={20} className="nhm-spin" style={{ margin: "0 auto 8px auto", display: "block" }} />
+                    Loading viewers...
+                  </div>
+                ) : (viewersMap[currentStory.id]?.viewers || []).length === 0 ? (
+                  <div
+                    style={{
+                      backgroundColor: "#111215",
+                      borderRadius: "16px",
+                      padding: "24px 16px",
+                      textAlign: "center",
+                      color: "#9ca3af",
+                      fontSize: "13px",
+                      lineHeight: "1.45"
+                    }}
+                  >
+                    No viewers yet. Anyone who watches this slide will appear here.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    {(viewersMap[currentStory.id]?.viewers || []).map((v) => (
+                      <div
+                        key={v.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "10px",
+                          backgroundColor: "#111215",
+                          borderRadius: "14px",
+                          padding: "10px 12px"
+                        }}
+                      >
+                        <img
+                          src={resolveAvatar(v.avatar_url, v.display_name || v.username, v.id || v.username)}
+                          onError={(e) => handleAvatarError(e, v.display_name || v.username, v.id || v.username)}
+                          alt=""
+                          style={{ width: "36px", height: "36px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#16181e" }}
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: "13.5px", fontWeight: "700", color: "#f3f4f6" }}>
+                            {v.display_name || v.username}
+                          </div>
+                          <div style={{ fontSize: "12px", color: "#9ca3af" }}>
+                            @{v.username}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              )}
+
+              {ownerSheet === "highlight" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  {highlightsLoading ? (
+                    <div style={{ padding: "20px 0", textAlign: "center", color: "#9ca3af", fontSize: "13px" }}>
+                      <Loader2 size={18} className="nhm-spin" style={{ margin: "0 auto 6px auto", display: "block" }} />
+                      Loading highlights...
+                    </div>
+                  ) : highlightsList.length > 0 ? (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                      {highlightsList.map((hl) => {
+                        const alreadyIn = (hl.story_ids || []).includes(currentStory.id);
+                        return (
+                          <button
+                            key={hl.id}
+                            type="button"
+                            className="nhm-tactile"
+                            disabled={savingHighlight || alreadyIn}
+                            onClick={() => handleAddToExistingHighlight(hl)}
+                            style={{
+                              padding: "9px 14px",
+                              borderRadius: "9999px",
+                              border: "none",
+                              backgroundColor: alreadyIn ? "#111215" : "#16181e",
+                              color: alreadyIn ? "#9ca3af" : "#f3f4f6",
+                              fontSize: "12.5px",
+                              fontWeight: "600",
+                              cursor: alreadyIn ? "default" : "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "6px"
+                            }}
+                          >
+                            {alreadyIn ? <Check size={13} /> : <Plus size={13} />}
+                            <span>{hl.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "12.5px", color: "#9ca3af" }}>
+                      Create your first permanent Highlight reel below:
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "8px",
+                      marginTop: "2px",
+                      backgroundColor: "#111215",
+                      borderRadius: "16px",
+                      padding: "10px"
+                    }}
+                  >
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={newHighlightTitle}
+                      onChange={(e) => setNewHighlightTitle(e.target.value)}
+                      placeholder="New Highlight title..."
+                      style={{
+                        flex: 1,
+                        backgroundColor: "#16181e",
+                        border: "none",
+                        borderRadius: "12px",
+                        padding: "10px 13px",
+                        color: "#f3f4f6",
+                        fontSize: "13px",
+                        outline: "none"
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="nhm-tactile"
+                      disabled={savingHighlight || !newHighlightTitle.trim()}
+                      onClick={handleCreateHighlightFromStory}
+                      style={{
+                        backgroundColor: newHighlightTitle.trim() ? "#f3f4f6" : "#16181e",
+                        color: newHighlightTitle.trim() ? "#0a0b0d" : "#6b7280",
+                        border: "none",
+                        borderRadius: "9999px",
+                        padding: "0 18px",
+                        fontSize: "13px",
+                        fontWeight: "700",
+                        cursor: newHighlightTitle.trim() ? "pointer" : "default",
+                        transition: "background-color 0.18s ease, color 0.18s ease"
+                      }}
+                    >
+                      {savingHighlight ? "..." : "Create"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {ownerSheet === "delete" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <p style={{ margin: 0, fontSize: "13px", color: "#9ca3af", lineHeight: "1.48" }}>
+                    This story slide will be permanently removed from your active story and any Highlights referencing it.
+                  </p>
+                  <button
+                    type="button"
+                    className="nhm-tactile"
+                    disabled={deletingStory}
+                    onClick={handleConfirmDeleteStory}
+                    style={{
+                      width: "100%",
+                      padding: "13px",
+                      borderRadius: "9999px",
+                      border: "none",
+                      backgroundColor: "rgba(239, 68, 68, 0.14)",
+                      color: "#fca5a5",
+                      fontSize: "13.5px",
+                      fontWeight: "700",
+                      cursor: "pointer"
+                    }}
+                  >
+                    {deletingStory ? "Deleting..." : "Delete Story Slide"}
+                  </button>
+                  <button
+                    type="button"
+                    className="nhm-tactile"
+                    disabled={deletingStory}
+                    onClick={closeOwnerSheet}
+                    style={{
+                      width: "100%",
+                      padding: "13px",
+                      borderRadius: "9999px",
+                      border: "none",
+                      backgroundColor: "#16181e",
+                      color: "#e5e7eb",
+                      fontSize: "13.5px",
+                      fontWeight: "600",
+                      cursor: "pointer"
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

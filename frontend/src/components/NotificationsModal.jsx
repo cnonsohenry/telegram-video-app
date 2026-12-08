@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Bell, Heart, MessageCircle, Sparkles, UserPlus, Film, CheckCheck, Loader2, Repeat2 } from "lucide-react";
+import { ArrowLeft, Bell, Heart, MessageCircle, Sparkles, UserPlus, Film, CheckCheck, Loader2, Repeat2, Gift, Star, ShieldCheck, AlertCircle } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { formatTwitterDate } from "../utils/date";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import useModalHistory from "../hooks/useModalHistory";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 
 export default function NotificationsModal({
   isOpen,
@@ -13,6 +14,17 @@ export default function NotificationsModal({
   zIndex = 1000180
 }) {
   const handleSafeClose = useModalHistory(Boolean(isOpen), onClose, "notificationsModal");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 1024 : false
+  );
+  const listRef = useRef(null);
+  useSmoothWheelScroll(listRef, { enabled: isDesktop });
+
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth > 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [filter, setFilter] = useState("all");
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -87,7 +99,9 @@ export default function NotificationsModal({
     }
 
     handleSafeClose();
-    if (
+    if (notif.type === "system_alert") {
+      window.dispatchEvent(new CustomEvent("navigateToTab", { detail: { tab: "admin", adminTab: "support" } }));
+    } else if (
       ["new_drop", "like", "repost", "comment", "comment_reply"].includes(notif.type) &&
       notif.entity_id
     ) {
@@ -104,19 +118,31 @@ export default function NotificationsModal({
   const renderTypeIcon = (type) => {
     switch (type) {
       case "like":
-        return <Heart size={13} color="#f43f5e" fill="#f43f5e" />;
+        return <Heart size={12} strokeWidth={1.8} color="#fb7185" fill="#fb7185" />;
       case "repost":
-        return <Repeat2 size={13} color="#10b981" />;
+        return <Repeat2 size={12} strokeWidth={1.8} color="#34d399" />;
       case "comment":
       case "comment_reply":
-        return <MessageCircle size={13} color="#38bdf8" />;
+        return <MessageCircle size={12} strokeWidth={1.85} color="#d1d5db" />;
       case "subscribe":
+        return <Sparkles size={12} strokeWidth={1.85} color="#f3f4f6" />;
+      case "gift":
       case "tip":
-        return <Sparkles size={13} color="#f59e0b" />;
+        return <Gift size={12} strokeWidth={1.85} color="#fda4af" />;
+      case "star_topup":
+        return <Star size={12} strokeWidth={1.85} color="#f3f4f6" fill="#f3f4f6" />;
       case "follow":
-        return <UserPlus size={13} color="#a78bfa" />;
+        return <UserPlus size={12} strokeWidth={1.85} color="#d1d5db" />;
+      case "kyc_approved":
+        return <ShieldCheck size={12} strokeWidth={1.85} color="#34d399" />;
+      case "kyc_rejected":
+        return <AlertCircle size={12} strokeWidth={1.85} color="#fb7185" />;
+      case "system_alert":
+        return <AlertCircle size={12} strokeWidth={1.85} color="#fbbf24" />;
+      case "feedback_update":
+        return <CheckCheck size={12} strokeWidth={1.85} color="#34d399" />;
       default:
-        return <Film size={13} color="#e4e4e7" />;
+        return <Film size={12} strokeWidth={1.85} color="#f4f4f5" />;
     }
   };
 
@@ -128,7 +154,7 @@ export default function NotificationsModal({
         position: "fixed",
         inset: 0,
         zIndex,
-        backgroundColor: "#09090b",
+        backgroundColor: "#0a0b0d",
         color: "#f4f4f5",
         display: "flex",
         flexDirection: "column",
@@ -145,7 +171,7 @@ export default function NotificationsModal({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+          borderBottom: "none",
           boxSizing: "border-box",
           flexShrink: 0
         }}
@@ -159,8 +185,8 @@ export default function NotificationsModal({
               background: "none",
               border: "none",
               color: "#f4f4f5",
-              width: "44px",
-              height: "44px",
+              width: "48px",
+              height: "48px",
               marginLeft: "-8px",
               borderRadius: "50%",
               display: "flex",
@@ -169,9 +195,15 @@ export default function NotificationsModal({
               cursor: "pointer"
             }}
           >
-            <ArrowLeft size={25} strokeWidth={2.5} />
+            <ArrowLeft size={24} strokeWidth={2.1} />
           </button>
-          <span style={{ fontSize: "19px", fontWeight: "800", letterSpacing: "-0.2px" }}>
+          <span style={{
+            fontFamily: "inherit",
+            fontSize: "19px",
+            fontWeight: "700",
+            letterSpacing: "-0.02em",
+            color: "#f4f4f5"
+          }}>
             Notifications
           </span>
         </div>
@@ -181,20 +213,20 @@ export default function NotificationsModal({
             type="button"
             onClick={handleMarkAllRead}
             style={{
-              background: "#27272a",
-              color: "#e4e4e7",
+              background: "#16181e",
+              color: "#f4f4f5",
               border: "none",
               borderRadius: "9999px",
-              padding: "7px 12px",
+              padding: "7px 14px",
               fontSize: "12px",
-              fontWeight: "700",
+              fontWeight: "600",
               display: "flex",
               alignItems: "center",
               gap: "5px",
               cursor: "pointer"
             }}
           >
-            <CheckCheck size={14} />
+            <CheckCheck size={14} strokeWidth={1.8} />
             <span>Mark read</span>
           </button>
         )}
@@ -219,7 +251,7 @@ export default function NotificationsModal({
           { key: "all", label: "All" },
           { key: "drops", label: "New Drops" },
           { key: "interactions", label: "Activity" },
-          { key: "vip", label: "VIP & Tips" }
+          { key: "vip", label: "VIP & Gifts" }
         ].map((item) => {
           const active = filter === item.key;
           return (
@@ -232,9 +264,9 @@ export default function NotificationsModal({
                 borderRadius: "9999px",
                 fontSize: "12.5px",
                 fontWeight: active ? "700" : "500",
-                background: active ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.04)",
-                color: active ? "#f4f4f5" : "#a1a1aa",
-                border: `1px solid ${active ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.08)"}`,
+                background: active ? "#f3f4f6" : "#16181e",
+                color: active ? "#0a0b0d" : "#9ca3af",
+                border: "none",
                 cursor: "pointer",
                 whiteSpace: "nowrap"
               }}
@@ -247,10 +279,12 @@ export default function NotificationsModal({
 
       {/* Notifications List */}
       <div
+        ref={listRef}
         style={{
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
+          WebkitOverflowScrolling: "touch",
           overscrollBehaviorY: "contain",
           width: "100%",
           maxWidth: "600px",
@@ -259,26 +293,33 @@ export default function NotificationsModal({
         }}
       >
         {loading ? (
-          <div style={{ padding: "50px 0", display: "flex", justifyContent: "center", color: "#a1a1aa" }}>
-            <Loader2 className="animate-spin" size={26} />
+          <div style={{ padding: "50px 0", display: "flex", justifyContent: "center", color: "#d1d5db" }}>
+            <Loader2 className="animate-spin" size={24} />
           </div>
         ) : notifications.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "64px 24px", color: "#a1a1aa" }}>
+          <div style={{ textAlign: "center", padding: "64px 24px", color: "#9ca3af" }}>
             <div
               style={{
                 width: "56px",
                 height: "56px",
                 borderRadius: "50%",
-                backgroundColor: "#18181b",
+                backgroundColor: "#16181e",
+                border: "none",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 margin: "0 auto 14px auto"
               }}
             >
-              <Bell size={24} color="#71717a" />
+              <Bell size={22} strokeWidth={1.6} color="#9ca3af" />
             </div>
-            <div style={{ fontSize: "16px", fontWeight: "700", color: "#f4f4f5" }}>
+            <div style={{
+              fontFamily: "inherit",
+              fontSize: "18px",
+              fontWeight: "700",
+              letterSpacing: "-0.02em",
+              color: "#f4f4f5"
+            }}>
               No notifications yet
             </div>
             <p style={{ margin: "6px 0 0 0", fontSize: "13px", lineHeight: "1.45" }}>
@@ -299,18 +340,40 @@ export default function NotificationsModal({
                   alignItems: "center",
                   gap: "12px",
                   padding: "13px 16px",
-                  backgroundColor: n.is_read ? "transparent" : "rgba(24, 24, 27, 0.9)",
-                  borderBottom: "1px solid rgba(255, 255, 255, 0.05)",
+                  borderRadius: "16px",
+                  margin: "2px 10px",
+                  backgroundColor: n.is_read ? "transparent" : "#111215",
+                  borderBottom: "none",
                   cursor: "pointer"
                 }}
               >
                 <div style={{ position: "relative", flexShrink: 0 }}>
-                  <img
-                    src={resolveAvatar(n.actor_avatar_url, actorName, n.actor_id || actorName)}
-                    onError={(e) => handleAvatarError(e, actorName, n.actor_id || actorName)}
-                    alt=""
-                    style={{ width: "44px", height: "44px", borderRadius: "50%", objectFit: "cover" }}
-                  />
+                  {n.type === "kyc_approved" || n.type === "kyc_rejected" ? (
+                    <div
+                      style={{
+                        width: "44px",
+                        height: "44px",
+                        borderRadius: "50%",
+                        backgroundColor: n.type === "kyc_approved" ? "rgba(16, 185, 129, 0.14)" : "rgba(244, 63, 94, 0.14)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center"
+                      }}
+                    >
+                      {n.type === "kyc_approved" ? (
+                        <ShieldCheck size={20} color="#34d399" />
+                      ) : (
+                        <AlertCircle size={20} color="#fb7185" />
+                      )}
+                    </div>
+                  ) : (
+                    <img
+                      src={resolveAvatar(n.actor_avatar_url, actorName, n.actor_id || actorName)}
+                      onError={(e) => handleAvatarError(e, actorName, n.actor_id || actorName)}
+                      alt=""
+                      style={{ width: "44px", height: "44px", borderRadius: "50%", objectFit: "cover" }}
+                    />
+                  )}
                   <div
                     style={{
                       position: "absolute",
@@ -319,8 +382,8 @@ export default function NotificationsModal({
                       width: "20px",
                       height: "20px",
                       borderRadius: "50%",
-                      backgroundColor: "#18181b",
-                      border: "2px solid #09090b",
+                      backgroundColor: "#16181e",
+                      border: "2px solid #0a0b0d",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center"
@@ -332,7 +395,7 @@ export default function NotificationsModal({
 
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "13.5px", fontWeight: n.is_read ? "600" : "700", color: "#f4f4f5" }}>
+                    <span style={{ fontSize: "13.5px", fontWeight: n.is_read ? "500" : "600", color: "#f4f4f5" }}>
                       {n.title}
                     </span>
                     {n.actor_is_verified && <TwitterVerifiedBadge size={13} />}
@@ -341,7 +404,7 @@ export default function NotificationsModal({
                     <div
                       style={{
                         fontSize: "12.5px",
-                        color: "#a1a1aa",
+                        color: "#9ca3af",
                         marginTop: "2px",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -363,19 +426,19 @@ export default function NotificationsModal({
                     style={{
                       width: "40px",
                       height: "54px",
-                      borderRadius: "8px",
+                      borderRadius: "10px",
                       objectFit: "cover",
                       flexShrink: 0,
-                      background: "#18181b"
+                      background: "#16181e"
                     }}
                   />
                 ) : !n.is_read ? (
                   <div
                     style={{
-                      width: "8px",
-                      height: "8px",
+                      width: "7px",
+                      height: "7px",
                       borderRadius: "50%",
-                      backgroundColor: "#f43f5e",
+                      backgroundColor: "#f3f4f6",
                       flexShrink: 0
                     }}
                   />

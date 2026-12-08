@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { APP_CONFIG } from "../config";
 import { promptLogin, promptEmailVerification } from "../utils/toast";
+import { getNextOverlayZIndex } from "../utils/zIndex";
 import StoryPlayerModal from "../components/StoryPlayerModal";
 
 const StoryContext = createContext(null);
@@ -102,17 +103,66 @@ export function StoryProvider({ children }) {
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
-    // Refresh on user change
+    // Refresh on user change or live story create/delete
     const handleRefreshUser = () => {
       refreshLocalViews();
       fetchActiveStories();
     };
+    const handleStoriesUpdated = (e) => {
+      const { action, story, deletedId, username } = e.detail || {};
+      const key = String(username || story?.username || "").replace(/^@/, "").toLowerCase().trim();
+      if (action === "created" && story && key) {
+        setStoriesMap((prev) => {
+          const existing = prev[key];
+          const prevStories = existing?.stories || [];
+          const nextStories = prevStories.some((s) => s.id === story.id)
+            ? prevStories
+            : [...prevStories, story];
+          return {
+            ...prev,
+            [key]: {
+              creator_id: story.creator_id || existing?.creator_id,
+              username: story.username || existing?.username || username,
+              display_name: story.display_name || existing?.display_name || username,
+              avatar_url: story.avatar_url || existing?.avatar_url,
+              is_verified: existing?.is_verified ?? true,
+              is_following: existing?.is_following ?? false,
+              is_subscribed: existing?.is_subscribed ?? false,
+              stories: nextStories,
+              has_viewed_all: false
+            }
+          };
+        });
+      } else if (action === "deleted" && deletedId && key) {
+        setStoriesMap((prev) => {
+          const existing = prev[key];
+          if (!existing) return prev;
+          const remaining = (existing.stories || []).filter((s) => s.id !== deletedId);
+          if (remaining.length === 0) {
+            const copy = { ...prev };
+            delete copy[key];
+            return copy;
+          }
+          return {
+            ...prev,
+            [key]: {
+              ...existing,
+              stories: remaining,
+              has_viewed_all: remaining.every((s) => s.has_viewed)
+            }
+          };
+        });
+      }
+      fetchActiveStories();
+    };
     window.addEventListener("refreshUser", handleRefreshUser);
+    window.addEventListener("storiesUpdated", handleStoriesUpdated);
 
     return () => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("refreshUser", handleRefreshUser);
+      window.removeEventListener("storiesUpdated", handleStoriesUpdated);
     };
   }, [fetchActiveStories, refreshLocalViews]);
 
@@ -239,6 +289,7 @@ export function StoryProvider({ children }) {
             setActiveStoryModal({
               stories: storiesList,
               story: firstStory,
+              zIndex: getNextOverlayZIndex(),
               creator: fallbackCreator || {
                 username: cleanUname,
                 display_name: firstStory?.display_name || cached?.display_name || cleanUname,
@@ -272,6 +323,7 @@ export function StoryProvider({ children }) {
           setActiveStoryModal({
             stories: cachedStories,
             story: cachedStories[0],
+            zIndex: getNextOverlayZIndex(),
             creator: fallbackCreator || {
               username: cleanUname,
               display_name: cached.display_name || cleanUname,
@@ -309,6 +361,7 @@ export function StoryProvider({ children }) {
     setActiveStoryModal({
       stories: stories,
       story: stories[startIndex],
+      zIndex: getNextOverlayZIndex(),
       creator: creator || {
         username: stories[0]?.username || "creator",
         display_name: stories[0]?.display_name || stories[0]?.username || "Creator",
@@ -354,6 +407,7 @@ export function StoryProvider({ children }) {
           stories={activeStoryModal.stories || (activeStoryModal.story ? [activeStoryModal.story] : [])}
           story={activeStoryModal.story}
           creator={activeStoryModal.creator}
+          zIndex={activeStoryModal.zIndex}
         />
       )}
     </StoryContext.Provider>

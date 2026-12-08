@@ -5,7 +5,10 @@ import {
   Users, Play 
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import { AtelierStarUnlockTag } from "./AtelierIdentity";
 import { APP_CONFIG } from "../config";
+import { getPremiumVideoUnlockStars } from "../utils/stars";
+import { isUserSubscribedToCreator } from "../utils/subscription";
 import { showToast, promptLogin } from "../utils/toast";
 import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
@@ -191,7 +194,6 @@ export default function DiscoverCreatorsModal({
       }
       setFollowingMap(prev => ({ ...prev, [uname]: Boolean(data.following) }));
       setGlobalFollow(uname, Boolean(data.following));
-      showToast(data.following ? `Following @${uname}` : `Unfollowed @${uname}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (err) {
       setFollowingMap(prev => ({ ...prev, [uname]: isCurrentlyFollowing }));
@@ -298,7 +300,7 @@ export default function DiscoverCreatorsModal({
               title="Back"
               aria-label="Back"
             >
-              <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+              <ArrowLeft size={26} strokeWidth={2.1} color="var(--atelier-ivory, #f2efe9)" />
             </button>
             <div style={{ display: "flex", alignItems: "center" }}>
               <h2 style={titleStyle}>Discover Creators</h2>
@@ -311,7 +313,7 @@ export default function DiscoverCreatorsModal({
             title="Close"
             aria-label="Close"
           >
-            <X size={20} color="#8e8e93" />
+            <X size={22} strokeWidth={1.85} color="var(--atelier-muted, #8a877f)" />
           </button>
         </div>
 
@@ -320,7 +322,7 @@ export default function DiscoverCreatorsModal({
           {/* Search Input Bar (Scrolls with content) */}
           <div style={searchBarWrapper}>
             <div style={searchBoxStyle}>
-              <Search size={16} color="#8e8e93" style={{ flexShrink: 0 }} />
+              <Search size={19} color="#8e8e93" style={{ flexShrink: 0 }} />
               <input 
                 type="text"
                 value={searchQuery}
@@ -335,7 +337,7 @@ export default function DiscoverCreatorsModal({
                   style={clearSearchBtn}
                   title="Clear"
                 >
-                  <X size={14} color="#8e8e93" />
+                  <X size={18} color="#8e8e93" />
                 </button>
               )}
             </div>
@@ -487,17 +489,23 @@ export default function DiscoverCreatorsModal({
                                 {/* Bottom gradient vignette */}
                                 <div style={thumbnailOverlayStyle} />
 
-                                {/* View count at bottom-left */}
-                                <div style={viewBadgeStyle}>
-                                  <Play size={9} fill="#d4d4d8" color="#d4d4d8" style={{ marginRight: "3px" }} />
-                                  <span>{formatViews(video.views)}</span>
-                                </div>
-
-                                {/* Optional premium badge */}
-                                {video.is_premium && (
-                                  <div style={premiumBadgeStyle}>
-                                    ★
+                                {/* View count at bottom-left (hidden on premium videos) */}
+                                {!(video.is_premium || video.category === "premium") && (
+                                  <div style={viewBadgeStyle}>
+                                    <Play size={9} fill="#d4d4d8" color="#d4d4d8" style={{ marginRight: "3px" }} />
+                                    <span>{formatViews(video.views)}</span>
                                   </div>
+                                )}
+
+                                {/* Optional premium star unlock pill at top-left */}
+                                {(video.is_premium || video.category === "premium") && (
+                                  <AtelierStarUnlockTag
+                                    stars={getPremiumVideoUnlockStars(video)}
+                                    unlocked={isUserSubscribedToCreator(currentUser, video)}
+                                    starsOnly
+                                    compact
+                                    style={{ position: "absolute", top: "5px", left: "5px", zIndex: 2 }}
+                                  />
                                 )}
                               </div>
                             );
@@ -505,16 +513,16 @@ export default function DiscoverCreatorsModal({
                         </div>
                       )}
 
-                      {/* Bottom Row: Follow (white, rounded edge) & Subscribe (red, rounded edge), no icons */}
+                      {/* Bottom Row: Follow & Subscribe */}
                       <div style={actionRowStyle}>
                         <button
                           onClick={(e) => handleFollowToggle(e, creator)}
                           disabled={isUpdating}
                           style={{
                             ...followBtnStyle,
-                            background: isFollowing ? "rgba(255, 255, 255, 0.08)" : "#e4e4e7",
-                            color: isFollowing ? "#a1a1aa" : "#09090b",
-                            border: isFollowing ? "1px solid rgba(255, 255, 255, 0.12)" : "none"
+                            background: isFollowing ? "#181a20" : "var(--atelier-ivory, #f3f4f6)",
+                            color: isFollowing ? "var(--atelier-muted, #9ca3af)" : "#0a0b0d",
+                            border: "none"
                           }}
                         >
                           {isFollowing ? "Following" : "Follow"}
@@ -524,9 +532,9 @@ export default function DiscoverCreatorsModal({
                           onClick={(e) => handleSubscribeClick(e, creator)}
                           style={{
                             ...subscribeBtnStyle,
-                            background: isSubscribed ? "rgba(225, 29, 72, 0.14)" : "#e11d48",
-                            color: isSubscribed ? "#f43f5e" : "#f4f4f5",
-                            border: isSubscribed ? "1px solid rgba(225, 29, 72, 0.28)" : "none"
+                            background: isSubscribed ? "#232732" : "#16181e",
+                            color: "#e5e7eb",
+                            border: "none"
                           }}
                         >
                           {isSubscribed ? "Subscribed" : "Subscribe"}
@@ -567,8 +575,9 @@ const backdropStyle = {
   position: "fixed",
   inset: 0,
   zIndex: 1000010,
-  backgroundColor: "rgba(0, 0, 0, 0.82)",
-  backdropFilter: "blur(10px)",
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -580,10 +589,10 @@ const desktopModalStyle = {
   maxWidth: "680px",
   height: "85vh",
   maxHeight: "820px",
-  backgroundColor: "#121212",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  boxShadow: "0 25px 60px rgba(0, 0, 0, 0.9)",
+  backgroundColor: "#0e0f13",
+  borderRadius: "24px",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  boxShadow: "0 14px 40px rgba(0, 0, 0, 0.36)",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
@@ -596,7 +605,7 @@ const mobileModalStyle = {
   width: "100%",
   height: "100dvh",
   minHeight: "100%",
-  backgroundColor: "#09090b",
+  backgroundColor: "#0a0b0d",
   display: "flex",
   flexDirection: "column",
   overflow: "hidden",
@@ -609,19 +618,22 @@ const headerStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "16px 18px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  background: "#09090b",
+  padding: "12px 18px",
+  borderBottom: "none",
+  background: "rgba(10, 11, 13, 0.92)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
   flexShrink: 0,
   zIndex: 10
 };
 
 const titleStyle = {
-  fontSize: "16.5px",
+  fontFamily: "inherit",
+  fontSize: "19px",
   fontWeight: "700",
-  color: "#d4d4d8",
+  color: "#f4f4f5",
   margin: 0,
-  letterSpacing: "0.2px"
+  letterSpacing: "-0.02em"
 };
 
 const navBackBtnStyle = {
@@ -651,7 +663,11 @@ const iconBtnStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "6px",
+  minWidth: "42px",
+  minHeight: "42px",
+  width: "42px",
+  height: "42px",
+  padding: 0,
   borderRadius: "50%",
   transition: "background 0.2s ease"
 };
@@ -676,10 +692,10 @@ const searchBoxStyle = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  background: "inherit",
+  background: "#16181e",
   borderRadius: "9999px",
   padding: "9px 16px",
-  border: "1px solid rgba(255, 255, 255, 0.15)",
+  border: "none",
   boxSizing: "border-box"
 };
 
@@ -688,7 +704,7 @@ const searchInputStyle = {
   background: "transparent",
   border: "none",
   outline: "none",
-  color: "#d4d4d8",
+  color: "#f4f4f5",
   fontSize: "14px",
   lineHeight: "1.4"
 };
@@ -696,6 +712,8 @@ const searchInputStyle = {
 const clearSearchBtn = {
   background: "transparent",
   border: "none",
+  width: "32px",
+  height: "32px",
   padding: 0,
   cursor: "pointer",
   display: "flex",
@@ -714,8 +732,8 @@ const categoryTrackStyle = {
 };
 
 const categoryPillStyle = {
-  border: "1px solid",
-  borderRadius: "20px",
+  border: "none",
+  borderRadius: "9999px",
   padding: "6px 13px",
   fontSize: "12px",
   fontWeight: "600",
@@ -819,11 +837,11 @@ const nameRowStyle = {
 };
 
 const displayNameStyle = {
-  fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', 'Proxima Nova', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-  fontSize: "16px",
-  fontWeight: "800",
-  letterSpacing: "-0.2px",
-  color: "#d4d4d8",
+  fontFamily: "var(--font-sans, 'Inter', 'Plus Jakarta Sans', sans-serif)",
+  fontSize: "15.5px",
+  fontWeight: "700",
+  letterSpacing: "-0.015em",
+  color: "#f3f4f6",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -832,12 +850,14 @@ const displayNameStyle = {
 };
 
 const categoryBadgeStyle = {
+  fontFamily: "var(--font-mono, monospace)",
   fontSize: "9.5px",
   fontWeight: "600",
-  color: "#00aff0",
-  background: "rgba(0, 175, 240, 0.12)",
-  padding: "1px 5px",
-  borderRadius: "6px",
+  color: "#d1d5db",
+  background: "#12141a",
+  border: "1px solid #22252c",
+  padding: "1px 6px",
+  borderRadius: "5px",
   whiteSpace: "nowrap",
   flexShrink: 0,
   lineHeight: "1.2"
@@ -928,19 +948,6 @@ const viewBadgeStyle = {
   pointerEvents: "none"
 };
 
-const premiumBadgeStyle = {
-  position: "absolute",
-  top: "4px",
-  right: "4px",
-  backgroundColor: "rgba(255, 180, 0, 0.9)",
-  color: "#000000",
-  fontSize: "8px",
-  fontWeight: "800",
-  padding: "1px 3px",
-  borderRadius: "3px",
-  pointerEvents: "none"
-};
-
 const actionRowStyle = {
   display: "flex",
   alignItems: "center",
@@ -952,7 +959,7 @@ const actionRowStyle = {
 const followBtnStyle = {
   flex: 1,
   height: "36px",
-  borderRadius: "20px",
+  borderRadius: "9999px",
   fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",
@@ -967,7 +974,7 @@ const followBtnStyle = {
 const subscribeBtnStyle = {
   flex: 1,
   height: "36px",
-  borderRadius: "20px",
+  borderRadius: "9999px",
   fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",

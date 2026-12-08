@@ -32,8 +32,8 @@ export default function DMCA() {
         If you choose to request removal of content, please remember that you are initiating a legal process. Do not make false claims. Misuse of this process may result in the suspension of your account or other legal consequences.
       </p>
 
-      <div style={noticeBoxStyle}>
-        <p style={{ ...textBlockStyle, color: "#f4f4f5", fontWeight: "600" }}>Your DMCA Notice must include the following:</p>
+      <div className="atelier-legal-callout" style={noticeBoxStyle}>
+        <p style={{ ...textBlockStyle, color: "#f2efe9", fontWeight: "600" }}>Your DMCA Notice must include the following:</p>
         <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "10px", margin: 0 }}>
           <li>Identification of the copyrighted work you believe to have been infringed.</li>
           <li>Identification of the material you believe to be infringing, including the <strong>exact URL(s)</strong>.</li>
@@ -45,16 +45,16 @@ export default function DMCA() {
       </div>
 
       <h3 style={subHeaderStyle}>Designated Copyright Agent</h3>
-      <div style={noticeBoxStyle}>
-        <p style={{ margin: 0, color: "#d4d4d8", lineHeight: "1.7" }}>
-          <strong style={{ color: "#f4f4f5" }}>Compliance Officer</strong><br/>
+      <div className="atelier-legal-callout" style={noticeBoxStyle}>
+        <p style={{ margin: 0, color: "#d6d3cc", lineHeight: "1.7" }}>
+          <strong style={{ color: "#f2efe9" }}>Compliance Officer</strong><br/>
           {APP_CONFIG.companyName}<br/>
           {APP_CONFIG.legalAddress.map((line, index) => (
             <React.Fragment key={index}>
               {line}<br/>
             </React.Fragment>
           ))}
-          <strong>Email:</strong> <a href={`mailto:${APP_CONFIG.supportEmail}`} style={{ color: "#f43f5e", textDecoration: "none" }}>{APP_CONFIG.supportEmail}</a>
+          <strong>Email:</strong> <a href={`mailto:${APP_CONFIG.supportEmail}`} style={{ color: "#f3f4f6", textDecoration: "underline" }}>{APP_CONFIG.supportEmail}</a>
         </p>
       </div>
 
@@ -63,8 +63,8 @@ export default function DMCA() {
         If you believe that material you posted on <strong>{brandName}</strong> was removed by mistake or misidentification, you may file a counter-notification with our designated agent listed above.
       </p>
 
-      <div style={noticeBoxStyle}>
-        <p style={{ ...textBlockStyle, color: "#f4f4f5", fontWeight: "600" }}>The Counter-Notice must include:</p>
+      <div className="atelier-legal-callout" style={noticeBoxStyle}>
+        <p style={{ ...textBlockStyle, color: "#f2efe9", fontWeight: "600" }}>The Counter-Notice must include:</p>
         <ul style={{ paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "10px", margin: 0 }}>
           <li>Your name, address, and phone number.</li>
           <li>Identification of the content and its location before removal.</li>

@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { 
-  ArrowLeft, Settings, Grid3X3, Heart, Lock, Share2,
+  ArrowLeft, Settings, Grid3X3, Heart, Lock,
   Camera, Sparkles, Edit3, MapPin, Globe, Award, ExternalLink, ShieldCheck, Eye,
-  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Bell, Repeat2
+  Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Repeat2, Star
 } from "lucide-react"; 
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
 import DirectMessageIcon from "../components/DirectMessageIcon"; 
+import { AtelierBellGlyph } from "../components/AtelierIdentity";
+import { getNextOverlayZIndex } from "../utils/zIndex";
 import VideoCard from "../components/VideoCard"; 
 import SettingsView from "../components/SettingsView"; 
 import CreatorSetupModal from "../components/CreatorSetupModal";
@@ -17,8 +19,9 @@ import DiscoverCreatorsSection from "../components/DiscoverCreatorsSection";
 import DiscoverCreatorsModal from "../components/DiscoverCreatorsModal";
 import StoryAvatar from "../components/StoryAvatar";
 import StoryHighlightsTray from "../components/StoryHighlightsTray";
+import StoryComposerModal from "../components/StoryComposerModal";
 import FeedPost from "../components/FeedPost";
-import { isBackgroundScrollLocked } from "../utils/scrollLock";
+import { isBackgroundScrollLocked, useRestoreScrollAfterOverlay } from "../utils/scrollLock";
 import PostOptionsModal from "../components/PostOptionsModal";
 import ReportModal from "../components/ReportModal";
 import FollowListModal from "../components/FollowListModal";
@@ -26,6 +29,8 @@ import DesktopLeftSidebar from "../components/DesktopLeftSidebar";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
 import PullToRefresh from "../components/PullToRefresh";
 import { useVideos } from "../hooks/useVideos";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
@@ -33,12 +38,17 @@ import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subsc
 import { showToast, promptLogin, openShareSheet, showConfirm } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
-import { getAuthAndViewerHeaders } from "../utils/viewer";
+import { getAuthAndViewerHeaders, navigateSpa } from "../utils/viewer";
+import { formatStars, openStarStoreModal, openPremiumUnlockModal } from "../utils/stars";
+import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks } from "../utils/bioLinks";
+import { StarMark } from "../components/StarEmblems";
 
 export default function Profile({ 
   user, 
   isActive = true,
+  isRootModalOpen = false,
   onLogout, 
+  onNavigateTab = null,
   setHideFooter, 
   setActiveVideo, 
   setShowPaywall, 
@@ -71,6 +81,7 @@ export default function Profile({
   const [deletedVideoIds, setDeletedVideoIds] = useState(new Set());
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showStoryComposer, setShowStoryComposer] = useState(false);
   const [showDiscoverCreators, setShowDiscoverCreators] = useState(false);
   const [uploadDefaultCategory, setUploadDefaultCategory] = useState("community");
   
@@ -79,6 +90,7 @@ export default function Profile({
   const [showEditModal, setShowEditModal] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [followListTab, setFollowListTab] = useState(null); // "followers" | "following" | null
+  const [followListZIndex, setFollowListZIndex] = useState(1000250);
   const [optionsVideo, setOptionsVideo] = useState(null);
   const [reportedVideo, setReportedVideo] = useState(null);
 
@@ -88,6 +100,7 @@ export default function Profile({
     showPreviewModal || 
     showStudioModal || 
     showUploadModal || 
+    showStoryComposer ||
     showDiscoverModal || 
     followListTab ||
     optionsVideo || 
@@ -152,6 +165,7 @@ export default function Profile({
   }, [isDesktop]);
 
   const shouldHideUI = isUIHidden && !isDesktop; // Mobile only
+  useSmoothWheelScroll(scrollContainerRef, { enabled: isDesktop && isActive });
 
   useEffect(() => {
     const handleResize = () => setIsDesktop(window.innerWidth > 1024);
@@ -199,6 +213,35 @@ export default function Profile({
     };
   }, [user?.username]);
 
+  // Keep highlights tray synced whenever stories or highlights change across StoryComposer, StoryPlayer, or CreatorStudio
+  useEffect(() => {
+    if (!user?.username) return;
+    const handleHighlightsSync = async (e) => {
+      const targetUname = String(e?.detail?.username || user.username).replace(/^@/, "").toLowerCase();
+      if (targetUname !== String(user.username).toLowerCase()) return;
+      if (e?.detail?.highlight && (e.detail.action === "created" || e.detail.action === "updated")) {
+        const hl = e.detail.highlight;
+        setHighlights((prev) => [hl, ...prev.filter((h) => h.id !== hl.id && !h.is_auto)]);
+        return;
+      }
+      if (e?.detail?.action === "deleted" && e?.detail?.deletedId) {
+        setHighlights((prev) => prev.filter((h) => h.id !== e.detail.deletedId));
+        return;
+      }
+      try {
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/highlights`, {
+          headers: getAuthAndViewerHeaders()
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.highlights)) setHighlights(data.highlights);
+        }
+      } catch (_) {}
+    };
+    window.addEventListener("highlightsUpdated", handleHighlightsSync);
+    return () => window.removeEventListener("highlightsUpdated", handleHighlightsSync);
+  }, [user?.username]);
+
   const currentViewRef = useRef(currentView);
   useEffect(() => {
     currentViewRef.current = currentView;
@@ -215,6 +258,7 @@ export default function Profile({
   }, [followListTab]);
 
   const handleOpenFollowList = useCallback((tab) => {
+    setFollowListZIndex(getNextOverlayZIndex());
     followListTabRef.current = tab;
     setFollowListTab(tab);
     const currentState = window.history.state || {};
@@ -252,6 +296,17 @@ export default function Profile({
     if (window.history.state?.profileFollowList) {
       window.history.back();
     }
+  }, []);
+
+  useEffect(() => {
+    const clearNestedModals = () => {
+      followListTabRef.current = null;
+      setFollowListTab(null);
+      activeGroupRef.current = null;
+      setActiveGroup(null);
+    };
+    window.addEventListener("navigateToTab", clearNestedModals);
+    return () => window.removeEventListener("navigateToTab", clearNestedModals);
   }, []);
 
   const handleOpenSettings = () => {
@@ -368,9 +423,15 @@ export default function Profile({
     }
   }, [isActive]);
 
+  const isMediaPaused = Boolean(isAnyModalOpen || isRootModalOpen || !isActive);
+
   useEffect(() => {
     const handleTabReselected = (e) => {
       if (e?.detail === "profile") {
+        if (activeProfileTabRef.current) {
+          subTabScrollRef.current[activeProfileTabRef.current] = 0;
+        }
+        scrollPositionRef.current = 0;
         if (currentViewRef.current === "settings") {
           currentViewRef.current = "profile";
           setCurrentView("profile");
@@ -403,8 +464,8 @@ export default function Profile({
     setActiveGroup(null);
   }, [activeTab]);
 
-  const fetchLimit = isDesktop ? 15 : 12;
-  const creatorPostsLimit = 12;
+  const fetchLimit = isDesktop ? 24 : 18;
+  const creatorPostsLimit = isDesktop ? 24 : 18;
 
   const { videos: liked, loading: likedLoading, hasMore: hasMoreLiked, loadMore: loadMoreLiked, refresh: refreshLiked } = useVideos("likes", fetchLimit, Boolean(visitedTabs.likes));
   const { videos: saved, loading: savedLoading, hasMore: hasMoreSaved, loadMore: loadMoreSaved, refresh: refreshSaved } = useVideos("saved", fetchLimit, Boolean(visitedTabs.saved));
@@ -428,6 +489,7 @@ export default function Profile({
       );
       const data = await res.json();
       if (data?.videos) {
+        warmGalleryThumbnails(data.videos, { limit: creatorPostsLimit });
         setCreatorPosts(prev => {
           const combined = isNew ? data.videos : [...prev, ...data.videos];
           const map = new Map();
@@ -442,7 +504,7 @@ export default function Profile({
     } finally {
       setCreatorPostsLoading(false);
     }
-  }, [user?.username]);
+  }, [user?.username, creatorPostsLimit]);
 
   const fetchCreatorPremiumPosts = useCallback(async (targetPage, isNew) => {
     if (!user?.username || !user?.is_creator) return;
@@ -454,6 +516,7 @@ export default function Profile({
       );
       const data = await res.json();
       if (data?.videos) {
+        warmGalleryThumbnails(data.videos, { limit: creatorPostsLimit });
         setCreatorPremiumPosts(prev => {
           const combined = isNew ? data.videos : [...prev, ...data.videos];
           const map = new Map();
@@ -486,12 +549,12 @@ export default function Profile({
 
   useEffect(() => {
     const handleRepostSync = (e) => {
-      const { message_id, reposted, reposts_count, video } = e.detail || {};
+      const { message_id, reposted, reposts_count } = e.detail || {};
       const targetId = String(message_id || "");
       if (!targetId) return;
 
-      setCreatorPosts((prev) => {
-        const updated = prev.map((v) =>
+      const syncOwnList = (prev) =>
+        (prev || []).map((v) =>
           String(v.message_id || "") === targetId
             ? {
                 ...v,
@@ -500,38 +563,13 @@ export default function Profile({
               }
             : v
         );
-        if (!reposted) {
-          return updated.filter(
-            (v) => !(String(v.message_id || "") === targetId && v.reposted_by && Number(v.reposted_by.id) === Number(user?.id))
-          );
-        }
-        if (video && user?.id) {
-          const hasRepostEntry = updated.some(
-            (v) => String(v.message_id || "") === targetId && v.reposted_by && Number(v.reposted_by.id) === Number(user.id)
-          );
-          if (!hasRepostEntry) {
-            return [
-              {
-                ...video,
-                is_reposted: true,
-                reposts_count: typeof reposts_count === "number" ? reposts_count : Number(video.reposts_count || 0),
-                reposted_by: {
-                  id: Number(user.id),
-                  username: user.username,
-                  display_name: user.display_name || user.username,
-                  is_verified: Boolean(user.is_verified)
-                }
-              },
-              ...updated
-            ];
-          }
-        }
-        return updated;
-      });
+
+      setCreatorPosts(syncOwnList);
+      setCreatorPremiumPosts(syncOwnList);
     };
     window.addEventListener("videoRepostChanged", handleRepostSync);
     return () => window.removeEventListener("videoRepostChanged", handleRepostSync);
-  }, [user?.id, user?.username, user?.display_name, user?.is_verified]);
+  }, []);
 
   useEffect(() => {
     if (user?.is_creator && user?.username && activeTab === "premium" && !hasLoadedPremiumOnce && !creatorPremiumLoading) {
@@ -792,6 +830,7 @@ export default function Profile({
   useEffect(() => {
     if (!hasMore || loading || activeGroup) return;
 
+    const rootEl = isDesktop ? scrollContainerRef.current : null;
     const observer = new IntersectionObserver(
       (entries) => {
         const target = entries[0];
@@ -799,7 +838,7 @@ export default function Profile({
           loadMore();
         }
       },
-      { root: null, rootMargin: "350px", threshold: 0.1 }
+      { root: rootEl, rootMargin: "1400px 0px", threshold: 0 }
     );
 
     const el = loaderRef.current;
@@ -808,7 +847,7 @@ export default function Profile({
       if (el) observer.unobserve(el);
       observer.disconnect();
     };
-  }, [loading, loadMore, activeGroup, hasMore]);
+  }, [loading, loadMore, activeGroup, hasMore, isDesktop]);
 
   const scrollToProfileTop = useCallback(() => {
     if (isDesktop && scrollContainerRef.current) {
@@ -824,7 +863,7 @@ export default function Profile({
     if (!target) return;
 
     const handleScroll = () => {
-      if (!isActive || currentView !== "profile" || isBackgroundScrollLocked()) return;
+      if (!isActive || currentView !== "profile" || isMediaPaused || isBackgroundScrollLocked()) return;
       const currentY = isDesktop
         ? (scrollContainerRef.current?.scrollTop || 0)
         : (window.scrollY || document.documentElement.scrollTop || 0);
@@ -852,7 +891,21 @@ export default function Profile({
     handleScroll();
     target.addEventListener("scroll", handleScroll, { passive: true });
     return () => target.removeEventListener("scroll", handleScroll);
-  }, [isDesktop, isActive, currentView]);
+  }, [isDesktop, isActive, currentView, isMediaPaused]);
+
+  const getSavedProfileScrollY = useCallback(() => {
+    if (activeGroupRef.current) return 0;
+    return (activeProfileTabRef.current ? subTabScrollRef.current[activeProfileTabRef.current] : undefined) ?? scrollPositionRef.current ?? 0;
+  }, []);
+
+  useRestoreScrollAfterOverlay({
+    isActive: isActive && currentView === "profile",
+    isBlocked: isMediaPaused || currentView !== "profile",
+    isDesktop,
+    getSavedY: getSavedProfileScrollY,
+    getScrollY: getProfileScrollY,
+    setScrollY: setProfileScrollY
+  });
 
   const handleOpenVideo = useCallback(async (video, e) => {
     if (e && typeof e.preventDefault === "function") {
@@ -902,15 +955,16 @@ export default function Profile({
     if (isPremium) {
       const hasAccess = isUserSubscribedToCreator(user, video);
       if (!hasAccess) {
-        const token = localStorage.getItem("token");
-        if (!token) {
-          promptLogin("subscribe");
-          return;
-        }
         const creatorHandle = getVideoCreatorHandle(video);
-        window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
-          detail: { username: creatorHandle, autoSubscribe: true } 
-        }));
+        openPremiumUnlockModal({
+          video,
+          onUnlocked: (unlockedVid) => handleOpenVideo(unlockedVid, e),
+          onOpenCreator: (uname, opts) => {
+            window.dispatchEvent(new CustomEvent("openCreatorProfile", { 
+              detail: { username: uname || creatorHandle, ...(opts || { autoSubscribe: true }) } 
+            }));
+          }
+        });
         return;
       }
     }
@@ -1049,9 +1103,17 @@ export default function Profile({
           <CreatorSetupModal 
             user={user}
             onClose={() => setShowSetupModal(false)}
-            onSetupSuccess={(updatedUser) => {
+            onSetupSuccess={(updatedUser, meta) => {
               handleUpdateSuccess(updatedUser);
-              setShowSetupModal(false);
+              if (meta?.completed) {
+                setShowSetupModal(false);
+                if (meta?.action === "upload") {
+                  setUploadDefaultCategory(Number(updatedUser?.subscription_price || 0) > 0 ? "premium" : "community");
+                  setShowUploadModal(true);
+                } else if (meta?.action === "studio") {
+                  setShowStudioModal(true);
+                }
+              }
             }}
           />
         )}
@@ -1115,15 +1177,14 @@ export default function Profile({
                 <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
                   {/* Line 1: Display Name */}
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
-                    <h1 style={{
+                    <h1 style={getCreatorDisplayNameStyle(user?.username, user?.display_name || user?.username || "Member", {
                       margin: 0,
-                      fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', 'Proxima Nova', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-                      fontSize: "22px",
+                      fontSize: "24px",
                       fontWeight: "800",
-                      letterSpacing: "-0.4px",
-                      color: "#f4f4f5",
-                      lineHeight: "1.2"
-                    }}>
+                      letterSpacing: "-0.02em",
+                      color: "#f3f4f6",
+                      lineHeight: "1.18"
+                    })}>
                       {user?.display_name || user?.username || "Member"}
                     </h1>
                     {(user?.is_creator || user?.is_verified) && (
@@ -1133,8 +1194,8 @@ export default function Profile({
 
                   {/* Line 2: Username below Display Name */}
                   <span style={{
-                    fontSize: "13.5px",
-                    color: "#a1a1aa",
+                    fontSize: "13px",
+                    color: "var(--atelier-muted, #8a877f)",
                     fontWeight: "500",
                     marginTop: "2px",
                     marginBottom: "10px"
@@ -1155,10 +1216,10 @@ export default function Profile({
                       style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                       title="View followers"
                     >
-                      <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                      <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                         {formatStat(followersCount)}
                       </span>
-                      <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                         Followers
                       </span>
                     </div>
@@ -1168,19 +1229,19 @@ export default function Profile({
                       style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                       title="View following"
                     >
-                      <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                      <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                         {formatStat(followingCount)}
                       </span>
-                      <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                         Following
                       </span>
                     </div>
 
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                      <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                      <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                         {formatStat(likesCount)}
                       </span>
-                      <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                         Likes
                       </span>
                     </div>
@@ -1204,7 +1265,7 @@ export default function Profile({
                     style={mobileAvatarEditBadge}
                     title="Change Profile Photo"
                   >
-                    <Camera size={14} color="#d4d4d8" />
+                    <Camera size={16} color="#f3f4f6" strokeWidth={1.75} />
                   </button>
                 </div>
 
@@ -1216,8 +1277,9 @@ export default function Profile({
                   onClick={() => setShowEditModal(true)} 
                   style={{
                     ...mobileActionButton,
-                    backgroundColor: "#e4e4e7",
-                    color: "#09090b",
+                    backgroundColor: "#f3f4f6",
+                    color: "#0a0b0d",
+                    border: "none",
                     fontWeight: "700"
                   }}
                 >
@@ -1230,13 +1292,13 @@ export default function Profile({
                   }} 
                   style={{
                     ...mobileActionButton,
-                    backgroundColor: "#27272a",
+                    backgroundColor: "#16181e",
                     color: "#f4f4f5",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    fontWeight: "700"
+                    border: "none",
+                    fontWeight: "600"
                   }}
                 >
-                  <Plus size={18} color="#f4f4f5" />
+                  <Plus size={20} strokeWidth={1.85} color="#f4f4f5" />
                   <span>Upload</span>
                 </button>
                 <button
@@ -1246,9 +1308,9 @@ export default function Profile({
                     height: "44px",
                     width: "44px",
                     minWidth: "44px",
-                    borderRadius: "22px",
-                    backgroundColor: showDiscoverCreators ? "rgba(255, 255, 255, 0.18)" : "#27272a",
-                    border: showDiscoverCreators ? "1px solid rgba(255, 255, 255, 0.28)" : "1px solid rgba(255, 255, 255, 0.08)",
+                    borderRadius: "9999px",
+                    backgroundColor: showDiscoverCreators ? "#232732" : "#16181e",
+                    border: "none",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -1259,22 +1321,28 @@ export default function Profile({
                   title="Discover creators"
                   aria-label="Discover creators"
                 >
-                  <UserPlus size={19} color={showDiscoverCreators ? "#f4f4f5" : "#d4d4d8"} />
+                  <UserPlus size={21} strokeWidth={1.7} color={showDiscoverCreators ? "#f3f4f6" : "#d1d5db"} />
                 </button>
               </div>
 
               {/* Bio text brought BELOW the Action Buttons */}
-              {(user?.creator_bio || user?.bio || user?.is_creator) && (
-                <p style={{
-                  fontSize: "13.5px",
-                  color: "#d4d4d8",
-                  lineHeight: "1.4",
-                  margin: "6px 0 6px 0",
-                  wordBreak: "break-word"
-                }}>
-                  {user?.creator_bio || user?.bio || APP_CONFIG.profileBioSubtitle}
-                </p>
-              )}
+              {(user?.creator_bio || user?.bio || user?.is_creator) && (() => {
+                const bioVal = String(user?.creator_bio || user?.bio || APP_CONFIG.profileBioSubtitle || "");
+                const isLongX = bioVal.trim().length >= 125;
+                return (
+                  <p style={{
+                    fontSize: "13.5px",
+                    color: "#d1d5db",
+                    lineHeight: "1.45",
+                    margin: "8px 0 6px 0",
+                    maxWidth: isLongX ? "100%" : "min(68%, 245px)",
+                    whiteSpace: "pre-line",
+                    wordBreak: "break-word"
+                  }}>
+                    {renderBioWithLinks(bioVal)}
+                  </p>
+                );
+              })()}
 
               {/* Website Link & Location */}
               {(user?.website || user?.location) && (
@@ -1286,13 +1354,13 @@ export default function Profile({
                       rel="noopener noreferrer" 
                       style={websiteLinkStyle}
                     >
-                      <Link2 size={13} color="#00aff0" />
+                      <Link2 size={13} color={CALM_LINK_BLUE} />
                       <span>{user.website.replace(/^https?:\/\//, "")}</span>
                     </a>
                   )}
                   {user?.location && (
-                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "#8e8e93" }}>
-                      <MapPin size={13} color="#8e8e93" />
+                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "var(--atelier-muted, #8a877f)" }}>
+                      <MapPin size={13} color="var(--atelier-muted, #8a877f)" />
                       <span>{user.location}</span>
                     </div>
                   )}
@@ -1308,15 +1376,14 @@ export default function Profile({
                 
                 {/* Line 1: Display Name */}
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
-                  <h1 style={{
-                    fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', 'Proxima Nova', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                  <h1 style={getCreatorDisplayNameStyle(user?.username, user?.display_name || user?.username || "Member", {
                     fontSize: "34px",
                     fontWeight: "800",
-                    letterSpacing: "-0.6px",
-                    color: "#f4f4f5",
+                    letterSpacing: "-0.02em",
+                    color: "#f3f4f6",
                     margin: 0,
-                    lineHeight: "1.15"
-                  }}>
+                    lineHeight: "1.14"
+                  })}>
                     {user?.display_name || user?.username || "Member"}
                   </h1>
                   {(user?.is_creator || user?.is_verified) && (
@@ -1326,8 +1393,8 @@ export default function Profile({
 
                 {/* Line 2: Username below Display Name */}
                 <span style={{
-                  fontSize: "15px",
-                  color: "#a1a1aa",
+                  fontSize: "14.5px",
+                  color: "var(--atelier-muted, #8a877f)",
                   fontWeight: "500",
                   display: "block",
                   marginBottom: "14px"
@@ -1348,10 +1415,10 @@ export default function Profile({
                     style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                     title="View followers"
                   >
-                    <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                    <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                       {formatStat(followersCount)}
                     </span>
-                    <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
+                    <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
                       Followers
                     </span>
                   </div>
@@ -1361,19 +1428,19 @@ export default function Profile({
                     style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                     title="View following"
                   >
-                    <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                    <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                       {formatStat(followingCount)}
                     </span>
-                    <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
+                    <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
                       Following
                     </span>
                   </div>
 
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                    <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                    <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                       {formatStat(likesCount)}
                     </span>
-                    <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
+                    <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
                       Likes
                     </span>
                   </div>
@@ -1385,8 +1452,9 @@ export default function Profile({
                     onClick={() => setShowEditModal(true)} 
                     style={{
                       ...desktopActionButton,
-                      backgroundColor: "#e4e4e7",
-                      color: "#09090b",
+                      backgroundColor: "#f3f4f6",
+                      color: "#0a0b0d",
+                      border: "none",
                       fontWeight: "700"
                     }}
                   >
@@ -1399,13 +1467,13 @@ export default function Profile({
                     }} 
                     style={{
                       ...desktopActionButton,
-                      backgroundColor: "#27272a",
+                      backgroundColor: "#16181e",
                       color: "#f4f4f5",
-                      border: "1px solid rgba(255,255,255,0.08)",
-                      fontWeight: "700"
+                      border: "none",
+                      fontWeight: "600"
                     }}
                   >
-                    <Plus size={18} color="#f4f4f5" />
+                    <Plus size={20} strokeWidth={1.85} color="#f4f4f5" />
                     <span>Upload Video</span>
                   </button>
                   <button
@@ -1415,9 +1483,9 @@ export default function Profile({
                       height: "44px",
                       width: "44px",
                       minWidth: "44px",
-                      borderRadius: "22px",
-                      backgroundColor: showDiscoverCreators ? "rgba(255, 255, 255, 0.18)" : "#27272a",
-                      border: showDiscoverCreators ? "1px solid rgba(255, 255, 255, 0.28)" : "1px solid rgba(255, 255, 255, 0.08)",
+                      borderRadius: "9999px",
+                      backgroundColor: showDiscoverCreators ? "#232732" : "#16181e",
+                      border: "none",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1428,30 +1496,35 @@ export default function Profile({
                     title="Discover creators"
                     aria-label="Discover creators"
                   >
-                    <UserPlus size={19} color={showDiscoverCreators ? "#f4f4f5" : "#d4d4d8"} />
+                    <UserPlus size={21} strokeWidth={1.7} color={showDiscoverCreators ? "#f3f4f6" : "#d1d5db"} />
                   </button>
                   <button onClick={handleOpenSettings} style={desktopIconBtnStyle} title="Settings">
-                    <Settings size={18} color="#d4d4d8" />
+                    <Settings size={21} strokeWidth={1.7} color="#d1d5db" />
                   </button>
                 </div>
 
                 {/* Bio directly BELOW Action Buttons */}
-                {(user?.creator_bio || user?.bio || user?.is_creator) && (
-                  <p style={{
-                    fontSize: "14.5px",
-                    color: "#c8c8c8",
-                    lineHeight: "1.45",
-                    margin: "0 0 14px 0",
-                    maxWidth: "600px",
-                    wordBreak: "break-word"
-                  }}>
-                    {user?.creator_bio || user?.bio || APP_CONFIG.profileBioSubtitle}
-                  </p>
-                )}
+                {(user?.creator_bio || user?.bio || user?.is_creator) && (() => {
+                  const bioVal = String(user?.creator_bio || user?.bio || APP_CONFIG.profileBioSubtitle || "");
+                  const isLongX = bioVal.trim().length >= 125;
+                  return (
+                    <p style={{
+                      fontSize: isLongX ? "14px" : "13.5px",
+                      color: "#d1d5db",
+                      lineHeight: isLongX ? "1.48" : "1.46",
+                      margin: "0 0 14px 0",
+                      maxWidth: isLongX ? "540px" : "220px",
+                      whiteSpace: "pre-line",
+                      wordBreak: "break-word"
+                    }}>
+                      {renderBioWithLinks(bioVal)}
+                    </p>
+                  );
+                })()}
 
                 {/* Links & Meta */}
                 {(user?.website || user?.location) && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#8e8e93" }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#9ca3af" }}>
                     {user?.website && (
                       <a 
                         href={user.website.startsWith("http") ? user.website : `https://${user.website}`} 
@@ -1459,13 +1532,13 @@ export default function Profile({
                         rel="noopener noreferrer" 
                         style={websiteLinkStyle}
                       >
-                        <Link2 size={14} color="#00aff0" />
+                        <Link2 size={14} color={CALM_LINK_BLUE} />
                         <span>{user.website.replace(/^https?:\/\//, "")}</span>
                       </a>
                     )}
                     {user?.location && (
                       <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <MapPin size={14} color="#8e8e93" />
+                        <MapPin size={14} color="#9ca3af" />
                         <span>{user.location}</span>
                       </span>
                     )}
@@ -1488,7 +1561,7 @@ export default function Profile({
                   style={desktopAvatarEditBadge}
                   title="Change Profile Photo"
                 >
-                  <Camera size={16} color="#d4d4d8" />
+                  <Camera size={15} color="#f3f4f6" strokeWidth={1.7} />
                 </button>
               </div>
 
@@ -1520,7 +1593,7 @@ export default function Profile({
             style={{
               margin: 0,
               background: "transparent",
-              borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+              borderTop: "none",
               borderBottom: "none",
               padding: isDesktop ? "8px 0" : "4px 10px"
             }}
@@ -1532,8 +1605,13 @@ export default function Profile({
           highlights={highlights}
           creator={user}
           isOwner={true}
+          canCreateHighlights={Boolean(user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator")}
+          onPostStory={() => setShowStoryComposer(true)}
           onHighlightCreated={(newHl) => {
             setHighlights((prev) => [newHl, ...prev.filter(h => h.id !== newHl.id && !h.is_auto)]);
+          }}
+          onHighlightUpdated={(updatedHl) => {
+            setHighlights((prev) => [updatedHl, ...prev.filter(h => h.id !== updatedHl.id)]);
           }}
           onHighlightDeleted={(deletedId) => {
             setHighlights((prev) => prev.filter(h => h.id !== deletedId));
@@ -1546,23 +1624,24 @@ export default function Profile({
         {/* 🌟 INSTAGRAM PROFILE TABS NAVIGATION */}
         <div style={{ 
           ...tabsContainerStyle, 
-          justifyContent: isDesktop ? "center" : "space-around",
-          gap: isDesktop ? "32px" : "0",
-          borderTop: "1px solid #262626",
+          justifyContent: "space-around",
+          gap: "0",
+          borderTop: "none",
+          borderBottom: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))",
           top: isDesktop ? "53px" : "48px"
         }}>
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "videos"} 
             onClick={() => handleProfileTabSelect("videos")} 
-            icon={<Grid3X3 size={isDesktop ? 16 : 22} />} 
+            icon={<Grid3X3 size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
             label="POSTS" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "reposts"} 
             onClick={() => handleProfileTabSelect("reposts", refreshReposts)} 
-            icon={<Repeat2 size={isDesktop ? 16 : 22} />} 
+            icon={<Repeat2 size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
             label="REPOSTS" 
           />
           {user?.is_creator && (
@@ -1570,7 +1649,7 @@ export default function Profile({
               isDesktop={isDesktop} 
               active={activeTab === "premium"} 
               onClick={() => handleProfileTabSelect("premium")} 
-              icon={<Lock size={isDesktop ? 16 : 22} />} 
+              icon={<Lock size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
               label="VIP EXCLUSIVE" 
             />
           )}
@@ -1578,21 +1657,21 @@ export default function Profile({
             isDesktop={isDesktop} 
             active={activeTab === "likes"} 
             onClick={() => handleProfileTabSelect("likes")} 
-            icon={<Heart size={isDesktop ? 16 : 22} />} 
+            icon={<Heart size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
             label="LIKED" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "saved"} 
             onClick={() => handleProfileTabSelect("saved")} 
-            icon={<Bookmark size={isDesktop ? 16 : 22} />} 
+            icon={<Bookmark size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
             label="SAVED" 
           />
           <TabButton 
             isDesktop={isDesktop} 
             active={activeTab === "history"} 
             onClick={() => handleProfileTabSelect("history", refreshHistory)} 
-            icon={<Clock size={isDesktop ? 16 : 22} />} 
+            icon={<Clock size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
             label="HISTORY" 
           />
           {!user?.is_creator && (
@@ -1600,7 +1679,7 @@ export default function Profile({
               isDesktop={isDesktop} 
               active={activeTab === "subscriptions"} 
               onClick={() => handleProfileTabSelect("subscriptions")} 
-              icon={<Sparkles size={isDesktop ? 16 : 22} />} 
+              icon={<Sparkles size={isDesktop ? 22 : 25} strokeWidth={1.75} />} 
               label="VIP PASSES" 
             />
           )}
@@ -1608,7 +1687,7 @@ export default function Profile({
 
         {/* 🌟 VIDEO FEED GRID / SUBSCRIPTIONS */}
         <div style={{ 
-          paddingTop: (activeTab === "videos" || activeTab === "reposts") ? "0" : (isDesktop ? "20px" : "14px"),
+          paddingTop: activeTab === "videos" ? "0" : (isDesktop ? "20px" : "14px"),
           paddingBottom: "30px",
           width: "100%",
           boxSizing: "border-box"
@@ -1632,14 +1711,31 @@ export default function Profile({
           {activeTab === "subscriptions" ? (
             <div style={{ maxWidth: "600px", margin: "0 auto", padding: "10px 0" }}>
               {(!user?.subscriptions || user.subscriptions.length === 0) ? (
-                <div style={{ padding: "60px 20px", textAlign: "center", color: "#8e8e93" }}>
-                  <div style={{ width: "60px", height: "60px", borderRadius: "50%", border: "2px solid #333", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px auto" }}>
-                    <Sparkles size={28} color="#FFD700" />
+                <div style={{ padding: "64px 20px", textAlign: "center", color: "var(--atelier-muted, #8a877f)" }}>
+                  <div style={{
+                    width: "56px",
+                    height: "56px",
+                    borderRadius: "50%",
+                    border: "1px solid rgba(230, 213, 184, 0.28)",
+                    background: "rgba(230, 213, 184, 0.04)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    margin: "0 auto 16px auto"
+                  }}>
+                    <Sparkles size={24} strokeWidth={1.6} color="#d1d5db" />
                   </div>
-                  <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#d4d4d8", margin: "0 0 6px 0" }}>
+                  <h3 style={{
+                    fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+                    fontSize: "19px",
+                    fontWeight: "700",
+                    letterSpacing: "-0.015em",
+                    color: "#f3f4f6",
+                    margin: "0 0 8px 0"
+                  }}>
                     No Active VIP Passes
                   </h3>
-                  <p style={{ fontSize: "13px", color: "#8e8e93", maxWidth: "320px", margin: "0 auto 20px auto", lineHeight: "1.4" }}>
+                  <p style={{ fontSize: "13px", color: "var(--atelier-muted, #8a877f)", maxWidth: "320px", margin: "0 auto 20px auto", lineHeight: "1.5" }}>
                     Subscribe to your favorite creators to unlock their private releases and VIP exclusive content.
                   </p>
                 </div>
@@ -1650,9 +1746,9 @@ export default function Profile({
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      background: "#161616",
-                      border: "1px solid #262626",
-                      borderRadius: "14px",
+                      background: "#111215",
+                      border: "none",
+                      borderRadius: "18px",
                       padding: "14px 16px"
                     }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
@@ -1660,7 +1756,7 @@ export default function Profile({
                           width: "44px",
                           height: "44px",
                           borderRadius: "50%",
-                          background: "linear-gradient(135deg, #FFD700, #ff8c00)",
+                          background: "conic-gradient(from 140deg, #2e323b, #4b5563 45%, #17191d 75%, #2e323b)",
                           padding: "2px",
                           flexShrink: 0
                         }}>
@@ -1670,18 +1766,18 @@ export default function Profile({
                             alt=""
                             loading="lazy"
                             decoding="async"
-                            style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
+                            style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover", border: "1.5px solid #0a0b0d" }}
                           />
                         </div>
                         <div>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{ fontSize: "14px", fontWeight: "700", color: "#d4d4d8" }}>
+                            <span style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
                               {sub.creator_display_name || sub.creator_username || "Creator"}
                             </span>
                             <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />
                           </div>
-                          <div style={{ fontSize: "12px", color: "#8e8e93", marginTop: "2px" }}>
-                            @{sub.creator_username || "creator"} · <span style={{ color: "#f43f5e", fontWeight: "600" }}>Active VIP Pass</span>
+                          <div style={{ fontSize: "12px", color: "var(--atelier-muted, #8a877f)", marginTop: "2px" }}>
+                            @{sub.creator_username || "creator"} · <span style={{ color: "#d1d5db", fontWeight: "600" }}>Active VIP Pass</span>
                           </div>
                         </div>
                       </div>
@@ -1692,13 +1788,13 @@ export default function Profile({
                           }));
                         }}
                         style={{
-                          padding: "8px 16px",
-                          borderRadius: "100px",
-                          background: "rgba(255, 215, 0, 0.15)",
-                          border: "1px solid rgba(255, 215, 0, 0.4)",
-                          color: "#FFD700",
+                          padding: "8px 14px",
+                          borderRadius: "9999px",
+                          background: "#16181e",
+                          border: "none",
+                          color: "#e5e7eb",
                           fontSize: "12px",
-                          fontWeight: "700",
+                          fontWeight: "600",
                           cursor: "pointer",
                           display: "flex",
                           alignItems: "center",
@@ -1715,7 +1811,7 @@ export default function Profile({
             </div>
           ) : (
             <>
-              {(activeTab === "videos" || activeTab === "reposts") && !activeGroup ? (
+              {activeTab === "videos" && !activeGroup ? (
                 <div style={{ 
                   width: "100%"
                 }}>
@@ -1733,7 +1829,7 @@ export default function Profile({
                           window.dispatchEvent(new CustomEvent("openCommentModal", { detail: { video: vData } }));
                         }
                       }} 
-                      isAnyModalOpen={isAnyModalOpen} 
+                      isAnyModalOpen={isMediaPaused} 
                       onCreatorClick={onCreatorClick} 
                       onReportClick={(vData) => {
                         if (!localStorage.getItem("token")) return promptLogin("report");
@@ -1748,15 +1844,15 @@ export default function Profile({
                 <>
                   {activeTab === "history" && videosToDisplay.length > 0 && (
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 4px 12px 4px" }}>
-                      <span style={{ fontSize: "12.5px", color: "#a1a1aa", fontWeight: "600" }}>
+                      <span style={{ fontSize: "12.5px", color: "var(--atelier-muted, #8a877f)", fontWeight: "600" }}>
                         Recently Watched ({videosToDisplay.length})
                       </span>
                       <button
                         type="button"
                         onClick={handleClearWatchHistory}
                         style={{
-                          background: "#27272a",
-                          color: "#e4e4e7",
+                          background: "#181a20",
+                          color: "var(--atelier-ivory, #f2efe9)",
                           border: "none",
                           borderRadius: "9999px",
                           padding: "6px 12px",
@@ -1768,7 +1864,7 @@ export default function Profile({
                           cursor: "pointer"
                         }}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={13} strokeWidth={1.65} />
                         <span>Clear history</span>
                       </button>
                     </div>
@@ -1776,16 +1872,19 @@ export default function Profile({
                   <div style={{ 
                     display: "grid", 
                     gridTemplateColumns: isDesktop ? "repeat(4, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", 
-                    gap: isDesktop ? "16px" : "4px",
+                    gap: isDesktop ? "3px" : "2px",
+                    background: "#121318",
+                    borderRadius: "4px",
                     alignItems: "start",
                     animation: "fadeIn 0.3s ease-out",
                     width: "100%"
                   }}>
                     {videosToDisplay.map((v, idx) => (
                       <VideoCard 
-                        key={`${v.chat_id}:${v.message_id}`} 
+                        key={`${v.is_repost_entry || activeTab === "reposts" ? "rp-" : ""}${v.chat_id || ""}:${v.message_id || v.id || idx}`} 
                         video={v} 
-                        priority={idx < 2}
+                        priority={idx < (isDesktop ? 8 : 6)}
+                        isAnyModalOpen={isMediaPaused}
                         onOpen={(vData, e) => handleOpenVideo(vData, e)} 
                         showDetails={false}
                       />
@@ -1799,23 +1898,40 @@ export default function Profile({
               )}
               
               {!loading && !activeGroup && filteredRawVideos.length === 0 && (
-                <div style={{ padding: "80px 20px", textAlign: "center", color: "#8e8e93" }}>
-                  <div style={{ width: "60px", height: "60px", borderRadius: "50%", border: "2px solid #333", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px auto" }}>
+                <div style={{ padding: "80px 20px", textAlign: "center", color: "var(--atelier-muted, #8a877f)" }}>
+                  <div style={{
+                    width: "56px",
+                    height: "56px",
+                    borderRadius: "50%",
+                    background: "#16181e",
+                    border: "none",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    margin: "0 auto 16px auto"
+                  }}>
                     {activeTab === "likes" ? (
-                      <Heart size={28} color="#555" />
+                      <Heart size={24} strokeWidth={1.5} color="#8a877f" />
                     ) : activeTab === "reposts" ? (
-                      <Repeat2 size={28} color="#555" />
+                      <Repeat2 size={24} strokeWidth={1.5} color="#8a877f" />
                     ) : activeTab === "saved" ? (
-                      <Bookmark size={28} color="#555" />
+                      <Bookmark size={24} strokeWidth={1.5} color="#8a877f" />
                     ) : activeTab === "history" ? (
-                      <Clock size={28} color="#555" />
+                      <Clock size={24} strokeWidth={1.5} color="#8a877f" />
                     ) : activeTab === "premium" ? (
-                      <Lock size={28} color="#555" />
+                      <Lock size={24} strokeWidth={1.6} color="#d1d5db" />
                     ) : (
-                      <Grid3X3 size={28} color="#555" />
+                      <Grid3X3 size={24} strokeWidth={1.5} color="#6b7280" />
                     )}
                   </div>
-                  <h3 style={{ fontSize: "16px", fontWeight: "700", color: "#d4d4d8", margin: "0 0 6px 0" }}>
+                  <h3 style={{
+                    fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+                    fontSize: "19px",
+                    fontWeight: "700",
+                    letterSpacing: "-0.015em",
+                    color: "#f3f4f6",
+                    margin: "0 0 8px 0"
+                  }}>
                     {activeTab === "likes" 
                       ? "No Liked Videos Yet" 
                       : activeTab === "reposts"
@@ -1828,7 +1944,7 @@ export default function Profile({
                       ? "No VIP Exclusive Posts"
                       : "Share Your First Video"}
                   </h3>
-                  <p style={{ fontSize: "13px", color: "#8e8e93", maxWidth: "300px", margin: "0 auto", lineHeight: "1.4" }}>
+                  <p style={{ fontSize: "13px", color: "var(--atelier-muted, #8a877f)", maxWidth: "300px", margin: "0 auto", lineHeight: "1.5" }}>
                     {activeTab === "likes" 
                       ? "Videos you like will appear here." 
                       : activeTab === "reposts"
@@ -1842,27 +1958,27 @@ export default function Profile({
                       : "Upload videos and reels to your profile. Want to set a subscription price and monetize? Complete Email & Identity KYC."}
                   </p>
                   {(activeTab === "videos" || activeTab === "premium") && (
-                    <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap", marginTop: "16px" }}>
+                    <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap", marginTop: "18px" }}>
                       <button
                         onClick={() => {
                           setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
                           setShowUploadModal(true);
                         }}
                         style={{
-                          padding: "10px 20px",
-                          borderRadius: "10px",
-                          background: "#e4e4e7",
-                          color: "#09090b",
+                          padding: "11px 22px",
+                          borderRadius: "9999px",
+                          background: "#f3f4f6",
+                          color: "#0a0b0d",
                           border: "none",
                           fontSize: "13.5px",
                           fontWeight: "700",
                           cursor: "pointer",
                           display: "inline-flex",
                           alignItems: "center",
-                          gap: "8px"
+                          gap: "7px"
                         }}
                       >
-                        <Plus size={16} />
+                        <Plus size={16} strokeWidth={1.8} />
                         <span>Upload {activeTab === "premium" ? "VIP Exclusive Post" : "First Video"}</span>
                       </button>
                       {!user?.is_creator && (
@@ -1870,19 +1986,19 @@ export default function Profile({
                           onClick={() => setShowSetupModal(true)}
                           style={{
                             padding: "10px 18px",
-                            borderRadius: "10px",
-                            background: "rgba(225, 29, 72, 0.14)",
-                            color: "#f43f5e",
-                            border: "1px solid rgba(225, 29, 72, 0.28)",
+                            borderRadius: "999px",
+                            background: "#16181e",
+                            color: "#e5e7eb",
+                            border: "none",
                             fontSize: "13.5px",
-                            fontWeight: "700",
+                            fontWeight: "600",
                             cursor: "pointer",
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px"
                           }}
                         >
-                          <ShieldCheck size={16} />
+                          <ShieldCheck size={16} strokeWidth={1.65} />
                           <span>Verify & Monetize</span>
                         </button>
                       )}
@@ -1892,8 +2008,28 @@ export default function Profile({
               )}
 
               {!activeGroup && hasMore && filteredRawVideos.length > 0 && (
-                <div ref={loaderRef} style={{ display: "flex", justifyContent: "center", padding: "24px 0", color: "#d4d4d8", width: "100%" }}>
-                  <Loader2 className="animate-spin" size={24} color="var(--primary-color, #e11d48)" />
+                <div ref={loaderRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />
+              )}
+              {!activeGroup && loading && filteredRawVideos.length > 0 && (
+                <div style={{
+                  display: "grid",
+                  gridTemplateColumns: isDesktop ? "repeat(4, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))",
+                  gap: isDesktop ? "12px" : "2px",
+                  width: "100%",
+                  marginTop: isDesktop ? "12px" : "2px"
+                }}>
+                  {[...Array(isDesktop ? 4 : 3)].map((_, i) => (
+                    <div
+                      key={`profile-more-skel-${i}`}
+                      style={{
+                        width: "100%",
+                        aspectRatio: "9 / 16",
+                        borderRadius: isDesktop ? "12px" : "4px",
+                        background: "#18181b",
+                        animation: "pulse 1.5s ease-in-out infinite"
+                      }}
+                    />
+                  ))}
                 </div>
               )}
             </>
@@ -1964,16 +2100,16 @@ export default function Profile({
             height: `${avatarDim}px`,
             borderRadius: "50%",
             objectFit: "cover",
-            backgroundColor: "#27272a",
-            border: "1px solid rgba(255, 255, 255, 0.14)",
+            backgroundColor: "#16161a",
+            border: "1px solid rgba(230, 213, 184, 0.2)",
             flexShrink: 0
           }}
         />
         <span
           style={getCreatorDisplayNameStyle(handle, displayName, {
             fontSize: compact ? "15px" : "16px",
-            fontWeight: "800",
-            color: "#f4f4f5",
+            fontWeight: "700",
+            color: "var(--atelier-ivory, #f2efe9)",
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis"
@@ -1990,8 +2126,8 @@ export default function Profile({
 
   const renderHeaderActionButtons = (desktopVariant = false) => {
     const btnStyle = desktopVariant ? desktopHeaderIconBtnStyle : headerIconButton;
-    const iconSize = desktopVariant ? 18 : 22;
-    const iconBoxDim = desktopVariant ? 20 : 24;
+    const iconSize = desktopVariant ? 21 : 25;
+    const iconBoxDim = desktopVariant ? 24 : 28;
     const iconWrapStyle = {
       position: "relative",
       display: "inline-flex",
@@ -2003,6 +2139,33 @@ export default function Profile({
 
     return (
       <div style={{ display: "flex", alignItems: "center", gap: desktopVariant ? "8px" : "4px", flexShrink: 0 }}>
+        {user?.id && (
+          <button
+            type="button"
+            onClick={() => openStarStoreModal()}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+              padding: desktopVariant ? "6px 11px" : "5px 10px",
+              borderRadius: "999px",
+              backgroundColor: "#16181e",
+              border: "none",
+              color: "var(--atelier-ivory, #f2efe9)",
+              fontSize: desktopVariant ? "12.5px" : "12px",
+              fontWeight: "600",
+              fontVariantNumeric: "tabular-nums",
+              cursor: "pointer",
+              marginRight: "2px",
+              whiteSpace: "nowrap"
+            }}
+            title="Stars Balance"
+            aria-label="Open Stars Balance"
+          >
+            <StarMark size={13} />
+            <span>{formatStars(user?.stars_balance || 0)}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => window.dispatchEvent(new CustomEvent("openNotifications"))}
@@ -2011,7 +2174,7 @@ export default function Profile({
           aria-label="Notifications"
         >
           <span style={iconWrapStyle}>
-            <Bell size={iconSize} color="#d4d4d8" strokeWidth={2} />
+            <AtelierBellGlyph size={iconSize} color="var(--atelier-ivory, #f2efe9)" />
             {renderTopBarUnreadBadge(unreadNotificationsCount)}
           </span>
         </button>
@@ -2023,7 +2186,7 @@ export default function Profile({
           aria-label="Messages"
         >
           <span style={iconWrapStyle}>
-            <DirectMessageIcon size={iconSize} color="#d4d4d8" strokeWidth={2} />
+            <DirectMessageIcon size={iconSize} color="var(--atelier-ivory, #f2efe9)" strokeWidth={2.25} />
             {renderTopBarUnreadBadge(unreadMessagesCount)}
           </span>
         </button>
@@ -2035,7 +2198,7 @@ export default function Profile({
           aria-label="Settings"
         >
           <span style={iconWrapStyle}>
-            <Settings size={iconSize} color="#d4d4d8" strokeWidth={2} />
+            <Settings size={iconSize} color="var(--atelier-ivory, #f2efe9)" strokeWidth={1.5} />
           </span>
         </button>
       </div>
@@ -2051,23 +2214,32 @@ export default function Profile({
             <DesktopLeftSidebar
               user={user}
               activeNav="profile"
-              onNavigateHome={() => window.location.href = "/"}
+              onNavigateHome={() => onNavigateTab ? onNavigateTab("home") : navigateSpa("home", "/?tab=home")}
               onProfileClick={() => {}}
               onOpenDiscover={handleOpenDiscover}
               onPostClick={() => {
                 setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
                 setShowUploadModal(true);
               }}
-              onSelectCategory={(catId) => { window.location.href = `/?tab=explore&category=${catId}`; }}
+              onSelectCategory={(catId) => {
+                navigateSpa(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`
+                );
+              }}
               onTabSwitch={(tab) => {
-                if (tab === "community") window.location.href = "/?tab=explore&sub=community";
-                else window.location.href = "/?tab=explore";
+                if (tab === "community") {
+                  navigateSpa({ tab: "explore", exploreTab: "community" }, "/?tab=explore&sub=community");
+                } else {
+                  navigateSpa({ tab: "explore", exploreTab: tab || "for_you" }, "/?tab=explore");
+                }
               }}
             />
 
             {/* 2. MIDDLE COLUMN: Profile View */}
             <div
               ref={scrollContainerRef}
+              data-desktop-middle-pane="true"
               className="custom-scrollbar"
               style={desktopCenterProfileRailStyle}
             >
@@ -2089,10 +2261,20 @@ export default function Profile({
             <DesktopRightSidebar
               user={user}
               onCreatorClick={onCreatorClick}
-              onVideoClick={setActiveVideo}
+              onVideoClick={handleOpenVideo}
               onOpenDiscover={handleOpenDiscover}
-              onSelectTopic={(catId) => { window.location.href = `/?tab=explore&category=${catId}`; }}
-              onSearchSubmit={(q) => { window.location.href = `/?tab=explore&q=${encodeURIComponent(q)}`; }}
+              onSelectTopic={(catId) => {
+                navigateSpa(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`
+                );
+              }}
+              onSearchSubmit={(q) => {
+                navigateSpa(
+                  { tab: "explore", searchQuery: q },
+                  `/?tab=explore&q=${encodeURIComponent(q)}`
+                );
+              }}
             />
           </div>
         </div>
@@ -2151,6 +2333,7 @@ export default function Profile({
           followingCount={followingCount}
           isOwner={true}
           currentUser={user}
+          zIndex={followListZIndex}
           onClose={handleCloseFollowList}
           onTabChange={handleFollowListTabChange}
           onSelectUser={(uname) => {
@@ -2196,9 +2379,17 @@ export default function Profile({
         <CreatorSetupModal 
           user={user}
           onClose={() => setShowSetupModal(false)}
-          onSetupSuccess={(updatedUser) => {
+          onSetupSuccess={(updatedUser, meta) => {
             handleUpdateSuccess(updatedUser);
-            setShowSetupModal(false);
+            if (meta?.completed) {
+              setShowSetupModal(false);
+              if (meta?.action === "upload") {
+                setUploadDefaultCategory(Number(updatedUser?.subscription_price || 0) > 0 ? "premium" : "community");
+                setShowUploadModal(true);
+              } else if (meta?.action === "studio") {
+                setShowStudioModal(true);
+              }
+            }
           }}
         />
       )}
@@ -2233,6 +2424,15 @@ export default function Profile({
           onClose={() => setShowUploadModal(false)}
           onSuccess={handleUploadSuccess}
           defaultCategory={uploadDefaultCategory}
+          user={user}
+        />
+      )}
+
+      {/* 🌟 CREATOR STORY COMPOSER MODAL */}
+      {showStoryComposer && (
+        <StoryComposerModal
+          isOpen={showStoryComposer}
+          onClose={() => setShowStoryComposer(false)}
           user={user}
         />
       )}
@@ -2286,48 +2486,49 @@ export default function Profile({
 
 // 🎨 COMPONENT UI PIECES
 const TabButton = ({ active, onClick, icon, label, isDesktop }) => (
-  <button onClick={onClick} style={{ 
-    display: "flex", 
-    flexDirection: isDesktop ? "row" : "column", 
-    alignItems: "center", 
-    justifyContent: "center",
-    gap: isDesktop ? "8px" : "6px",
-    background: "none", 
-    border: "none", 
-    padding: isDesktop ? "12px 0" : "8px 0",
-    borderTop: (isDesktop && active) ? "1px solid #e4e4e7" : "none",
-    borderBottom: (!isDesktop && active) ? "2px solid #e4e4e7" : "none",
-    opacity: active ? 1 : 0.45, 
-    color: active ? "#f4f4f5" : "#71717a", 
-    cursor: "pointer",
-    marginTop: isDesktop ? "-1px" : "0",
-    flex: 1,
-    transition: "all 0.15s ease"
-  }}>
+  <button
+    onClick={onClick}
+    title={label}
+    aria-label={label}
+    style={{ 
+      display: "flex", 
+      alignItems: "center", 
+      justifyContent: "center",
+      background: "none", 
+      border: "none", 
+      padding: isDesktop ? "12px 0" : "10px 0",
+      minHeight: "46px",
+      minWidth: 0,
+      borderTop: "none",
+      borderBottom: active ? "2px solid #2e323b" : "2px solid transparent",
+      opacity: active ? 1 : 0.65, 
+      color: active ? "#f3f4f6" : "#9ca3af", 
+      cursor: "pointer",
+      flex: 1,
+      transition: "all 0.15s ease"
+    }}
+  >
     {icon}
-    {isDesktop && (
-      <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>{label}</span>
-    )}
   </button>
 );
 
-// 🖌 STYLES (Clean Calm Black Instagram Dark Theme)
+// 🖌 STYLES (Dark Gallery & Cinema Atelier)
 const containerStyle = { 
   minHeight: "100%", 
-  background: "var(--bg-color)", 
-  color: "#f5f5f5", 
+  background: "var(--bg-color, #09090b)", 
+  color: "var(--atelier-ivory, #f2efe9)", 
   position: "relative", 
   overflowX: "clip" 
 };
 
-// 🌟 DESKTOP 3-COLUMN LAYOUT STYLES (Twitter/X Inspired)
+// 🌟 DESKTOP 3-COLUMN LAYOUT STYLES
 const desktopContainerStyle = {
   display: "flex",
   justifyContent: "center",
   width: "100%",
   height: "100vh",
   overflow: "hidden",
-  background: "var(--bg-color)"
+  background: "var(--bg-color, #09090b)"
 };
 
 const desktopInnerWrapperStyle = {
@@ -2346,12 +2547,13 @@ const desktopCenterProfileRailStyle = {
   minWidth: 0,
   height: "100vh",
   overflowY: "auto",
-  borderLeft: "1px solid var(--border-color)",
-  borderRight: "1px solid var(--border-color)",
+  borderLeft: "1px solid var(--border-color, #22252c)",
+  borderRight: "1px solid var(--border-color, #22252c)",
   display: "flex",
   flexDirection: "column",
   position: "relative",
-  background: "var(--bg-color)"
+  boxSizing: "border-box",
+  background: "var(--bg-color, #0a0b0d)"
 };
 
 const desktopProfileStickyHeaderStyle = {
@@ -2362,20 +2564,20 @@ const desktopProfileStickyHeaderStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "10px 20px",
-  backgroundColor: "rgba(9, 9, 11, 0.82)",
-  backdropFilter: "blur(16px)",
-  WebkitBackdropFilter: "blur(16px)",
-  borderBottom: "1px solid var(--border-color)",
+  backgroundColor: "rgba(10, 11, 13, 0.88)",
+  backdropFilter: "blur(18px)",
+  WebkitBackdropFilter: "blur(18px)",
+  borderBottom: "none",
   minHeight: "53px",
   boxSizing: "border-box"
 };
 
 const desktopHeaderIconBtnStyle = {
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+  background: "#16181e",
+  border: "none",
   borderRadius: "50%",
-  width: "36px",
-  height: "36px",
+  width: "40px",
+  height: "40px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -2390,21 +2592,21 @@ const navGridStyle = {
   justifyContent: "space-between",
   height: "48px",
   padding: "0 10px 0 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  borderBottom: "none",
   position: "sticky",
   top: 0,
-  backgroundColor: "rgba(9, 9, 11, 0.94)",
-  backdropFilter: "blur(16px)",
-  WebkitBackdropFilter: "blur(16px)",
+  backgroundColor: "rgba(10, 11, 13, 0.9)",
+  backdropFilter: "blur(18px)",
+  WebkitBackdropFilter: "blur(18px)",
   zIndex: 100,
   boxSizing: "border-box"
 };
 const centerTitleContainer = { display: "flex", alignItems: "center", cursor: "pointer" };
-const usernameStyle = { fontSize: "16px", fontWeight: "700", margin: 0, color: "#d4d4d8" };
-const tabsContainerStyle = { display: "flex", position: "sticky", background: "#09090b", zIndex: 90 };
-const loaderStyle = { padding: "40px", textAlign: "center", color: "#737373", fontSize: "14px" };
+const usernameStyle = { fontSize: "16px", fontWeight: "700", margin: 0, color: "#f4f4f5" };
+const tabsContainerStyle = { display: "flex", position: "sticky", background: "var(--bg-color, #0a0b0d)", zIndex: 90 };
+const loaderStyle = { padding: "40px", textAlign: "center", color: "#9ca3af", fontSize: "13.5px" };
 
-const groupHeaderStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 16px", background: "#121214", borderBottom: "1px solid #262626" };
+const groupHeaderStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 16px", background: "#0a0b0d", borderBottom: "none" };
 const backButtonStyle = { display: "flex", alignItems: "center", gap: "6px", background: "none", border: "none", color: "#d4d4d8", fontSize: "14px", fontWeight: "600", cursor: "pointer", padding: "0" };
 const groupTitleStyle = { 
   fontSize: "13px", 
@@ -2423,17 +2625,17 @@ const headerIconButton = {
   alignItems: "center", 
   justifyContent: "center", 
   cursor: "pointer", 
-  minWidth: "40px",
-  minHeight: "40px",
-  width: "40px",
-  height: "40px",
+  minWidth: "44px",
+  minHeight: "44px",
+  width: "44px",
+  height: "44px",
   borderRadius: "50%",
   padding: 0,
   outline: "none",
   touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
-const desktopIconBtnStyle = { background: "#27272a", border: "1px solid rgba(255, 255, 255, 0.08)", borderRadius: "22px", width: "44px", height: "44px", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", transition: "all 0.2s ease" };
+const desktopIconBtnStyle = { background: "#181a20", border: "none", borderRadius: "50%", width: "44px", height: "44px", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", transition: "all 0.2s ease" };
 
 // TikTok / Creator Avatars (Clean, no story blue outline)
 const storyGradientRingMobile = {
@@ -2466,34 +2668,34 @@ const avatarInnerCircleDesktop = {
 
 const mobileAvatarEditBadge = {
   position: "absolute",
-  bottom: "4px",
-  right: "4px",
-  width: "28px",
-  height: "28px",
+  bottom: "2px",
+  right: "2px",
+  width: "32px",
+  height: "32px",
   borderRadius: "50%",
-  backgroundColor: "#00aff0",
-  border: "2px solid #000000",
+  backgroundColor: "#16161a",
+  border: "1.5px solid #09090b",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  boxShadow: "0 2px 6px rgba(0,0,0,0.5)"
+  boxShadow: "0 0 0 1px rgba(230, 213, 184, 0.35), 0 4px 12px rgba(0, 0, 0, 0.65)"
 };
 
 const desktopAvatarEditBadge = {
   position: "absolute",
   bottom: "8px",
   right: "8px",
-  width: "36px",
-  height: "36px",
+  width: "34px",
+  height: "34px",
   borderRadius: "50%",
-  backgroundColor: "#00aff0",
-  border: "2.5px solid #000000",
+  backgroundColor: "#16161a",
+  border: "1.5px solid #09090b",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  boxShadow: "0 2px 8px rgba(0,0,0,0.6)"
+  boxShadow: "0 0 0 1px rgba(230, 213, 184, 0.35), 0 4px 14px rgba(0, 0, 0, 0.7)"
 };
 
 // 3 Stat Columns
@@ -2507,12 +2709,12 @@ const statColStyle = {
 const statNumberStyle = {
   fontSize: "17px",
   fontWeight: "700",
-  color: "#d4d4d8"
+  color: "var(--atelier-ivory, #f2efe9)"
 };
 
 const statLabelStyle = {
   fontSize: "13px",
-  color: "#a8a8a8",
+  color: "var(--atelier-muted, #8a877f)",
   marginTop: "1px",
   fontWeight: "400"
 };
@@ -2520,23 +2722,22 @@ const statLabelStyle = {
 // Badges and Links
 const creatorBadgeTagStyle = {
   fontSize: "9px",
-  fontWeight: "800",
-  color: "#FFD700",
-  backgroundColor: "rgba(255, 215, 0, 0.12)",
-  border: "1px solid rgba(255, 215, 0, 0.3)",
-  borderRadius: "4px",
-  padding: "2px 6px",
-  letterSpacing: "0.5px"
+  fontWeight: "700",
+  color: "#d1d5db",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "3px 8px",
+  letterSpacing: "0.08em"
 };
 
 const websiteLinkStyle = {
+  ...PROFILE_LINK_STYLE,
   display: "inline-flex",
   alignItems: "center",
   gap: "5px",
-  color: "#00aff0",
-  textDecoration: "none",
   fontSize: "13.5px",
-  fontWeight: "600"
+  fontWeight: "500"
 };
 
 const metaRowStyle = {
@@ -2545,7 +2746,7 @@ const metaRowStyle = {
   gap: "14px",
   alignItems: "center",
   fontSize: "12.5px",
-  color: "#8e8e93",
+  color: "var(--atelier-muted, #8a877f)",
   marginTop: "10px"
 };
 
@@ -2553,21 +2754,21 @@ const vipPricingBadgeStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "5px",
-  backgroundColor: "rgba(255, 215, 0, 0.08)",
-  border: "1px solid rgba(255, 215, 0, 0.25)",
-  borderRadius: "6px",
-  padding: "3px 8px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "4px 10px",
   fontSize: "12px",
-  fontWeight: "700",
-  color: "#FFD700"
+  fontWeight: "600",
+  color: "#e5e7eb"
 };
 
 // Professional Dashboard Box
 const professionalCardStyle = {
-  backgroundColor: "#16181c",
-  border: "1px solid #262626",
-  borderRadius: "10px",
-  padding: "12px 14px",
+  backgroundColor: "#111215",
+  border: "none",
+  borderRadius: "18px",
+  padding: "13px 15px",
   margin: "12px 0 14px 0",
   display: "flex",
   alignItems: "center",
@@ -2577,10 +2778,11 @@ const professionalCardStyle = {
 };
 
 const professionalIconStyle = {
-  width: "36px",
-  height: "36px",
-  borderRadius: "8px",
-  backgroundColor: "rgba(0, 149, 246, 0.12)",
+  width: "38px",
+  height: "38px",
+  borderRadius: "12px",
+  backgroundColor: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -2598,12 +2800,12 @@ const mobileActionButtonsRow = {
 const mobileActionButton = {
   flex: 1,
   height: "44px",
-  backgroundColor: "#262626",
-  color: "#d4d4d8",
-  border: "1px solid #363636",
-  borderRadius: "22px",
-  fontSize: "15px",
-  fontWeight: "700",
+  backgroundColor: "#181a20",
+  color: "var(--atelier-ivory, #f2efe9)",
+  border: "none",
+  borderRadius: "9999px",
+  fontSize: "14.5px",
+  fontWeight: "600",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -2614,13 +2816,13 @@ const mobileActionButton = {
 
 const desktopActionButton = {
   height: "44px",
-  padding: "0 28px",
-  backgroundColor: "#262626",
-  color: "#d4d4d8",
-  border: "1px solid #363636",
-  borderRadius: "22px",
-  fontSize: "15px",
-  fontWeight: "700",
+  padding: "0 26px",
+  backgroundColor: "#181a20",
+  color: "var(--atelier-ivory, #f2efe9)",
+  border: "none",
+  borderRadius: "9999px",
+  fontSize: "14.5px",
+  fontWeight: "600",
   display: "flex",
   alignItems: "center",
   gap: "6px",

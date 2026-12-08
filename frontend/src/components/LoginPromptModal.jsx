@@ -4,6 +4,7 @@ import {
   X, Heart, MessageCircle, Bookmark, UserPlus, Crown, Lock, ArrowRight, Sparkles, Download, Flag, Repeat2 
 } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
+import { AtelierCrest } from "./AtelierIdentity";
 
 export default function LoginPromptModal({ isOpen, action = "continue", onClose, onLogin }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "loginPrompt");
@@ -25,98 +26,98 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           subtitle: "Create a free account to like videos, support creators, and personalize your feed.",
           icon: Heart,
           iconColor: "#f43f5e",
-          iconBg: "rgba(244, 63, 94, 0.08)",
-          iconBorder: "rgba(244, 63, 94, 0.18)"
+          iconBg: "rgba(244, 63, 94, 0.07)",
+          iconBorder: "rgba(244, 63, 94, 0.2)"
         };
       case "comment":
         return {
           title: "Join the Conversation",
           subtitle: "Sign in to share your thoughts, drop reactions, and interact directly with creators.",
           icon: MessageCircle,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "message":
         return {
           title: "Sign in to Send Messages",
           subtitle: "Sign in to message creators you're subscribed to and connect directly with community members.",
           icon: MessageCircle,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "save":
         return {
-          title: "Save to Your Profile",
+          title: "Save to Your Archive",
           subtitle: "Sign in to bookmark videos and access your private saved collection anytime.",
           icon: Bookmark,
-          iconColor: "#fbbf24",
-          iconBg: "rgba(251, 191, 36, 0.08)",
-          iconBorder: "rgba(251, 191, 36, 0.18)"
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "follow":
         return {
           title: "Follow This Creator",
           subtitle: "Sign in to follow creators, get notified of fresh uploads, and see their latest drops.",
           icon: UserPlus,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#f3f4f6",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "subscribe":
         return {
           title: "Unlock VIP Access",
           subtitle: "Sign in to subscribe to VIP exclusive series, uncut episodes, and premium creator perks.",
           icon: Crown,
-          iconColor: "#fbbf24",
-          iconBg: "rgba(251, 191, 36, 0.08)",
-          iconBorder: "rgba(251, 191, 36, 0.18)"
+          iconColor: "#fda4af",
+          iconBg: "rgba(225, 29, 72, 0.12)",
+          iconBorder: "transparent"
         };
       case "upload":
         return {
-          title: "Publish on Naija Homemade",
+          title: "Publish on NaijaHomemade",
           subtitle: "Sign in or set up your creator profile to upload videos directly to the Community feed.",
           icon: Lock,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "download":
         return {
-          title: "Sign in to Download Videos",
-          subtitle: "Create a free account and verify your email to download clips and watch offline anytime.",
+          title: "Sign in to Download",
+          subtitle: "Create a free account and verify your email to save clips offline anytime.",
           icon: Download,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#f3f4f6",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
       case "report":
         return {
-          title: "Sign in to Report Content",
+          title: "Sign in to Report",
           subtitle: "Create a free account and verify your email to report inappropriate content and keep the community safe.",
           icon: Flag,
           iconColor: "#fb7185",
-          iconBg: "rgba(251, 113, 133, 0.08)",
-          iconBorder: "rgba(251, 113, 133, 0.18)"
+          iconBg: "rgba(251, 113, 133, 0.1)",
+          iconBorder: "transparent"
         };
       case "repost":
         return {
           title: "Sign in to Repost",
           subtitle: "Create a free account to repost clips you love and share them with your followers.",
           icon: Repeat2,
-          iconColor: "#10b981",
-          iconBg: "rgba(16, 185, 129, 0.08)",
-          iconBorder: "rgba(16, 185, 129, 0.2)"
+          iconColor: "#34d399",
+          iconBg: "rgba(52, 211, 153, 0.1)",
+          iconBorder: "transparent"
         };
       default:
         return {
           title: "Account Required",
           subtitle: "Sign in or create a free account to unlock interactive features and access your dashboard.",
           icon: Lock,
-          iconColor: "#38bdf8",
-          iconBg: "rgba(56, 189, 248, 0.08)",
-          iconBorder: "rgba(56, 189, 248, 0.18)"
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
+          iconBorder: "transparent"
         };
     }
   };
@@ -135,8 +136,8 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
       <div 
         style={{
           ...cardStyle,
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
-          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+          borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
+          border: "none",
           animation: isDesktop ? "promptFadeScale 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards" : "promptSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
         }} 
         onClick={(e) => e.stopPropagation()}
@@ -190,11 +191,11 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
 
         <div style={perksRowStyle}>
           <div style={perkPillStyle}>
-            <Sparkles size={12} color="#fbbf24" />
-            <span>100% Free Account</span>
+            <AtelierCrest size={12} />
+            <span>Free Membership</span>
           </div>
           <div style={perkPillStyle}>
-            <span>⚡ Takes 10 Seconds</span>
+            <span>Takes 10 seconds</span>
           </div>
         </div>
 
@@ -212,7 +213,7 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
             style={primaryBtnStyle}
           >
             <span>Create Free Account</span>
-            <ArrowRight size={15} />
+            <ArrowRight size={15} strokeWidth={1.8} />
           </button>
 
           <button
@@ -227,12 +228,12 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
             }}
             style={{
               width: "100%",
-              backgroundColor: "#27272a",
-              color: "#f4f4f5",
-              border: "1px solid rgba(255, 255, 255, 0.08)",
-              borderRadius: "14px",
+              backgroundColor: "#16181e",
+              color: "#e5e7eb",
+              border: "none",
+              borderRadius: "9999px",
               padding: "13px 18px",
-              fontSize: "14px",
+              fontSize: "13.5px",
               fontWeight: "600",
               cursor: "pointer"
             }}
@@ -274,10 +275,10 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
 const overlayStyle = {
   position: "fixed",
   inset: 0,
-  zIndex: 1000300,
-  backgroundColor: "rgba(0, 0, 0, 0.65)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
+  zIndex: 2000100,
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   justifyContent: "center",
   padding: "0"
@@ -286,7 +287,8 @@ const overlayStyle = {
 const cardStyle = {
   width: "100%",
   maxWidth: "420px",
-  backgroundColor: "#18181b",
+  backgroundColor: "#0e0f13",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
   padding: "16px 20px max(24px, env(safe-area-inset-bottom, 24px))",
   boxSizing: "border-box",
   display: "flex",
@@ -294,7 +296,7 @@ const cardStyle = {
   alignItems: "center",
   textAlign: "center",
   position: "relative",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.6), 0 20px 60px rgba(0, 0, 0, 0.7)"
+  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.32)"
 };
 
 const dragHandleWrapper = {
@@ -307,20 +309,20 @@ const dragHandleWrapper = {
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "rgba(255, 255, 255, 0.16)"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const closeBtnStyle = {
   position: "absolute",
   top: "12px",
   right: "12px",
-  background: "rgba(255, 255, 255, 0.06)",
+  background: "#16181e",
   border: "none",
   borderRadius: "50%",
-  width: "44px",
-  height: "44px",
+  width: "40px",
+  height: "40px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -331,28 +333,28 @@ const closeBtnStyle = {
 const iconContainerStyle = {
   width: "48px",
   height: "48px",
-  borderRadius: "16px",
-  border: "1px solid",
+  borderRadius: "50%",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   marginBottom: "12px",
-  marginTop: "2px",
-  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.2)"
+  marginTop: "2px"
 };
 
 const titleStyle = {
-  fontSize: "18px",
+  fontFamily: "inherit",
+  fontSize: "19px",
   fontWeight: "700",
   color: "#f4f4f5",
-  letterSpacing: "-0.015em",
+  letterSpacing: "-0.02em",
   marginBottom: "6px"
 };
 
 const subtitleStyle = {
   fontSize: "13px",
-  color: "#a1a1aa",
-  lineHeight: "1.45",
+  color: "#9ca3af",
+  lineHeight: "1.5",
   marginBottom: "16px",
   maxWidth: "340px"
 };
@@ -364,12 +366,12 @@ const perksRowStyle = {
 };
 
 const perkPillStyle = {
-  background: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.07)",
+  background: "#16181e",
+  border: "none",
   borderRadius: "9999px",
   padding: "5px 12px",
-  fontSize: "11.5px",
-  color: "#d4d4d8",
+  fontSize: "11px",
+  color: "#d1d5db",
   display: "flex",
   alignItems: "center",
   gap: "6px",
@@ -386,18 +388,17 @@ const actionsContainerStyle = {
 const primaryBtnStyle = {
   width: "100%",
   padding: "14px",
-  borderRadius: "13px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "#f4f4f5",
-  color: "#09090b",
-  fontSize: "14.5px",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
+  fontSize: "14px",
   fontWeight: "700",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "8px",
-  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.3)",
   transition: "all 0.15s ease"
 };
 

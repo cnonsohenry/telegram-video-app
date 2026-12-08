@@ -1,12 +1,15 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { 
-  Flag, Frown, UserPlus, UserMinus, Link2, Share2, Trash2, X, Download, Loader2, Edit2, ArrowLeft 
+  Flag, Frown, UserPlus, UserMinus, Link2, Trash2, X, Download, Loader2, Edit2, ArrowLeft 
 } from "lucide-react";
+import { AtelierShareGlyph } from "./AtelierIdentity";
 import { showToast, copyToClipboard, promptLogin, promptEmailVerification, openShareSheet } from "../utils/toast";
 import { APP_CONFIG } from "../config";
 import useModalHistory from "../hooks/useModalHistory";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
 import { submitNotInterested, undoNotInterested } from "../utils/viewer";
+import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 
 export default function PostOptionsModal({
   isOpen,
@@ -22,10 +25,11 @@ export default function PostOptionsModal({
 }) {
   const handleSafeClose = useModalHistory(isOpen && Boolean(video), onClose, "postOptions");
   const [isDownloading, setIsDownloading] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(typeof window !== "undefined" ? window.innerWidth >= 640 : false);
+  const [isDesktop, setIsDesktop] = useState(typeof window !== "undefined" ? window.innerWidth > 1024 : false);
+  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(isOpen && video), isDesktop);
 
   React.useEffect(() => {
-    const handleResize = () => setIsDesktop(window.innerWidth >= 640);
+    const handleResize = () => setIsDesktop(window.innerWidth > 1024);
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
@@ -107,7 +111,8 @@ export default function PostOptionsModal({
   const handleShare = () => {
     const videoId = video.message_id || video.id;
     const shareUrl = `${window.location.origin}/v/${videoId}`;
-    handleSafeClose();
+    handleSafeClose.transition("shareSheet");
+    if (onClose) onClose();
     openShareSheet({
       url: shareUrl,
       title: video.caption || "Watch this on Naija Homemade",
@@ -142,13 +147,8 @@ export default function PostOptionsModal({
   };
 
   const handleReportClick = () => {
-    const currentState = window.history.state || {};
-    const newState = { ...currentState };
-    delete newState.postOptions;
-    newState.reportModal = true;
-    window.history.replaceState(newState, document.title);
+    handleSafeClose.transition("reportModal");
     if (onReport) onReport(video);
-    if (onClose) onClose();
   };
 
   const handleDeleteClick = () => {
@@ -224,20 +224,35 @@ export default function PostOptionsModal({
     }
   };
 
-  return (
+  const desktopSheetWidth = isDesktop
+    ? (middlePaneRect ? `${middlePaneRect.width}px` : "620px")
+    : undefined;
+
+  const content = (
     <div 
+      data-bottom-sheet-overlay="true"
       style={{
         ...overlayStyle,
-        alignItems: isDesktop ? "center" : "flex-end"
+        alignItems: "flex-end",
+        justifyContent: isDesktop && middlePaneRect ? "flex-start" : "center"
       }} 
-      onClick={handleSafeClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) handleSafeClose();
+      }}
     >
       <div 
         style={{
           ...sheetStyle,
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
+          width: isDesktop && middlePaneRect ? desktopSheetWidth : "100%",
+          maxWidth: isDesktop ? desktopSheetWidth : "560px",
+          marginLeft: isDesktop && middlePaneRect ? `${middlePaneRect.left}px` : undefined,
+          borderRadius: "24px 24px 0 0",
           border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-          animation: isDesktop ? "promptFadeScale 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards" : "promptSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+          borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+          borderBottom: "none",
+          boxShadow: "0 -8px 34px rgba(0, 0, 0, 0.36)",
+          animation: "promptSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
         }} 
         onClick={(e) => e.stopPropagation()}
       >
@@ -261,15 +276,24 @@ export default function PostOptionsModal({
                     border: "none",
                     color: "#a1a1aa",
                     cursor: "pointer",
-                    padding: "4px",
+                    width: "38px",
+                    height: "38px",
+                    padding: 0,
                     display: "flex",
-                    alignItems: "center"
+                    alignItems: "center",
+                    justifyContent: "center"
                   }}
                   aria-label="Back"
                 >
-                  <ArrowLeft size={18} />
+                  <ArrowLeft size={22} />
                 </button>
-                <span style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
+                <span style={{
+                  fontFamily: "inherit",
+                  fontSize: "17px",
+                  fontWeight: "700",
+                  letterSpacing: "-0.02em",
+                  color: "#f4f4f5"
+                }}>
                   Edit Post Caption
                 </span>
               </div>
@@ -278,13 +302,13 @@ export default function PostOptionsModal({
                 onClick={handleSaveCaption}
                 disabled={isSavingCaption}
                 style={{
-                  background: "var(--primary-color, #e11d48)",
+                  background: "#f3f4f6",
                   border: "none",
-                  borderRadius: "8px",
-                  color: "#fff",
+                  borderRadius: "9999px",
+                  color: "#0a0b0d",
                   fontSize: "13px",
                   fontWeight: "700",
-                  padding: "6px 14px",
+                  padding: "7px 16px",
                   cursor: isSavingCaption ? "not-allowed" : "pointer",
                   opacity: isSavingCaption ? 0.6 : 1,
                   transition: "opacity 0.15s ease"
@@ -302,12 +326,12 @@ export default function PostOptionsModal({
               style={{
                 width: "100%",
                 boxSizing: "border-box",
-                background: "#27272a",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
-                borderRadius: "10px",
+                background: "#16181e",
+                border: "none",
+                borderRadius: "16px",
                 color: "#f4f4f5",
                 fontSize: "14px",
-                padding: "10px 12px",
+                padding: "12px 14px",
                 lineHeight: "1.5",
                 outline: "none",
                 fontFamily: "inherit",
@@ -327,7 +351,7 @@ export default function PostOptionsModal({
             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
           >
             <div style={iconBoxStyle}>
-              <Frown size={18} color="#a1a1aa" />
+              <Frown size={21} strokeWidth={1.7} color="#c7c3ba" />
             </div>
             <div style={textWrapperStyle}>
               <span style={itemTitleStyle}>Not interested in this post</span>
@@ -345,9 +369,9 @@ export default function PostOptionsModal({
             >
               <div style={iconBoxStyle}>
                 {isFollowing ? (
-                  <UserMinus size={18} color="#a1a1aa" />
+                  <UserMinus size={21} strokeWidth={1.7} color="#d1d5db" />
                 ) : (
-                  <UserPlus size={18} color="#a1a1aa" />
+                  <UserPlus size={21} strokeWidth={1.7} color="#f3f4f6" />
                 )}
               </div>
               <div style={textWrapperStyle}>
@@ -367,7 +391,7 @@ export default function PostOptionsModal({
             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
           >
             <div style={iconBoxStyle}>
-              <Link2 size={18} color="#a1a1aa" />
+              <Link2 size={21} strokeWidth={1.7} color="#c7c3ba" />
             </div>
             <div style={textWrapperStyle}>
               <span style={itemTitleStyle}>Copy link to post</span>
@@ -383,7 +407,7 @@ export default function PostOptionsModal({
             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
           >
             <div style={iconBoxStyle}>
-              <Share2 size={18} color="#a1a1aa" />
+              <AtelierShareGlyph size={21} color="#d4d4d8" />
             </div>
             <div style={textWrapperStyle}>
               <span style={itemTitleStyle}>Share post via...</span>
@@ -404,7 +428,7 @@ export default function PostOptionsModal({
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
             >
               <div style={iconBoxStyle}>
-                {isDownloading ? <Loader2 size={18} className="spin-animation" color="#38bdf8" /> : <Download size={18} color="#a1a1aa" />}
+                {isDownloading ? <Loader2 size={21} strokeWidth={1.7} className="spin-animation" color="#f3f4f6" /> : <Download size={21} strokeWidth={1.7} color="#d1d5db" />}
               </div>
               <div style={textWrapperStyle}>
                 <span style={itemTitleStyle}>{isDownloading ? "Preparing download..." : "Download video"}</span>
@@ -425,7 +449,7 @@ export default function PostOptionsModal({
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
             >
               <div style={iconBoxStyle}>
-                <Edit2 size={18} color="#a1a1aa" />
+                <Edit2 size={21} strokeWidth={1.7} color="#c7c3ba" />
               </div>
               <div style={textWrapperStyle}>
                 <span style={itemTitleStyle}>Edit caption</span>
@@ -443,7 +467,7 @@ export default function PostOptionsModal({
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
             >
               <div style={iconBoxStyle}>
-                <Trash2 size={18} color="#fb7185" />
+                <Trash2 size={21} strokeWidth={1.7} color="#fb7185" />
               </div>
               <div style={textWrapperStyle}>
                 <span style={{ ...itemTitleStyle, color: "#fb7185" }}>Delete post</span>
@@ -460,7 +484,7 @@ export default function PostOptionsModal({
             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
           >
             <div style={iconBoxStyle}>
-              <Flag size={18} color="#fb7185" />
+              <Flag size={21} strokeWidth={1.7} color="#fb7185" />
             </div>
             <div style={textWrapperStyle}>
               <span style={{ ...itemTitleStyle, color: "#fb7185" }}>Report post</span>
@@ -477,12 +501,12 @@ export default function PostOptionsModal({
             style={cancelBtnStyle} 
             onClick={handleSafeClose}
             onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.08)";
-              e.currentTarget.style.color = "#f4f4f5";
+              e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.06)";
+              e.currentTarget.style.color = "var(--atelier-ivory, #f2efe9)";
             }}
             onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.04)";
-              e.currentTarget.style.color = "#a1a1aa";
+              e.currentTarget.style.backgroundColor = "#16161a";
+              e.currentTarget.style.color = "var(--atelier-muted, #8a877f)";
             }}
           >
             Cancel
@@ -503,15 +527,19 @@ export default function PostOptionsModal({
       `}</style>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(content, document.body)
+    : content;
 }
 
 const overlayStyle = {
   position: "fixed",
   inset: 0,
-  zIndex: 1000075,
-  backgroundColor: "rgba(0, 0, 0, 0.65)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
+  zIndex: 2000140,
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   justifyContent: "center",
   padding: "0"
@@ -520,10 +548,10 @@ const overlayStyle = {
 const sheetStyle = {
   width: "100%",
   maxWidth: "400px",
-  backgroundColor: "#18181b",
+  backgroundColor: "#0e0f13",
   padding: "14px 16px max(20px, env(safe-area-inset-bottom, 20px))",
   boxSizing: "border-box",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.6), 0 20px 60px rgba(0, 0, 0, 0.7)",
+  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.32)",
   display: "flex",
   flexDirection: "column"
 };
@@ -538,9 +566,9 @@ const dragHandleWrapper = {
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "rgba(255, 255, 255, 0.16)"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const optionsListStyle = {
@@ -555,11 +583,12 @@ const optionItemStyle = {
   border: "none",
   cursor: "pointer",
   width: "100%",
+  minHeight: "48px",
   display: "flex",
   alignItems: "center",
-  gap: "12px",
-  padding: "11px 12px",
-  borderRadius: "12px",
+  gap: "13px",
+  padding: "12px 12px",
+  borderRadius: "14px",
   transition: "all 0.15s ease",
   textAlign: "left"
 };
@@ -568,7 +597,7 @@ const iconBoxStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: "22px",
+  width: "26px",
   flexShrink: 0
 };
 
@@ -591,11 +620,11 @@ const cancelWrapperStyle = {
 
 const cancelBtnStyle = {
   width: "100%",
-  padding: "11px",
+  padding: "12px",
   borderRadius: "9999px",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
-  color: "#a1a1aa",
+  backgroundColor: "#16181e",
+  border: "none",
+  color: "#d1d5db",
   fontSize: "13.5px",
   fontWeight: "600",
   cursor: "pointer",

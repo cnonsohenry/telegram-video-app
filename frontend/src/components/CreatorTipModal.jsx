@@ -1,41 +1,48 @@
-import React, { useState, useEffect } from "react";
-import { 
-  X, Heart, CheckCircle2, Copy, QrCode, 
-  Loader2, Sparkles, ArrowLeft, ShieldCheck, DollarSign, AlertTriangle, ExternalLink
-} from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { X, CheckCircle2, Loader2, Plus, Minus, ArrowRight } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
+import StarStoreModal from "./StarStoreModal";
+import { StarMark, StarAmount, GiftEmblem } from "./StarEmblems";
 import { APP_CONFIG } from "../config";
-import { promptLogin, promptEmailVerification } from "../utils/toast";
+import { GIFT_CATALOG, formatStars, starsToUsd, recommendBundleForShortfall } from "../utils/stars";
+import { promptLogin, promptEmailVerification, showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
-import { getNetworkBadge, getWalletDeepLink, getQrData, formatCountdown } from "../utils/cryptoHelpers";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 
-const TIP_PRESETS = [
-  { amountUsd: 3, label: "$3" },
-  { amountUsd: 5, label: "$5" },
-  { amountUsd: 10, label: "$10" },
-  { amountUsd: 25, label: "$25" },
-  { amountUsd: 50, label: "$50" }
-];
+export function CreatorGiftModal({ creator, onClose, onTipSuccess, onSuccess, zIndex = 1000080 }) {
+  const handleSafeClose = useModalHistory(true, onClose, "creatorGift");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 1024 : false
+  );
+  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(creator), isDesktop);
+  const bodyRef = useRef(null);
+  useSmoothWheelScroll(bodyRef, { enabled: isDesktop });
 
-export default function CreatorTipModal({ creator, onClose, onTipSuccess }) {
-  const handleSafeClose = useModalHistory(true, onClose, "creatorTip");
-  const [selectedPreset, setSelectedPreset] = useState(TIP_PRESETS[1]); // Default $5
-  const [customAmount, setCustomAmount] = useState("");
-  const [message, setMessage] = useState("");
-  
-  const [generating, setGenerating] = useState(false);
-  const [cryptoDetails, setCryptoDetails] = useState(null);
-  const [copiedField, setCopiedField] = useState(null);
-  const [pollingStatus, setPollingStatus] = useState("listening"); // "listening" | "confirming" | "success"
-  const [countdown, setCountdown] = useState(1200); // 20 minutes
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth > 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const [selectedGift, setSelectedGift] = useState(GIFT_CATALOG[0]);
+  const [quantity, setQuantity] = useState(1);
+  const [note, setNote] = useState("");
+  const [balance, setBalance] = useState(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem("user") || "null");
+      return Number(u?.stars_balance || 0);
+    } catch (_) {
+      return 0;
+    }
+  });
+  const [loadingWallet, setLoadingWallet] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [sentResult, setSentResult] = useState(null);
   const [error, setError] = useState("");
+  const [showTopup, setShowTopup] = useState(false);
 
-  const effectiveAmountUsd = customAmount 
-    ? Math.max(2, Number(customAmount)) 
-    : (selectedPreset?.amountUsd || 5);
-
-  // Enforce auth & email verification (background scroll lock handled by useModalHistory)
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -43,907 +50,595 @@ export default function CreatorTipModal({ creator, onClose, onTipSuccess }) {
       onClose();
       return;
     }
-    const userStr = localStorage.getItem("user");
     try {
-      const u = userStr ? JSON.parse(userStr) : null;
-      if (u && !u.email_verified && u.role !== "admin") {
-        promptEmailVerification({ reason: "tip", email: u.email || "" });
-        onClose();
-      }
-    } catch (_) {}
-  }, [onClose]);
-
-  // 20-minute countdown timer
-  useEffect(() => {
-    let timer;
-    if (cryptoDetails && countdown > 0 && pollingStatus !== "success") {
-      timer = setInterval(() => {
-        setCountdown((prev) => Math.max(0, prev - 1));
-      }, 1000);
-    }
-    return () => clearInterval(timer);
-  }, [cryptoDetails, countdown, pollingStatus]);
-
-  // Continuous automatic blockchain polling (every 5 seconds)
-  useEffect(() => {
-    let pollInterval;
-    if (cryptoDetails?.order_id && pollingStatus !== "success") {
-      const checkStatus = async () => {
-        try {
-          const res = await fetch(`${APP_CONFIG.apiUrl}/api/crypto/status/${cryptoDetails.order_id}`);
-          const data = await res.json();
-          if (data.success) {
-            const st = String(data.status || "").toUpperCase();
-            if (st === "APPROVED" || st === "FINISHED" || st === "CONFIRMED") {
-              setPollingStatus("success");
-              clearInterval(pollInterval);
-              if (onTipSuccess) {
-                onTipSuccess(effectiveAmountUsd);
-              }
-            } else if (st === "WAITING" || st === "CONFIRMING" || st === "SENDING") {
-              setPollingStatus("confirming");
-            }
-          }
-        } catch (err) {
-          console.error("Tip crypto poll error:", err);
-        }
-      };
-
-      checkStatus();
-      pollInterval = setInterval(checkStatus, 5000);
-    }
-    return () => clearInterval(pollInterval);
-  }, [cryptoDetails, pollingStatus, effectiveAmountUsd, onTipSuccess]);
-
-  const handleSelectCoin = async (coinId) => {
-    if (!effectiveAmountUsd || effectiveAmountUsd < 2) {
-      setError("Minimum tip amount via crypto is $2 USD.");
-      return;
-    }
-
-    setGenerating(true);
-    setError("");
-    setCountdown(1200);
-    setPollingStatus("listening");
-
-    try {
-      const token = localStorage.getItem("token");
-      if (!token) {
-        throw new Error("Please log in to send a tip.");
-      }
-
-      const userStr = localStorage.getItem("user");
-      let u = null;
-      try { u = userStr ? JSON.parse(userStr) : null; } catch (_) {}
+      const u = JSON.parse(localStorage.getItem("user") || "null");
       if (u && !u.email_verified && u.role !== "admin") {
         promptEmailVerification({ reason: "tip", email: u.email || "" });
         onClose();
         return;
       }
+    } catch (_) {}
 
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/crypto/create`, {
+    fetch(`${APP_CONFIG.apiUrl}/api/stars/wallet`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.stars_balance === "number") {
+          setBalance(Number(data.stars_balance));
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingWallet(false));
+  }, [onClose]);
+
+  const cleanHandle = String(creator?.username || "").toLowerCase().replace(/^@/, "").trim();
+  const rawAvatarUrl = cleanHandle === "naijaxxx"
+    ? "/avatar.jpg?user_id=-1004344719694&v=canonical_v1"
+    : (creator?.avatar_url || (cleanHandle ? `/avatar.jpg?username=${encodeURIComponent(cleanHandle)}&v=2` : ""));
+  const creatorAvatarSrc = resolveAvatar(rawAvatarUrl, creator?.display_name || cleanHandle, creator?.id || cleanHandle);
+
+  const totalStars = selectedGift.stars * quantity;
+  const shortfall = Math.max(0, totalStars - balance);
+  const canAfford = balance >= totalStars;
+
+  const handleSendGift = async () => {
+    if (!canAfford) {
+      setShowTopup(true);
+      return;
+    }
+    setSending(true);
+    setError("");
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/stars/spend/gift`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
-          amount_usd: effectiveAmountUsd,
-          crypto_currency: coinId,
-          payment_type: "creator_tip",
-          creator_username: creator.username,
-          message: message.trim()
+          creator_username: creator?.username,
+          gift_id: selectedGift.id,
+          quantity,
+          message: note.trim()
         })
       });
-
-      if (res.status === 403) {
-        const data = await res.json();
-        if (data.requires_email_verification) {
-          promptEmailVerification({ reason: "tip", email: data.email || u?.email || "" });
-          onClose();
-          return;
-        }
-      }
-
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to initialize crypto tip");
+      if (res.status === 402 && data.code === "INSUFFICIENT_STARS") {
+        setBalance(Number(data.current_balance || 0));
+        setShowTopup(true);
+        return;
       }
-
-      setCryptoDetails(data);
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Could not send gift");
+      }
+      setBalance(Number(data.stars_balance ?? balance - totalStars));
+      setSentResult(data.gift || { ...selectedGift, quantity, total_stars: totalStars });
+      window.dispatchEvent(new CustomEvent("refreshUser"));
+      showToast(`Delivered ${quantity > 1 ? `${quantity}x ` : ""}${selectedGift.name} to @${creator?.username}`, "success");
+      if (onTipSuccess) onTipSuccess(totalStars, data.gift);
+      if (onSuccess) onSuccess(totalStars, data.gift);
     } catch (err) {
-      setError(err.message || "Failed to create crypto tip address");
+      setError(err.message || "Failed to send gift");
     } finally {
-      setGenerating(false);
+      setSending(false);
     }
   };
 
-  const copyToClipboard = (text, field) => {
-    if (!text) return;
-    navigator.clipboard.writeText(String(text));
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2500);
-  };
+  if (showTopup) {
+    const rec = recommendBundleForShortfall(shortfall || totalStars);
+    return (
+      <StarStoreModal
+        onClose={() => setShowTopup(false)}
+        shortfall={shortfall}
+        recommendedBundleId={rec.id}
+        onSuccess={(newBal) => {
+          setBalance(Number(newBal || 0));
+          setShowTopup(false);
+        }}
+        zIndex={zIndex + 10}
+      />
+    );
+  }
 
-  const networkInfo = cryptoDetails ? getNetworkBadge(cryptoDetails.pay_currency) : null;
-  const walletDeepLink = cryptoDetails ? getWalletDeepLink(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount) : "#";
-  const qrData = cryptoDetails ? getQrData(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount) : "";
+  const anchorBoxStyle =
+    isDesktop && middlePaneRect
+      ? {
+          left: `${middlePaneRect.left}px`,
+          width: `${middlePaneRect.width}px`,
+          right: "auto",
+          top: 0,
+          bottom: 0,
+          padding: 0
+        }
+      : {};
+  const isAnchoredSheet = !isDesktop || Boolean(middlePaneRect);
 
-  return (
-    <div style={fullscreenContainerStyle}>
-      {/* Instagram-style Top Navigation Bar */}
-      <div style={topNavStyle}>
-        <button 
-          onClick={() => {
-            if (cryptoDetails && pollingStatus !== "success") {
-              setCryptoDetails(null);
-              setError("");
-            } else {
-              handleSafeClose();
-            }
-          }} 
-          style={navBackBtnStyle}
-          title="Back"
-          aria-label="Back"
-        >
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
-        </button>
+  return createPortal(
+    <div
+      data-bottom-sheet-overlay="true"
+      style={{
+        ...overlayStyle,
+        ...anchorBoxStyle,
+        alignItems: isAnchoredSheet ? "flex-end" : "center",
+        padding: isAnchoredSheet ? 0 : "16px",
+        zIndex
+      }}
+      onClick={(e) => e.target === e.currentTarget && handleSafeClose()}
+    >
+      <div
+        style={{
+          ...sheetStyle,
+          ...(isDesktop && middlePaneRect
+            ? {
+                maxWidth: "100%",
+                borderRadius: "24px 24px 0 0",
+                borderBottom: "none",
+                animation: "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+              }
+            : isDesktop
+              ? {
+                  borderRadius: "24px",
+                  maxWidth: "440px",
+                  borderTop: "none",
+                  boxShadow: "0 18px 48px rgba(0, 0, 0, 0.56)",
+                  animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                }
+              : {
+                  borderRadius: "24px 24px 0 0",
+                  paddingBottom: "env(safe-area-inset-bottom, 0px)",
+                  animation: "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                })
+        }}
+      >
+        {!isDesktop && (
+          <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 2px" }}>
+            <div style={{ width: "36px", height: "4px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.16)" }} />
+          </div>
+        )}
+        <div style={headerStyle}>
+          <div style={{ display: "flex", alignItems: "center", gap: "11px", minWidth: 0 }}>
+            <img
+              src={creatorAvatarSrc}
+              alt={creator?.display_name || creator?.username || "Creator"}
+              crossOrigin="anonymous"
+              referrerPolicy="no-referrer-when-downgrade"
+              onError={(e) => handleAvatarError(e, creator?.display_name || cleanHandle, creator?.id || cleanHandle)}
+              style={avatarStyle}
+            />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                <span style={creatorTitleStyle}>
+                  Send Gift to {creator?.display_name || `@${creator?.username}`}
+                </span>
+                {creator?.is_verified && <TwitterVerifiedBadge size={14} />}
+              </div>
+              <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "1px" }}>
+                Private DM delivery · Instant vault credit
+              </div>
+            </div>
+          </div>
 
-        <div style={{ textAlign: "center", flex: 1 }}>
-          <span style={topNavTitleStyle}>
-            Tip @{creator?.username || "creator"}
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <button type="button" onClick={() => setShowTopup(true)} style={walletPillStyle} title="Open Stars Balance">
+              <StarMark size={12} />
+              <span>{loadingWallet ? "—" : formatStars(balance)}</span>
+              <Plus size={12} color="#a1a1aa" />
+            </button>
+            <button type="button" onClick={handleSafeClose} style={closeBtnStyle} aria-label="Close">
+              <X size={19} color="#a1a1aa" />
+            </button>
+          </div>
         </div>
 
-        <div style={{ width: "36px" }} />
-      </div>
-
-      <div style={scrollAreaStyle}>
-        <div style={innerContentStyle}>
-          
-          {/* STATE 1: SUCCESS CELEBRATION */}
-          {pollingStatus === "success" ? (
-            <div style={successContainerStyle}>
-              <div style={successIconStyle}>
-                <Heart size={40} color="#f43f5e" fill="#f43f5e" />
+        <div ref={bodyRef} style={bodyStyle}>
+          {sentResult ? (
+            <div style={sentCardStyle}>
+              <div style={sentEmblemPedestalStyle}>
+                <GiftEmblem giftId={selectedGift.id} size={46} accent={selectedGift.accent} />
               </div>
-              <h3 style={successTitleStyle}>Tip Sent Successfully!</h3>
-              <p style={successSubStyle}>
-                Your tip of <b>${effectiveAmountUsd} USD</b> has been confirmed on the blockchain and delivered to <b>@{creator?.username}</b>!
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#10b981", fontSize: "12.5px", fontWeight: "700", marginBottom: "6px" }}>
+                <CheckCircle2 size={15} /> Delivered to @{creator?.username}
+              </div>
+              <h3 style={{ margin: "0 0 6px", fontSize: "19px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.02em" }}>
+                {quantity > 1 ? `${quantity}x ` : ""}{selectedGift.name}
+              </h3>
+              <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa", lineHeight: 1.5 }}>
+                Sent to DM chat and credited{" "}
+                <strong style={{ color: "#f4f4f5", fontVariantNumeric: "tabular-nums" }}>
+                  {formatStars(totalStars)} Stars
+                </strong>.
               </p>
-              <div style={successCreatorCardStyle}>
-                <img 
-                  src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                  alt={creator?.display_name} 
-                  loading="eager"
-                  decoding="async"
-                  style={{ width: "48px", height: "48px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#27272a" }}
-                  onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
-                />
-                <div>
-                  <div style={{ fontWeight: "800", color: "#d4d4d8", fontSize: "14px" }}>
-                    {creator?.display_name || creator?.username}
-                  </div>
-                  <div style={{ fontSize: "12px", color: "#f43f5e", fontWeight: "700" }}>
-                    Supporter Badge Unlocked 💖
-                  </div>
-                </div>
-              </div>
-              <button onClick={handleSafeClose} style={doneBtnStyle}>
+              <button type="button" onClick={handleSafeClose} style={doneBtnStyle}>
                 Done
               </button>
             </div>
-          ) : cryptoDetails ? (
-            /* STATE 2: HIGH-CONVERTING CRYPTO CHECKOUT INVOICE */
-            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              {error && <div style={errorBannerStyle}>{error}</div>}
-
-              {/* Creator Pill */}
-              <div style={invoiceHeaderCard}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <img 
-                    src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                    alt={creator?.display_name}
-                    loading="eager"
-                    decoding="async"
-                    style={creatorSmallAvatarStyle}
-                    onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
-                  />
-                  <div>
-                    <div style={{ fontSize: "11px", color: "#8e8e93", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      Tipping Creator
-                    </div>
-                    <div style={{ fontSize: "14px", fontWeight: "800", color: "#d4d4d8" }}>
-                      @{creator?.username}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <span style={{ fontSize: "10px", color: "#8e8e93", fontWeight: "700" }}>TIP AMOUNT</span>
-                  <div style={{ fontSize: "16px", fontWeight: "900", color: "#f43f5e" }}>
-                    ${effectiveAmountUsd} USD
-                  </div>
-                </div>
-              </div>
-
-              {/* Network Alert Badge */}
-              {networkInfo && (
-                <div style={{ ...networkAlertStyle, backgroundColor: networkInfo.bg, borderColor: `${networkInfo.color}33` }}>
-                  <AlertTriangle size={15} color={networkInfo.color} style={{ flexShrink: 0, marginTop: "1px" }} />
-                  <span style={{ color: "#f4f4f5", fontSize: "12px", lineHeight: "1.4" }}>
-                    {networkInfo.warning}
-                  </span>
-                </div>
-              )}
-
-              {/* Transfer Details Card */}
-              <div style={transferDetailsBox}>
-                {/* Amount Row */}
-                <div style={transferRowStyle}>
-                  <div>
-                    <span style={transferLabelStyle}>EXACT AMOUNT TO SEND</span>
-                    <div style={transferAmountStyle}>
-                      {cryptoDetails.pay_amount}{" "}
-                      <span style={{ color: "#f7931a", fontSize: "14px", fontWeight: "800" }}>
-                        {cryptoDetails.pay_currency?.toUpperCase()}
-                      </span>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => copyToClipboard(String(cryptoDetails.pay_amount), "amount")}
-                    style={copiedField === "amount" ? copyBtnSuccessStyle : copyBtnStyle}
-                    title="Copy amount"
-                  >
-                    {copiedField === "amount" ? (
-                      <>
-                        <CheckCircle2 size={14} color="#10b981" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#10b981" }}>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={14} color="#f4f4f5" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5" }}>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Address Row */}
-                <div style={{ ...transferRowStyle, borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "14px", marginTop: "14px" }}>
-                  <div style={{ overflow: "hidden", paddingRight: "10px", flex: 1 }}>
-                    <span style={transferLabelStyle}>DEPOSIT WALLET ADDRESS</span>
-                    <div style={walletAddressStyle}>
-                      {cryptoDetails.pay_address}
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => copyToClipboard(cryptoDetails.pay_address, "address")}
-                    style={copiedField === "address" ? copyBtnSuccessStyle : copyBtnStyle}
-                    title="Copy wallet address"
-                  >
-                    {copiedField === "address" ? (
-                      <>
-                        <CheckCircle2 size={14} color="#10b981" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#10b981" }}>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={14} color="#f4f4f5" />
-                        <span style={{ fontSize: "12px", fontWeight: "700", color: "#f4f4f5" }}>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {/* 1-Tap "Open in Wallet" Button */}
-              {walletDeepLink !== "#" && (
-                <a 
-                  href={walletDeepLink} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  style={openWalletBtnStyle}
-                >
-                  <ExternalLink size={16} color="#a1a1aa" />
-                  <span>Open in Crypto Wallet App</span>
-                </a>
-              )}
-
-              {/* 220px Crisp QR Code Card */}
-              <div style={qrCardStyle}>
-                <div style={qrFrameStyle}>
-                  <img 
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(qrData)}&bgcolor=ffffff`} 
-                    alt="Deposit QR Code"
-                    style={qrImageStyle}
-                  />
-                </div>
-                <span style={qrCaptionStyle}>
-                  Point any phone camera or wallet scanner at this code to send tip
-                </span>
-              </div>
-
-              {/* Live Blockchain Radar Status */}
-              <div style={radarContainerStyle}>
-                <div style={pollingStatus === "confirming" ? radarSpinnerStyle : radarDotGlowStyle}>
-                  {pollingStatus === "confirming" ? (
-                    <Loader2 size={18} color="#f59e0b" className="animate-spin" />
-                  ) : (
-                    <div style={radarDotStyle} />
-                  )}
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={radarTitleStyle}>
-                    {pollingStatus === "confirming"
-                      ? "Tip Detected! Confirming on blockchain..."
-                      : "Live: Listening for blockchain tip deposit..."}
-                  </div>
-                  <div style={radarSubtitleStyle}>
-                    Rate locked for <b>{formatCountdown(countdown)}</b> • 100% delivered to creator
-                  </div>
-                </div>
-              </div>
-
-              <div style={securityRowStyle}>
-                <ShieldCheck size={14} color="#10b981" />
-                <span>100% direct creator tip • Instant automated delivery</span>
-              </div>
-            </div>
           ) : (
-            /* STATE 3: TIP SELECTION & COIN SELECTION */
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              {error && <div style={errorBannerStyle}>{error}</div>}
+            <>
+              <div style={giftGridStyle}>
+                {GIFT_CATALOG.map((g) => {
+                  const isSel = selectedGift.id === g.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setSelectedGift(g)}
+                      style={{
+                        ...giftTileStyle,
+                        background: isSel
+                          ? `radial-gradient(circle at 50% 24%, ${g.accent}24 0%, #1b1e26 82%)`
+                          : "#14161c",
+                        boxShadow: "none"
+                      }}
+                    >
+                      <GiftEmblem giftId={g.id} size={32} accent={g.accent} />
+                      <span style={giftNameStyle}>{g.name}</span>
+                      <span style={giftCostPillStyle}>
+                        <StarMark size={10} />
+                        <span>{formatStars(g.stars)}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
-              {/* Creator Card */}
-              <div style={creatorBannerCardStyle}>
-                <img 
-                  src={resolveAvatar(creator?.avatar_url, creator?.display_name || creator?.username, creator?.id || creator?.username)} 
-                  alt={creator?.display_name} 
-                  loading="eager"
-                  decoding="async"
-                  style={creatorProfileAvatarStyle}
-                  onError={(e) => handleAvatarError(e, creator?.display_name || creator?.username, creator?.id || creator?.username)}
-                />
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={creatorNameStyle}>{creator?.display_name || creator?.username}</span>
-                    <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />
-                  </div>
-                  <span style={creatorMetaStyle}>Send a tip to support content creation</span>
+              <div style={controlsRowStyle}>
+                <div>
+                  <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#e4e4e7" }}>Quantity</div>
+                  <div style={{ fontSize: "11px", color: "#71717a" }}>Up to 20 per gift</div>
+                </div>
+                <div style={qtyStepperStyle}>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    style={qtyBtnStyle}
+                    aria-label="Decrease quantity"
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <span style={qtyValueStyle}>{quantity}x</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.min(20, q + 1))}
+                    style={qtyBtnStyle}
+                    aria-label="Increase quantity"
+                  >
+                    <Plus size={14} />
+                  </button>
                 </div>
               </div>
 
-              {/* Amount Selection */}
-              <div>
-                <span style={sectionLabelStyle}>Select Amount</span>
-                <div style={presetGridStyle}>
-                  {TIP_PRESETS.map((p) => {
-                    const active = !customAmount && selectedPreset?.amountUsd === p.amountUsd;
-                    return (
-                      <button
-                        key={p.amountUsd}
-                        type="button"
-                        onClick={() => {
-                          setSelectedPreset(p);
-                          setCustomAmount("");
-                        }}
-                        style={active ? presetBtnActiveStyle : presetBtnStyle}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
+              <input
+                type="text"
+                maxLength={220}
+                placeholder={`Include a private message for @${creator?.username || "creator"} (optional)`}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                style={noteInputStyle}
+              />
 
-                {/* Custom Amount */}
-                <div style={{ position: "relative", marginTop: "10px" }}>
-                  <span style={currencySymbolStyle}>$</span>
-                  <input
-                    type="number"
-                    min="2"
-                    max="1000"
-                    placeholder="Other amount (min $2)"
-                    value={customAmount}
-                    onChange={(e) => {
-                      setCustomAmount(e.target.value);
-                      setSelectedPreset(null);
-                    }}
-                    style={customInputStyle}
-                  />
-                </div>
-              </div>
+              {error && <div style={errorStyle}>{error}</div>}
 
-              {/* Optional Message */}
-              <div>
-                <span style={sectionLabelStyle}>Add a Note (Optional)</span>
-                <textarea
-                  rows={2}
-                  maxLength={200}
-                  placeholder={`Say something nice to @${creator?.username}...`}
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  style={textareaStyle}
-                />
-              </div>
-
-              {/* Cryptocurrency Grid */}
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <span style={sectionLabelStyle}>Choose Token to Pay</span>
-
-                {generating ? (
-                  <div style={loaderBoxStyle}>
-                    <Loader2 size={30} color="#f7931a" className="animate-spin" />
-                    <span style={{ fontSize: "13px", color: "#d4d4d8", fontWeight: "700", marginTop: "8px" }}>
-                      Generating Secure Tip Wallet...
-                    </span>
+              <div style={summaryBarStyle}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  <div style={summaryEmblemWrapStyle}>
+                    <GiftEmblem giftId={selectedGift.id} size={24} accent={selectedGift.accent} />
                   </div>
-                ) : (
-                  <div style={cryptoGridStyle}>
-                    {APP_CONFIG.cryptoOptions.map((coin) => (
-                      <button
-                        key={coin.id}
-                        type="button"
-                        onClick={() => handleSelectCoin(coin.id)}
-                        style={{
-                          ...cryptoBtnStyle,
-                          gridColumn: coin.span === 2 ? "span 2" : "auto"
-                        }}
-                      >
-                        <span>{coin.label}</span>
-                        <span style={cryptoCoinBadgeStyle}>{coin.badge || "CRYPTO"}</span>
-                      </button>
-                    ))}
+                  <div>
+                    <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5" }}>
+                      {quantity > 1 ? `${quantity}x ` : ""}{selectedGift.name}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "#71717a", display: "flex", alignItems: "center", gap: "5px", marginTop: "2px" }}>
+                      <StarAmount amount={totalStars} size={11} suffix=" Stars" />
+                      <span>· {starsToUsd(totalStars)}</span>
+                    </div>
                   </div>
+                </div>
+                {!canAfford && (
+                  <span style={shortfallBadgeStyle}>+{formatStars(shortfall)} needed</span>
                 )}
               </div>
 
-              {/* Guarantee */}
-              <div style={guaranteeRowStyle}>
-                <ShieldCheck size={16} color="#10b981" />
-                <span>100% of tips go directly to the creator • 256-bit checkout</span>
-              </div>
-            </div>
+              <button
+                type="button"
+                className="nhm-tactile"
+                disabled={sending}
+                onClick={handleSendGift}
+                style={primaryActionBtnStyle}
+              >
+                {sending ? (
+                  <Loader2 size={17} className="spin" />
+                ) : canAfford ? (
+                  <>
+                    <span>Send Gift ·</span>
+                    <StarAmount amount={totalStars} size={14} tone="mono" />
+                  </>
+                ) : (
+                  <>
+                    <span>Add {formatStars(shortfall)} Stars to Send</span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </button>
+            </>
           )}
-
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
-// 🖌 Styles
-const fullscreenContainerStyle = {
+export default CreatorGiftModal;
+
+const overlayStyle = {
   position: "fixed",
   inset: 0,
-  height: "100dvh",
-  minHeight: "100%",
-  zIndex: 1000085,
-  backgroundColor: "#09090b",
+  backgroundColor: "rgba(0, 0, 0, 0.44)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
-  flexDirection: "column",
-  overflow: "hidden",
-  overscrollBehavior: "contain",
-  touchAction: "pan-y"
+  alignItems: "flex-end",
+  justifyContent: "center",
+  animation: "nhmCommentFadeIn 0.22s ease-out"
 };
 
-const topNavStyle = {
-  height: "50px",
+const sheetStyle = {
+  width: "100%",
+  maxWidth: "460px",
+  maxHeight: "92vh",
+  backgroundColor: "#0e0f13",
+  border: "none",
+  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+  borderRadius: "24px 24px 0 0",
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
+  color: "#f4f4f5",
+  boxShadow: "0 -14px 44px rgba(0, 0, 0, 0.54)"
+};
+
+const headerStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "0 16px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-  backgroundColor: "#09090b",
-  position: "sticky",
-  top: 0,
-  zIndex: 50,
-  flexShrink: 0
-};
-
-const navBackBtnStyle = {
-  background: "none",
-  border: "none",
-  color: "#f4f4f5",
-  cursor: "pointer",
-  minWidth: "48px",
-  minHeight: "48px",
-  width: "48px",
-  height: "48px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: 0,
-  margin: "0 0 0 -10px",
-  outline: "none",
-  touchAction: "manipulation",
-  WebkitTapHighlightColor: "transparent"
-};
-
-const topNavTitleStyle = {
-  fontSize: "16px",
-  fontWeight: "700",
-  color: "#d4d4d8",
-  letterSpacing: "0.2px"
-};
-
-const scrollAreaStyle = {
-  flex: 1,
-  minHeight: 0,
-  overflowY: "auto",
-  overflowX: "hidden",
-  overscrollBehavior: "contain",
-  overscrollBehaviorY: "contain",
-  WebkitOverflowScrolling: "touch",
-  touchAction: "pan-y",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  padding: "16px 16px 40px",
-  boxSizing: "border-box"
-};
-
-const innerContentStyle = {
-  width: "100%",
-  maxWidth: "460px",
-  display: "flex",
-  flexDirection: "column"
-};
-
-const creatorBannerCardStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "14px",
   padding: "14px 16px",
-  background: "#18181b",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
+  borderBottom: "none",
+  backgroundColor: "#0e0f13"
 };
 
-const creatorProfileAvatarStyle = {
-  width: "52px",
-  height: "52px",
+const avatarStyle = {
+  width: "38px",
+  height: "38px",
   borderRadius: "50%",
   objectFit: "cover",
-  border: "2px solid #f43f5e",
-  backgroundColor: "#27272a"
+  flexShrink: 0,
+  backgroundColor: "#16181e",
+  border: "none"
 };
 
-const creatorNameStyle = { fontWeight: "800", fontSize: "15px", color: "#d4d4d8" };
-const creatorMetaStyle = { fontSize: "12px", color: "#8e8e93", display: "block", marginTop: "2px" };
-
-const sectionLabelStyle = { fontSize: "12px", fontWeight: "800", color: "#d4d4d8", marginBottom: "6px", display: "block" };
-
-const presetGridStyle = { display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "8px" };
-
-const presetBtnStyle = {
-  padding: "12px 6px",
-  background: "#1c1c1f",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  borderRadius: "12px",
-  color: "#d4d4d8",
+const creatorTitleStyle = {
   fontSize: "14px",
-  fontWeight: "800",
+  fontWeight: "700",
+  color: "#f4f4f5",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap"
+};
+
+const walletPillStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5px",
+  backgroundColor: "#16181e",
+  border: "none",
+  borderRadius: "9999px",
+  padding: "7px 12px",
+  fontSize: "12px",
+  fontWeight: "700",
+  fontVariantNumeric: "tabular-nums",
+  color: "#f4f4f5",
   cursor: "pointer"
 };
 
-const presetBtnActiveStyle = {
-  padding: "12px 6px",
-  background: "#f43f5e",
-  border: "1px solid #f43f5e",
-  borderRadius: "12px",
-  color: "#d4d4d8",
-  fontSize: "14px",
-  fontWeight: "800",
-  cursor: "pointer",
-  boxShadow: "0 4px 14px rgba(244, 63, 94, 0.35)"
+const closeBtnStyle = {
+  background: "#16181e",
+  border: "none",
+  borderRadius: "50%",
+  width: "40px",
+  height: "40px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer"
 };
 
-const currencySymbolStyle = { position: "absolute", left: "14px", top: "50%", transform: "translateY(-50%)", color: "#8e8e93", fontWeight: "700" };
-const customInputStyle = { width: "100%", background: "#18181b", border: "1px solid rgba(255, 255, 255, 0.1)", borderRadius: "12px", padding: "12px 14px 12px 30px", color: "#d4d4d8", fontSize: "14px", outline: "none", boxSizing: "border-box" };
-const textareaStyle = { width: "100%", background: "#18181b", border: "1px solid rgba(255, 255, 255, 0.1)", borderRadius: "12px", padding: "10px 14px", color: "#d4d4d8", fontSize: "13px", outline: "none", boxSizing: "border-box", resize: "none" };
+const bodyStyle = {
+  overflowY: "auto",
+  WebkitOverflowScrolling: "touch",
+  overscrollBehaviorY: "contain",
+  padding: "8px 16px 20px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "12px"
+};
 
-const cryptoGridStyle = {
+const giftGridStyle = {
   display: "grid",
-  gridTemplateColumns: "1fr 1fr",
+  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
   gap: "8px"
 };
 
-const cryptoBtnStyle = {
+const giftTileStyle = {
+  border: "none",
+  borderRadius: "18px",
+  padding: "12px 6px 10px",
   display: "flex",
+  flexDirection: "column",
   alignItems: "center",
-  justifyContent: "space-between",
-  width: "100%",
-  padding: "12px 14px",
-  borderRadius: "12px",
-  background: "#202024",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#f4f4f5",
-  fontSize: "13px",
-  fontWeight: "700",
+  gap: "6px",
   cursor: "pointer",
-  transition: "all 0.15s ease",
-  boxSizing: "border-box"
+  color: "#f4f4f5",
+  transition: "background 0.18s ease"
 };
 
-const cryptoCoinBadgeStyle = {
-  fontSize: "10px",
-  fontWeight: "800",
-  letterSpacing: "0.5px",
-  padding: "3px 6px",
-  borderRadius: "6px",
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+const giftNameStyle = {
+  fontSize: "10.5px",
+  fontWeight: "600",
+  color: "#d4d4d8",
+  textAlign: "center",
+  lineHeight: 1.2,
+  letterSpacing: "-0.01em"
+};
+
+const giftCostPillStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3px",
+  fontSize: "11px",
+  fontWeight: "700",
+  fontVariantNumeric: "tabular-nums",
   color: "#a1a1aa"
 };
 
-const loaderBoxStyle = {
-  padding: "24px 16px",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  background: "#18181b",
-  borderRadius: "14px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
-};
-
-const guaranteeRowStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "6px",
-  fontSize: "11px",
-  color: "#8e8e93",
-  paddingTop: "4px"
-};
-
-const invoiceHeaderCard = {
+const controlsRowStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "12px 16px",
-  background: "#18181b",
-  borderRadius: "14px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
+  backgroundColor: "#14161c",
+  border: "none",
+  borderRadius: "18px",
+  padding: "10px 14px"
 };
 
-const creatorSmallAvatarStyle = {
-  width: "36px",
-  height: "36px",
+const qtyStepperStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "10px"
+};
+
+const qtyBtnStyle = {
+  width: "34px",
+  height: "34px",
   borderRadius: "50%",
-  objectFit: "cover",
-  border: "1.5px solid #f43f5e",
-  backgroundColor: "#27272a"
-};
-
-const networkAlertStyle = {
-  display: "flex",
-  alignItems: "flex-start",
-  gap: "8px",
-  padding: "10px 14px",
-  borderRadius: "12px",
-  border: "1px solid"
-};
-
-const transferDetailsBox = {
-  background: "#18181b",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "16px",
-  padding: "16px"
-};
-
-const transferRowStyle = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "center"
-};
-
-const transferLabelStyle = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "#a1a1aa",
-  letterSpacing: "0.5px"
-};
-
-const transferAmountStyle = {
-  fontSize: "20px",
-  fontWeight: "900",
-  color: "#d4d4d8",
-  marginTop: "2px"
-};
-
-const walletAddressStyle = {
-  fontSize: "12px",
-  color: "#d4d4d8",
-  fontFamily: "monospace",
-  wordBreak: "break-all",
-  marginTop: "4px",
-  lineHeight: "1.4"
-};
-
-const copyBtnStyle = {
-  background: "rgba(255, 255, 255, 0.08)",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  borderRadius: "10px",
-  padding: "8px 14px",
-  cursor: "pointer",
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
-  flexShrink: 0,
-  transition: "all 0.15s ease"
-};
-
-const copyBtnSuccessStyle = {
-  background: "rgba(16, 185, 129, 0.15)",
-  border: "1px solid rgba(16, 185, 129, 0.35)",
-  borderRadius: "10px",
-  padding: "8px 14px",
-  cursor: "pointer",
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
-  flexShrink: 0
-};
-
-const openWalletBtnStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "8px",
-  background: "#27272a",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
+  border: "none",
+  backgroundColor: "#1e212a",
   color: "#f4f4f5",
-  borderRadius: "12px",
-  padding: "12px 16px",
-  fontSize: "13px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer"
+};
+
+const qtyValueStyle = {
+  fontSize: "13.5px",
   fontWeight: "700",
-  textDecoration: "none",
-  boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
-  transition: "all 0.15s ease"
-};
-
-const qrCardStyle = {
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  gap: "10px",
-  padding: "16px",
-  background: "#18181b",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)"
-};
-
-const qrFrameStyle = {
-  padding: "10px",
-  background: "#ffffff",
-  borderRadius: "16px",
-  boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
-  display: "inline-block"
-};
-
-const qrImageStyle = {
-  width: "220px",
-  height: "220px",
-  display: "block"
-};
-
-const qrCaptionStyle = {
-  fontSize: "11px",
-  color: "#a1a1aa",
-  textAlign: "center"
-};
-
-const radarContainerStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "12px",
-  padding: "14px 16px",
-  background: "rgba(16, 185, 129, 0.06)",
-  border: "1px solid rgba(16, 185, 129, 0.2)",
-  borderRadius: "14px"
-};
-
-const radarDotGlowStyle = {
-  width: "24px",
-  height: "24px",
-  borderRadius: "50%",
-  background: "rgba(16, 185, 129, 0.2)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  flexShrink: 0
-};
-
-const radarDotStyle = {
-  width: "10px",
-  height: "10px",
-  borderRadius: "50%",
-  backgroundColor: "#10b981",
-  boxShadow: "0 0 10px #10b981"
-};
-
-const radarSpinnerStyle = {
-  width: "24px",
-  height: "24px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  flexShrink: 0
-};
-
-const radarTitleStyle = {
-  fontSize: "13px",
-  fontWeight: "800",
+  fontVariantNumeric: "tabular-nums",
+  minWidth: "28px",
+  textAlign: "center",
   color: "#f4f4f5"
 };
 
-const radarSubtitleStyle = {
-  fontSize: "11px",
-  color: "#a1a1aa",
-  marginTop: "2px"
+const noteInputStyle = {
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "12px 16px",
+  borderRadius: "9999px",
+  border: "none",
+  backgroundColor: "#16181e",
+  color: "#f4f4f5",
+  fontSize: "13px",
+  outline: "none"
 };
 
-const securityRowStyle = {
+const summaryBarStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  padding: "11px 14px",
+  borderRadius: "18px",
+  backgroundColor: "#14161c",
+  border: "none"
+};
+
+const summaryEmblemWrapStyle = {
+  width: "38px",
+  height: "38px",
+  borderRadius: "12px",
+  backgroundColor: "#1b1e26",
+  border: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center"
+};
+
+const shortfallBadgeStyle = {
+  fontSize: "11px",
+  fontWeight: "700",
+  color: "#e5e7eb",
+  backgroundColor: "#232732",
+  border: "none",
+  padding: "5px 10px",
+  borderRadius: "9999px",
+  fontVariantNumeric: "tabular-nums"
+};
+
+const primaryActionBtnStyle = {
+  width: "100%",
+  padding: "14px 20px",
+  borderRadius: "9999px",
+  border: "none",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
+  fontSize: "14px",
+  fontWeight: "700",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "6px",
-  fontSize: "11px",
-  color: "#71717a"
+  cursor: "pointer",
+  transition: "background-color 0.18s ease, transform 0.16s ease"
 };
 
-const successContainerStyle = {
+const sentCardStyle = {
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   textAlign: "center",
-  padding: "20px 10px"
+  padding: "22px 12px"
 };
 
-const successIconStyle = {
-  width: "72px",
-  height: "72px",
-  borderRadius: "50%",
-  background: "rgba(225, 29, 72, 0.15)",
+const sentEmblemPedestalStyle = {
+  width: "76px",
+  height: "76px",
+  borderRadius: "24px",
+  backgroundColor: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "16px"
-};
-
-const successTitleStyle = { margin: "0 0 8px 0", fontSize: "20px", fontWeight: "900", color: "#d4d4d8" };
-const successSubStyle = { margin: "0 0 20px 0", fontSize: "13px", color: "#8e8e93", lineHeight: "1.5", maxWidth: "360px" };
-
-const successCreatorCardStyle = {
-  display: "flex",
-  alignItems: "center",
-  gap: "12px",
-  background: "#1a1a1d",
-  border: "1px solid rgba(225, 29, 72, 0.3)",
-  borderRadius: "14px",
-  padding: "12px 18px",
-  marginBottom: "24px"
+  marginBottom: "14px"
 };
 
 const doneBtnStyle = {
   width: "100%",
-  background: "#e11d48",
-  color: "#d4d4d8",
+  padding: "14px 20px",
+  borderRadius: "9999px",
   border: "none",
-  borderRadius: "14px",
-  padding: "14px",
-  fontWeight: "800",
+  backgroundColor: "#f3f4f6",
+  color: "#0a0b0d",
   fontSize: "14px",
-  cursor: "pointer",
-  boxShadow: "0 6px 18px rgba(225, 29, 72, 0.3)"
+  fontWeight: "700",
+  cursor: "pointer"
 };
 
-const errorBannerStyle = {
+const errorStyle = {
   padding: "10px 14px",
-  backgroundColor: "rgba(255, 59, 48, 0.15)",
-  border: "1px solid rgba(255, 59, 48, 0.3)",
-  borderRadius: "12px",
-  color: "#ff3b30",
-  fontSize: "12px"
+  borderRadius: "14px",
+  backgroundColor: "rgba(239,68,68,0.12)",
+  border: "none",
+  color: "#fca5a5",
+  fontSize: "12px",
+  fontWeight: "600"
 };

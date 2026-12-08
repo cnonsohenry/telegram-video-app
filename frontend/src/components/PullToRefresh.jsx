@@ -10,6 +10,15 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const startX = useRef(0);
   const canPullRef = useRef(false);
   const isPullingRef = useRef(false);
+  const activeScrollElRef = useRef(null);
+  const pullDistanceRef = useRef(0);
+
+  const updatePullDistance = (next) => {
+    if (pullDistanceRef.current !== next) {
+      pullDistanceRef.current = next;
+      setPullDistance(next);
+    }
+  };
 
   // Constants for gesture tuning
   const PULL_DEADZONE = 25; // Ignore micro-movements <25px to prevent accidental triggers
@@ -44,8 +53,8 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
     return null;
   };
 
-  const getScrollTop = () => {
-    const el = getScrollContainer();
+  const getScrollTop = (cachedEl) => {
+    const el = cachedEl !== undefined ? cachedEl : getScrollContainer();
     if (el) return el.scrollTop;
     return window.scrollY || document.documentElement.scrollTop || 0;
   };
@@ -53,8 +62,12 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const handleTouchStart = (e) => {
     if (isRefreshing) return;
 
+    // Resolve scroll container once per touch gesture (never call getComputedStyle on touchmove)
+    const scrollEl = getScrollContainer();
+    activeScrollElRef.current = scrollEl;
+
     // Pull to refresh is STRICTLY permitted only if touch begins while already at the top
-    const scrollTop = getScrollTop();
+    const scrollTop = getScrollTop(scrollEl);
     if (scrollTop <= 1) {
       canPullRef.current = true;
       startY.current = e.touches[0].pageY;
@@ -76,11 +89,19 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
     const diffY = currentY - startY.current;
     const diffX = Math.abs(currentX - startX.current);
 
-    // Cancel if container has scrolled down during touch
-    if (getScrollTop() > 1) {
+    // User is moving finger upwards (scrolling down into content) - release gesture immediately
+    if (diffY <= -2) {
       canPullRef.current = false;
       isPullingRef.current = false;
-      setPullDistance(0);
+      updatePullDistance(0);
+      return;
+    }
+
+    // Cancel if container has scrolled down during touch
+    if (getScrollTop(activeScrollElRef.current) > 1) {
+      canPullRef.current = false;
+      isPullingRef.current = false;
+      updatePullDistance(0);
       return;
     }
 
@@ -88,21 +109,20 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
     if (diffX > Math.abs(diffY)) {
       canPullRef.current = false;
       isPullingRef.current = false;
-      setPullDistance(0);
+      updatePullDistance(0);
       return;
     }
 
-    // User is moving finger upwards (scrolling down into content) - don't intercept
     if (diffY <= 0) {
       isPullingRef.current = false;
-      setPullDistance(0);
+      updatePullDistance(0);
       return;
     }
 
     // Deadzone: minor finger drag (< 25px) does not engage pull-to-refresh
     if (diffY < PULL_DEADZONE) {
       isPullingRef.current = false;
-      setPullDistance(0);
+      updatePullDistance(0);
       return;
     }
 
@@ -115,23 +135,23 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
     // Apply smooth resistance damping
     const effectiveDiff = diffY - PULL_DEADZONE;
     const pull = Math.min(MAX_PULL, effectiveDiff * 0.38);
-    setPullDistance(pull);
+    updatePullDistance(pull);
   };
 
   const handleTouchEnd = async () => {
     if (!canPullRef.current || isRefreshing) {
       canPullRef.current = false;
       isPullingRef.current = false;
-      setPullDistance(0);
+      updatePullDistance(0);
       startY.current = 0;
       return;
     }
 
-    const shouldRefresh = pullDistance >= PULL_THRESHOLD;
+    const shouldRefresh = pullDistanceRef.current >= PULL_THRESHOLD;
 
     if (shouldRefresh) {
       setIsRefreshing(true);
-      setPullDistance(55); // Resting loading position
+      updatePullDistance(55); // Resting loading position
       try {
         if (typeof onRefresh === 'function') {
           await onRefresh();
@@ -140,10 +160,10 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
         console.error("Pull to refresh failed", err);
       } finally {
         setIsRefreshing(false);
-        setPullDistance(0);
+        updatePullDistance(0);
       }
     } else {
-      setPullDistance(0);
+      updatePullDistance(0);
     }
 
     canPullRef.current = false;
@@ -154,7 +174,7 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const handleTouchCancel = () => {
     canPullRef.current = false;
     isPullingRef.current = false;
-    setPullDistance(0);
+    updatePullDistance(0);
     startY.current = 0;
   };
 

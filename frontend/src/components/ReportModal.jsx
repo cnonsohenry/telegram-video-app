@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, Flag, AlertTriangle, CheckCircle2, Loader2, ShieldAlert, MailCheck, LogIn, ArrowRight } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { showToast, promptLogin, promptEmailVerification } from "../utils/toast";
@@ -122,19 +123,22 @@ export default function ReportModal({ isOpen, onClose, video }) {
 
   const isEmailVerified = Boolean(currentUser?.email_verified || currentUser?.role === "admin");
 
-  return (
+  const modalContent = (
     <div 
       style={{
         ...modalBackdrop,
         alignItems: isDesktop ? "center" : "flex-end"
       }} 
-      onClick={handleSafeClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) handleSafeClose();
+      }}
     >
       <div 
         style={{
           ...modalBox,
-          borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
-          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+          borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
+          border: "none",
           animation: isDesktop ? "promptFadeScale 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards" : "promptSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
         }} 
         onClick={(e) => e.stopPropagation()}
@@ -149,31 +153,31 @@ export default function ReportModal({ isOpen, onClose, video }) {
         {/* Header */}
         <div style={modalHeader}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <Flag size={17} color="#fb7185" />
+            <Flag size={18} strokeWidth={1.8} color="#fb7185" />
             <h3 style={modalTitle}>Report Post</h3>
           </div>
           <button 
             type="button" 
             onClick={handleSafeClose} 
-            style={closeBtn}
+            style={{ ...closeBtn, width: "38px", height: "38px" }}
             aria-label="Close report modal"
-            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
-            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.06)"}
+            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#1f232c"}
+            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#16181e"}
           >
-            <X size={17} />
+            <X size={19} strokeWidth={1.85} />
           </button>
         </div>
 
         {checkingAuth ? (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px 20px" }}>
-            <Loader2 size={28} color="#38bdf8" className="spin-animation" />
-            <p style={{ color: "#71717a", fontSize: "13px", marginTop: "12px" }}>Checking status...</p>
+            <Loader2 size={26} color="#d1d5db" className="spin-animation" />
+            <p style={{ color: "#9ca3af", fontSize: "13px", marginTop: "12px" }}>Checking status...</p>
           </div>
         ) : !currentUser ? (
           /* 🛑 Guest Prompt: Login Required */
           <div style={authPromptContainer}>
             <div style={iconBadgeSleek}>
-              <LogIn size={22} color="#38bdf8" />
+              <LogIn size={20} strokeWidth={1.7} color="#e5e7eb" />
             </div>
             <h4 style={authPromptTitle}>Account Required</h4>
             <p style={authPromptDesc}>
@@ -188,7 +192,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                 }}
                 style={primaryActionBtn}
                 onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#ffffff"}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#f4f4f5"}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#f3f4f6"}
               >
                 Log In or Sign Up
                 <ArrowRight size={15} style={{ marginLeft: "6px" }} />
@@ -198,7 +202,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                 onClick={handleSafeClose}
                 style={secondaryActionBtn}
                 onMouseEnter={(e) => e.currentTarget.style.color = "#f4f4f5"}
-                onMouseLeave={(e) => e.currentTarget.style.color = "#71717a"}
+                onMouseLeave={(e) => e.currentTarget.style.color = "#9ca3af"}
               >
                 Cancel
               </button>
@@ -208,7 +212,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
           /* 🛑 Unverified Account: Email Verification Required */
           <div style={authPromptContainer}>
             <div style={iconBadgeAmber}>
-              <MailCheck size={22} color="#fbbf24" />
+              <MailCheck size={20} strokeWidth={1.7} color="#e5e7eb" />
             </div>
             <h4 style={authPromptTitle}>Email Verification Required</h4>
             <p style={authPromptDesc}>
@@ -229,7 +233,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                 }}
                 style={primaryActionBtn}
                 onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#ffffff"}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#f4f4f5"}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "#f3f4f6"}
               >
                 Verify Email Now
               </button>
@@ -238,7 +242,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                 onClick={handleSafeClose}
                 style={secondaryActionBtn}
                 onMouseEnter={(e) => e.currentTarget.style.color = "#f4f4f5"}
-                onMouseLeave={(e) => e.currentTarget.style.color = "#71717a"}
+                onMouseLeave={(e) => e.currentTarget.style.color = "#9ca3af"}
               >
                 Dismiss
               </button>
@@ -246,22 +250,30 @@ export default function ReportModal({ isOpen, onClose, video }) {
           </div>
         ) : submitted ? (
           <div style={successContainer}>
-            <CheckCircle2 size={36} color="#34d399" />
-            <h4 style={{ color: "#f4f4f5", fontSize: "16px", fontWeight: "700", marginTop: "12px", marginBottom: "4px" }}>
+            <CheckCircle2 size={34} strokeWidth={1.7} color="#34d399" />
+            <h4 style={{
+              fontFamily: "inherit",
+              color: "#f4f4f5",
+              fontSize: "18px",
+              fontWeight: "700",
+              letterSpacing: "-0.02em",
+              marginTop: "12px",
+              marginBottom: "6px"
+            }}>
               Report Received
             </h4>
-            <p style={{ color: "#a1a1aa", fontSize: "12.5px", margin: 0, textAlign: "center", lineHeight: "1.4" }}>
+            <p style={{ color: "#9ca3af", fontSize: "12.5px", margin: 0, textAlign: "center", lineHeight: "1.45" }}>
               Thank you. Our moderation team will review this content against our Community Guidelines.
             </p>
           </div>
         ) : (
           <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             <p style={subText}>
-              Why are you reporting this post by <strong>@{video.uploader_handle || video.uploader_name || "creator"}</strong>?
+              Why are you reporting this post by <strong style={{ color: "#f4f4f5" }}>@{video.uploader_handle || video.uploader_name || "creator"}</strong>?
             </p>
 
             {/* Reasons List */}
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
               {reportReasons.map((item) => {
                 const isSelected = reason === item.id;
                 return (
@@ -269,8 +281,8 @@ export default function ReportModal({ isOpen, onClose, video }) {
                     key={item.id}
                     style={{
                       ...reasonOption,
-                      border: isSelected ? "1px solid rgba(255, 255, 255, 0.2)" : "1px solid rgba(255, 255, 255, 0.05)",
-                      background: isSelected ? "rgba(255, 255, 255, 0.05)" : "rgba(255, 255, 255, 0.02)"
+                      border: "none",
+                      background: isSelected ? "#1d212b" : "#16181e"
                     }}
                   >
                     <input
@@ -279,13 +291,13 @@ export default function ReportModal({ isOpen, onClose, video }) {
                       value={item.id}
                       checked={isSelected}
                       onChange={() => setReason(item.id)}
-                      style={{ accentColor: "#f4f4f5", marginTop: "2px" }}
+                      style={{ accentColor: "#f3f4f6", marginTop: "2px" }}
                     />
                     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <span style={{ fontSize: "13px", fontWeight: isSelected ? "600" : "500", color: "#f4f4f5" }}>
+                      <span style={{ fontSize: "13px", fontWeight: isSelected ? "700" : "500", color: "#f4f4f5" }}>
                         {item.label}
                       </span>
-                      <span style={{ fontSize: "11.5px", color: "#71717a", lineHeight: "1.3" }}>
+                      <span style={{ fontSize: "11.5px", color: "#9ca3af", lineHeight: "1.35" }}>
                         {item.desc}
                       </span>
                     </div>
@@ -295,8 +307,8 @@ export default function ReportModal({ isOpen, onClose, video }) {
             </div>
 
             {/* Additional details */}
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <label style={{ fontSize: "11px", color: "#71717a", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+              <label style={{ fontSize: "11px", color: "#9ca3af", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.08em" }}>
                 Additional Details (Optional)
               </label>
               <textarea
@@ -316,7 +328,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                 style={cancelBtn}
                 disabled={submitting}
                 onMouseEnter={(e) => e.currentTarget.style.color = "#f4f4f5"}
-                onMouseLeave={(e) => e.currentTarget.style.color = "#71717a"}
+                onMouseLeave={(e) => e.currentTarget.style.color = "#9ca3af"}
               >
                 Cancel
               </button>
@@ -328,7 +340,7 @@ export default function ReportModal({ isOpen, onClose, video }) {
                   if (!submitting) e.currentTarget.style.backgroundColor = "#ffffff";
                 }}
                 onMouseLeave={(e) => {
-                  if (!submitting) e.currentTarget.style.backgroundColor = "#f4f4f5";
+                  if (!submitting) e.currentTarget.style.backgroundColor = "#f3f4f6";
                 }}
               >
                 {submitting ? (
@@ -364,27 +376,31 @@ export default function ReportModal({ isOpen, onClose, video }) {
       `}</style>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }
 
 const modalBackdrop = {
   position: "fixed",
   inset: 0,
-  backgroundColor: "rgba(0, 0, 0, 0.65)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
   justifyContent: "center",
-  zIndex: 1000095,
+  zIndex: 2000160,
   padding: 0
 };
 
 const modalBox = {
-  background: "#18181b",
-  border: "none",
+  background: "#111114",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
   width: "100%",
   maxWidth: "420px",
   padding: "16px 20px max(24px, env(safe-area-inset-bottom, 24px))",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.6), 0 20px 60px rgba(0, 0, 0, 0.7)",
+  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.32)",
   boxSizing: "border-box",
   maxHeight: "90vh",
   overflowY: "auto"
@@ -400,9 +416,9 @@ const dragHandleWrapper = {
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "rgba(255, 255, 255, 0.16)"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const modalHeader = {
@@ -410,25 +426,26 @@ const modalHeader = {
   alignItems: "center",
   justifyContent: "space-between",
   marginBottom: "12px",
-  paddingBottom: "8px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.06)"
+  paddingBottom: "4px",
+  borderBottom: "none"
 };
 
 const modalTitle = {
-  fontSize: "16px",
+  fontFamily: "inherit",
+  fontSize: "17px",
   fontWeight: "700",
   color: "#f4f4f5",
   margin: 0,
-  letterSpacing: "-0.01em"
+  letterSpacing: "-0.02em"
 };
 
 const closeBtn = {
-  background: "rgba(255, 255, 255, 0.06)",
+  background: "#16181e",
   border: "none",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   cursor: "pointer",
-  width: "30px",
-  height: "30px",
+  width: "36px",
+  height: "36px",
   borderRadius: "50%",
   display: "flex",
   alignItems: "center",
@@ -437,35 +454,35 @@ const closeBtn = {
 };
 
 const subText = {
-  color: "#a1a1aa",
+  color: "#9ca3af",
   fontSize: "13px",
   margin: "0 0 2px 0",
-  lineHeight: "1.4"
+  lineHeight: "1.45"
 };
 
 const reasonOption = {
   display: "flex",
   alignItems: "flex-start",
   gap: "10px",
-  padding: "9px 12px",
-  borderRadius: "10px",
+  padding: "11px 14px",
+  borderRadius: "16px",
   cursor: "pointer",
   transition: "all 0.15s ease"
 };
 
 const detailsTextarea = {
   width: "100%",
-  background: "rgba(255, 255, 255, 0.03)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  borderRadius: "10px",
-  padding: "9px 12px",
+  background: "#16181e",
+  border: "none",
+  borderRadius: "16px",
+  padding: "11px 14px",
   color: "#f4f4f5",
   fontSize: "13px",
   resize: "none",
   outline: "none",
   boxSizing: "border-box",
   fontFamily: "inherit",
-  transition: "border-color 0.15s ease"
+  transition: "background 0.15s ease"
 };
 
 const actionRow = {
@@ -479,11 +496,11 @@ const actionRow = {
 const cancelBtn = {
   background: "transparent",
   border: "none",
-  color: "#71717a",
+  color: "#9ca3af",
   padding: "10px 16px",
   borderRadius: "9999px",
   fontSize: "13px",
-  fontWeight: "500",
+  fontWeight: "600",
   cursor: "pointer",
   transition: "color 0.15s ease"
 };
@@ -492,15 +509,14 @@ const submitBtn = {
   display: "flex",
   alignItems: "center",
   gap: "6px",
-  background: "#f4f4f5",
+  background: "#f3f4f6",
   border: "none",
-  color: "#09090b",
-  padding: "10px 20px",
+  color: "#0a0b0d",
+  padding: "11px 22px",
   borderRadius: "9999px",
   fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",
-  boxShadow: "0 2px 8px rgba(0, 0, 0, 0.2)",
   transition: "all 0.15s ease"
 };
 
@@ -521,15 +537,16 @@ const authPromptContainer = {
 
 const authPromptTitle = {
   margin: "0 0 6px 0",
+  fontFamily: "inherit",
   color: "#f4f4f5",
-  fontSize: "17px",
+  fontSize: "18px",
   fontWeight: "700",
-  letterSpacing: "-0.01em"
+  letterSpacing: "-0.02em"
 };
 
 const authPromptDesc = {
   margin: "0 0 16px 0",
-  color: "#a1a1aa",
+  color: "#9ca3af",
   fontSize: "13px",
   lineHeight: "1.45",
   maxWidth: "340px"
@@ -538,27 +555,25 @@ const authPromptDesc = {
 const iconBadgeSleek = {
   width: "48px",
   height: "48px",
-  borderRadius: "16px",
-  background: "rgba(56, 189, 248, 0.08)",
-  border: "1px solid rgba(56, 189, 248, 0.18)",
+  borderRadius: "50%",
+  background: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "12px",
-  boxShadow: "0 4px 16px rgba(56, 189, 248, 0.06)"
+  marginBottom: "12px"
 };
 
 const iconBadgeAmber = {
   width: "48px",
   height: "48px",
-  borderRadius: "16px",
-  background: "rgba(251, 191, 36, 0.08)",
-  border: "1px solid rgba(251, 191, 36, 0.18)",
+  borderRadius: "50%",
+  background: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "12px",
-  boxShadow: "0 4px 16px rgba(251, 191, 36, 0.06)"
+  marginBottom: "12px"
 };
 
 const actionRowFull = {
@@ -571,18 +586,17 @@ const actionRowFull = {
 
 const primaryActionBtn = {
   width: "100%",
-  padding: "12px",
-  background: "#f4f4f5",
+  padding: "13px",
+  background: "#f3f4f6",
   border: "none",
   borderRadius: "9999px",
-  color: "#09090b",
+  color: "#0a0b0d",
   fontWeight: "700",
   fontSize: "13.5px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.25)",
   transition: "all 0.15s ease"
 };
 
@@ -591,8 +605,9 @@ const secondaryActionBtn = {
   padding: "10px",
   background: "transparent",
   border: "none",
-  color: "#71717a",
-  fontWeight: "500",
+  borderRadius: "9999px",
+  color: "#9ca3af",
+  fontWeight: "600",
   fontSize: "13px",
   cursor: "pointer",
   transition: "color 0.15s ease"

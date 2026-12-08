@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { 
   X, ArrowLeft, Play, Pause, Loader2, Maximize, Minimize, 
-  Share2, Download, Check, Heart, MessageCircle, Bookmark, Repeat2,
+  Download, Check, Heart, MessageCircle, Bookmark, Repeat2,
   Volume2, VolumeX, MoreVertical, Edit2, Trash2, RotateCw,
   UserPlus, SkipForward, ExternalLink, Eye, Flag, Link2
 } from "lucide-react";
+import { AtelierShareGlyph } from "./AtelierIdentity";
 
 // 🟢 IMPORT YOUR CENTRAL CONFIG & AD UTILITIES
 import { APP_CONFIG } from "../config";
@@ -12,12 +14,14 @@ import { getVideoCreatorHandle, isUserFollowingCreator } from "../utils/subscrip
 import { shouldPlayVastAd, recordVastAdPlayed, getVastConfig } from "../utils/adManager";
 import { fetchVastAd, sendVastBeacons } from "../utils/vastParser";
 import { renderClickableCaption } from "./ClickableCaption";
-import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet } from "../utils/toast";
-import { getPostDisplayName } from "../utils/date";
+import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet, openFeedbackSheet } from "../utils/toast";
+import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import ReportModal from "./ReportModal";
 import NativeSelectSheet from "./NativeSelectSheet";
 import useModalHistory from "../hooks/useModalHistory";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 import { useScrollLock } from "../utils/scrollLock";
 import {
   cacheVideoDimensions,
@@ -31,19 +35,40 @@ import {
   getPlaybackPrefs,
   reportWatchProgress,
   getSavedResumePosition,
-  formatVideoDuration
+  getAuthAndViewerHeaders,
+  pauseMediaElement
 } from "../utils/viewer";
+import { trackEvent, reportClientIssue, reportPlaybackError } from "../utils/behaviorTracker";
+import { recoverMediaElementWithR2Fallback, safePlay } from "../utils/mediaFallback";
 
-export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, onCommentClick, onCreatorClick }) {
+export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, onCommentClick, onCreatorClick }) {
+  const isCoveredByOverlayRef = useRef(isCoveredByOverlay);
+  useEffect(() => {
+    isCoveredByOverlayRef.current = isCoveredByOverlay;
+  }, [isCoveredByOverlay]);
   const videoRef = useRef(null);
-  const containerRef = useRef(null); 
+  const containerRef = useRef(null);
+  const sidePaneRef = useRef(null);
+  const desktopContentScrollRef = useRef(null);
   const hlsRef = useRef(null);
+  useSmoothWheelScroll(desktopContentScrollRef, { enabled: isDesktop });
   
   // VAST Pre-roll States
   const [adState, setAdState] = useState(() => shouldPlayVastAd(currentUser) ? "loading" : "finished");
   const [adData, setAdData] = useState(null);
   const [adCountdown, setAdCountdown] = useState(5);
   const [adCanSkip, setAdCanSkip] = useState(false);
+  const [fallbackVideoUrl, setFallbackVideoUrl] = useState(null);
+  const activeVideoMsgIdRef = useRef(video?.message_id);
+  const effectiveVideoUrl = fallbackVideoUrl || video?.video_url || null;
+
+  useEffect(() => {
+    activeVideoMsgIdRef.current = video?.message_id;
+    setFallbackVideoUrl(null);
+    if (videoRef.current?.dataset?.r2FallbackAttemptedFor) {
+      delete videoRef.current.dataset.r2FallbackAttemptedFor;
+    }
+  }, [video?.message_id, video?.video_url]);
   const [isAdMuted, setIsAdMuted] = useState(false);
   const [adCurrentTime, setAdCurrentTime] = useState(0);
   const [adDuration, setAdDuration] = useState(0);
@@ -59,11 +84,15 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   // Video States
   const [isPlaying, setIsPlaying] = useState(false); 
   const [isLoading, setIsLoading] = useState(true);
+  const [hasPlaybackError, setHasPlaybackError] = useState(false);
   const waitingTimerRef = useRef(null);
+  const stallReportTimerRef = useRef(null);
+  const playbackLoadStartRef = useRef(0);
+  const ttffReportedRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isZoomed, setIsZoomed] = useState(() =>
-    shouldMaximizeVideoOnMobile(getCachedVideoDimensions(video), isDesktop)
+    isDesktop ? true : shouldMaximizeVideoOnMobile(getCachedVideoDimensions(video), isDesktop)
   );
   const [isAspectReady, setIsAspectReady] = useState(() =>
     isDesktop || Boolean(getCachedVideoDimensions(video))
@@ -71,6 +100,30 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const [isRotated, setIsRotated] = useState(false);
   const hasManualZoomRef = useRef(false);
   const videoNaturalDimsRef = useRef(getCachedVideoDimensions(video) || { width: 0, height: 0 });
+  const [mediaDims, setMediaDims] = useState(() => getCachedVideoDimensions(video) || { width: 0, height: 0 });
+  const [viewportSize, setViewportSize] = useState(() =>
+    typeof window !== "undefined"
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1440, height: 900 }
+  );
+  const [isDesktopControlsAwake, setIsDesktopControlsAwake] = useState(true);
+  const [isDesktopControlsHovered, setIsDesktopControlsHovered] = useState(false);
+  const desktopControlsTimerRef = useRef(null);
+
+  const wakeDesktopVideoControls = () => {
+    if (!isDesktop) return;
+    setIsDesktopControlsAwake(true);
+    if (desktopControlsTimerRef.current) clearTimeout(desktopControlsTimerRef.current);
+    desktopControlsTimerRef.current = setTimeout(() => {
+      setIsDesktopControlsAwake(false);
+    }, 2400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (desktopControlsTimerRef.current) clearTimeout(desktopControlsTimerRef.current);
+    };
+  }, []);
 
   const syncAutoZoom = (vidWidth, vidHeight) => {
     const w = Number(vidWidth || 0);
@@ -78,17 +131,19 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     if (w <= 0 || h <= 0) return;
     const dims = { width: w, height: h };
     videoNaturalDimsRef.current = dims;
+    setMediaDims((prev) => (prev.width === w && prev.height === h ? prev : dims));
     cacheVideoDimensions(video, w, h);
-    if (!hasManualZoomRef.current && !isDesktop) {
-      setIsZoomed(shouldMaximizeVideoOnMobile(dims, isDesktop));
+    if (!hasManualZoomRef.current) {
+      setIsZoomed(isDesktop ? true : shouldMaximizeVideoOnMobile(dims, isDesktop));
     }
     setIsAspectReady(true);
   };
 
   useEffect(() => {
     const handleViewportChange = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
       if (isDesktop) {
-        if (!hasManualZoomRef.current) setIsZoomed(false);
+        if (!hasManualZoomRef.current) setIsZoomed(true);
         return;
       }
       const dims = videoNaturalDimsRef.current;
@@ -108,7 +163,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const isDraggingRef = useRef(false);
   const progressBarRef = useRef(null);
   const [isMuted, setIsMuted] = useState(() => getPlaybackPrefs().muteOnStart);
-  const [resumedFromSec, setResumedFromSec] = useState(0);
   const didAutoResumeRef = useRef(false);
   const sessionWatchSecRef = useRef(0);
   const playStartTsRef = useRef(null);
@@ -184,6 +238,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   // 🟢 Back Button integration for overlays
   const handleCloseMenu = useModalHistory(showMenu, () => setShowMenu(false), "playerMenu");
   const handleCloseEditMode = useModalHistory(isEditingMode, () => setIsEditingMode(false), "playerEdit");
+  const menuAnchorRect = useDesktopMiddlePaneRect(Boolean(video && showMenu), isDesktop);
+  const handleCloseRef = useRef(null);
 
   const [isLiked, setIsLiked] = useState(false);
   const isPremium = video?.category === "premium" || video?.is_premium === true;
@@ -256,11 +312,15 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     };
   }, [video.message_id]);
 
-  // 🟢 Keyboard controls: Space to toggle play, ArrowRight to fast-forward 5s, ArrowLeft to rewind 5s
+  // 🟢 Keyboard controls: Space to toggle play, ArrowRight to fast-forward 5s, ArrowLeft to rewind 5s, Escape to close on desktop
   useEffect(() => {
     const handlePlayerKeyDown = (e) => {
-      if (['INPUT', 'TEXTAREA'].includes(e.target?.tagName) || isEditingMode) return;
-      if (e.key === "ArrowRight") {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName) || e.target?.isContentEditable || isEditingMode || showReport || showMenu) return;
+      if (typeof document !== "undefined" && document.querySelector('[data-bottom-sheet-overlay="true"]')) return;
+      if (e.key === "Escape" && isDesktop) {
+        e.preventDefault();
+        handleCloseRef.current?.();
+      } else if (e.key === "ArrowRight") {
         e.preventDefault();
         if (videoRef.current) {
           const maxDur = duration || videoRef.current.duration || 0;
@@ -282,7 +342,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     };
     window.addEventListener("keydown", handlePlayerKeyDown);
     return () => window.removeEventListener("keydown", handlePlayerKeyDown);
-  }, [duration, isEditingMode, isPlaying]);
+  }, [duration, isEditingMode, isPlaying, isDesktop, showReport, showMenu]);
 
   // 🟢 Listen to pauseMainVideo and resumeMainVideo from modals (e.g. StoryPlayerModal)
   const wasPlayingBeforeStoryRef = useRef(false);
@@ -302,21 +362,34 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     };
 
     const handleResumeFromStory = () => {
+      if (isCoveredByOverlayRef.current || (typeof document !== "undefined" && document.hidden)) {
+        wasPlayingBeforeStoryRef.current = false;
+        return;
+      }
       if (wasPlayingBeforeStoryRef.current === "ad" && adVideoRef.current) {
-        adVideoRef.current.play().catch(() => {});
+        safePlay(adVideoRef.current);
         wasPlayingBeforeStoryRef.current = false;
       } else if (wasPlayingBeforeStoryRef.current === "video" && videoRef.current) {
-        videoRef.current.play().catch(() => {});
+        safePlay(videoRef.current);
         setIsPlaying(true);
         wasPlayingBeforeStoryRef.current = false;
       }
     };
 
+    const handleGlobalPause = (e) => {
+      if (e?.detail?.except === "fullscreen") return;
+      pauseMediaElement(adVideoRef.current);
+      pauseMediaElement(videoRef.current);
+      setIsPlaying(false);
+    };
+
     window.addEventListener("pauseMainVideo", handlePauseForStory);
     window.addEventListener("resumeMainVideo", handleResumeFromStory);
+    window.addEventListener("pauseAllMedia", handleGlobalPause);
     return () => {
       window.removeEventListener("pauseMainVideo", handlePauseForStory);
       window.removeEventListener("resumeMainVideo", handleResumeFromStory);
+      window.removeEventListener("pauseAllMedia", handleGlobalPause);
     };
   }, []);
 
@@ -420,7 +493,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       }
 
       setIsFollowing(Boolean(data.following));
-      showToast(data.following ? `Following @${creatorHandle}` : `Unfollowed @${creatorHandle}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (err) {
       console.error("Follow error:", err);
@@ -430,12 +502,26 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }
   };
 
+  const pauseFullscreenMedia = ({ flush = false, keepalive = true, detach = false } = {}) => {
+    if (flush) {
+      flushWatchTelemetry(false, keepalive);
+    }
+    pauseMediaElement(adVideoRef.current, { detach });
+    pauseMediaElement(videoRef.current, { detach });
+    setIsPlaying(false);
+  };
+  const pauseFullscreenMediaRef = useRef(pauseFullscreenMedia);
+  pauseFullscreenMediaRef.current = pauseFullscreenMedia;
+
+  useEffect(() => {
+    if (isCoveredByOverlay) {
+      pauseFullscreenMediaRef.current({ flush: true, keepalive: false });
+    }
+  }, [isCoveredByOverlay]);
+
   const handleCreatorClick = (e, customHandle) => {
     e?.stopPropagation?.();
-    if (videoRef.current) {
-      videoRef.current.pause();
-      setIsPlaying(false);
-    }
+    pauseFullscreenMedia({ flush: true, keepalive: true });
     const targetHandle = customHandle || creatorHandle;
     if (onCreatorClick) {
       onCreatorClick(targetHandle);
@@ -496,14 +582,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
   // Autoplay recovery for Ad Video
   useEffect(() => {
-    if (adState === "playing" && adVideoRef.current) {
+    if (adState === "playing" && adVideoRef.current && !isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
       const playPromise = adVideoRef.current.play();
       if (playPromise !== undefined) {
         playPromise.catch(() => {
-          if (adVideoRef.current) {
+          if (adVideoRef.current && !isCoveredByOverlayRef.current) {
             adVideoRef.current.muted = true;
             setIsAdMuted(true);
-            adVideoRef.current.play().catch(() => {});
+            safePlay(adVideoRef.current);
           }
         });
       }
@@ -579,7 +665,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     if (window.Telegram?.WebApp?.openLink) {
       window.Telegram.WebApp.openLink(dest, { try_instant_view: false });
     } else {
-      window.open(dest, "_blank");
+      window.open(dest, "_blank", "noopener");
     }
   };
 
@@ -608,12 +694,32 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       completed,
       keepalive
     });
+    if (completed) {
+      trackEvent("video_complete", {
+        target_type: "video",
+        target_id: String(video.message_id),
+        category: video.category || "general",
+        duration_ms: Math.round(sessionWatchSecRef.current * 1000),
+        metadata: { surface: "fullscreen" },
+        dedupMs: 4000
+      });
+    } else if (keepalive && dur > 8 && sessionWatchSecRef.current < 4 && pos / dur < 0.2) {
+      trackEvent("video_skip", {
+        target_type: "video",
+        target_id: String(video.message_id),
+        category: video.category || "general",
+        duration_ms: Math.round(sessionWatchSecRef.current * 1000),
+        metadata: { surface: "fullscreen" }
+      });
+    }
   };
 
+  const quartilesFiredRef = useRef({ 25: false, 50: false, 75: false });
+
   useEffect(() => {
+    quartilesFiredRef.current = { 25: false, 50: false, 75: false };
     didAutoResumeRef.current = false;
     hasManualZoomRef.current = false;
-    setResumedFromSec(0);
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
     lastWatchBeaconTsRef.current = 0;
@@ -623,20 +729,17 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     const knownDims = getCachedVideoDimensions(video);
     if (knownDims) {
       videoNaturalDimsRef.current = knownDims;
-      setIsZoomed(shouldMaximizeVideoOnMobile(knownDims, isDesktop));
+      setMediaDims(knownDims);
+      setIsZoomed(isDesktop ? true : shouldMaximizeVideoOnMobile(knownDims, isDesktop));
       setIsAspectReady(true);
       return;
     }
 
     videoNaturalDimsRef.current = { width: 0, height: 0 };
-    setIsZoomed(false);
+    setMediaDims({ width: 0, height: 0 });
+    setIsZoomed(Boolean(isDesktop));
 
-    if (isDesktop) {
-      setIsAspectReady(true);
-      return;
-    }
-
-    setIsAspectReady(false);
+    setIsAspectReady(isDesktop);
     let cancelled = false;
 
     if (typeof Image !== "undefined" && video?.thumbnail_url) {
@@ -649,30 +752,31 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       probe.src = video.thumbnail_url;
     }
 
-    const fallbackTimer = setTimeout(() => {
-      if (!cancelled) setIsAspectReady(true);
-    }, 450);
+    const fallbackTimer = isDesktop
+      ? null
+      : setTimeout(() => {
+          if (!cancelled) setIsAspectReady(true);
+        }, 450);
 
     return () => {
       cancelled = true;
-      clearTimeout(fallbackTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
     };
   }, [video?.message_id]);
 
   const handleClose = () => {
-    flushWatchTelemetry(false, true);
-    if (adVideoRef.current) {
-      try { adVideoRef.current.pause(); } catch (_) {}
-    }
-    if (videoRef.current) {
-      try { videoRef.current.pause(); } catch (_) {}
-    }
+    pauseFullscreenMedia({ flush: true, keepalive: true });
     onClose();
   };
+  handleCloseRef.current = handleClose;
 
   useEffect(() => {
+    const currentVideoEl = videoRef.current;
+    const currentAdEl = adVideoRef.current;
     return () => {
       flushWatchTelemetry(false, true);
+      pauseMediaElement(currentAdEl, { detach: true });
+      pauseMediaElement(currentVideoEl, { detach: true });
     };
   }, [video?.message_id]);
 
@@ -685,7 +789,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       hlsRef.current = null;
     }
 
-    if (!video.video_url) {
+    if (!effectiveVideoUrl) {
       setIsLoading(true);
       return;
     }
@@ -695,16 +799,53 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       return;
     }
 
+    setHasPlaybackError(false);
+    playbackLoadStartRef.current = Date.now();
+    ttffReportedRef.current = false;
+
     const playVideo = () => {
+      if (isCoveredByOverlayRef.current || (typeof document !== "undefined" && document.hidden)) {
+        setIsLoading(false);
+        setIsPlaying(false);
+        return;
+      }
       const playPromise = videoElement.play();
       if (playPromise !== undefined) {
         playPromise
           .then(() => {
+            if (isCoveredByOverlayRef.current || (typeof document !== "undefined" && document.hidden)) {
+              pauseMediaElement(videoElement);
+              setIsPlaying(false);
+            } else {
+              setIsPlaying(true);
+            }
             setIsLoading(false);
-            setIsPlaying(true);
           })
           .catch((err) => {
             console.warn("[Player] Autoplay promise caught:", err);
+            if (err?.name === "NotAllowedError" && !videoElement.muted && !isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
+              videoElement.muted = true;
+              setIsMuted(true);
+              const mutedPromise = videoElement.play();
+              if (mutedPromise !== undefined) {
+                mutedPromise
+                  .then(() => {
+                    if (!isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
+                      setIsPlaying(true);
+                    } else {
+                      pauseMediaElement(videoElement);
+                      setIsPlaying(false);
+                    }
+                    setIsLoading(false);
+                  })
+                  .catch(() => {
+                    setIsLoading(false);
+                    setIsPlaying(false);
+                    setShowControls(true);
+                  });
+                return;
+              }
+            }
             setIsLoading(false);
             setIsPlaying(false);
             setShowControls(true);
@@ -712,12 +853,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       }
     };
 
-    if (video.video_url.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
+    if (effectiveVideoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         startLevel: -1,
         capLevelToPlayerSize: true,
       });
-      hls.loadSource(video.video_url);
+      hls.loadSource(effectiveVideoUrl);
       hls.attachMedia(videoElement);
       hlsRef.current = hls;
 
@@ -738,13 +879,21 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             default:
               hls.destroy();
               setIsLoading(false);
+              setHasPlaybackError(true);
+              reportPlaybackError({
+                component: "FullscreenPlayerHLS",
+                targetType: "video",
+                targetId: video?.message_id,
+                category: video?.category,
+                message: `HLS fatal error: ${data.details || data.type}`
+              });
               break;
           }
         }
       });
     } else {
-      if (videoElement.src !== video.video_url) {
-        videoElement.src = video.video_url;
+      if (videoElement.src !== effectiveVideoUrl) {
+        videoElement.src = effectiveVideoUrl;
       }
       if (videoElement.readyState >= 2) {
         setIsLoading(false);
@@ -754,15 +903,20 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
     // 🟢 Playback Watchdog: Detect and break browser range request / cache socket stalls
     const watchdogTimer = setTimeout(() => {
-      if (videoElement && videoElement.readyState < 2 && video.video_url && adState === "finished") {
+      if (videoElement && videoElement.readyState < 2 && effectiveVideoUrl && adState === "finished") {
         console.warn("⚠️ [Watchdog] Video stream stalled in cache/socket lock. Attempting clean reconnect...");
         try {
-          const cleanUrl = video.video_url.replace(/([?&])_retry=\d+/g, '');
-          const retrySep = cleanUrl.includes('?') ? '&' : '?';
-          const freshRetryUrl = `${cleanUrl}${retrySep}_retry=${Date.now()}`;
+          const isSignedR2 = effectiveVideoUrl.includes("X-Amz-Signature=");
+          const freshRetryUrl = isSignedR2
+            ? effectiveVideoUrl
+            : (() => {
+                const cleanUrl = effectiveVideoUrl.replace(/([?&])_retry=\d+/g, '');
+                const retrySep = cleanUrl.includes('?') ? '&' : '?';
+                return `${cleanUrl}${retrySep}_retry=${Date.now()}`;
+              })();
           videoElement.src = freshRetryUrl;
           videoElement.load();
-          videoElement.play().catch(() => {
+          safePlay(videoElement, () => {
             setIsLoading(false);
             setShowControls(true);
           });
@@ -776,12 +930,17 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         clearTimeout(waitingTimerRef.current);
         waitingTimerRef.current = null;
       }
+      if (stallReportTimerRef.current) {
+        clearTimeout(stallReportTimerRef.current);
+        stallReportTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      pauseMediaElement(videoElement);
     };
-  }, [video.video_url, video.message_id, adState]);
+  }, [effectiveVideoUrl, video.message_id, adState]);
 
   const handleTimeUpdate = () => {
     if (videoRef.current && !isDraggingRef.current) {
@@ -798,6 +957,22 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       if (now - lastWatchBeaconTsRef.current >= 5000) {
         lastWatchBeaconTsRef.current = now;
         flushWatchTelemetry(false, false);
+      }
+      const d = videoRef.current.duration;
+      if (d > 4 && Number.isFinite(d)) {
+        const pct = (videoRef.current.currentTime / d) * 100;
+        for (const q of [25, 50, 75]) {
+          if (pct >= q && !quartilesFiredRef.current[q]) {
+            quartilesFiredRef.current[q] = true;
+            trackEvent("video_quartile", {
+              target_type: "video",
+              target_id: String(video.message_id),
+              category: video.category || "general",
+              value_num: q,
+              metadata: { quartile: q }
+            });
+          }
+        }
       }
     }
   };
@@ -913,19 +1088,23 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     } else {
       lastTapRef.current = now;
       tapTimeoutRef.current = setTimeout(() => {
-        handleInteraction(e);
+        if (isDesktop) {
+          handleTogglePlay(e);
+        } else {
+          handleInteraction(e);
+        }
       }, 260);
     }
   };
 
   const handleTogglePlay = (e) => {
-    e.stopPropagation();
+    if (e?.stopPropagation) e.stopPropagation();
     if (videoRef.current) {
       if (isPlaying) {
         videoRef.current.pause();
         setPlaybackFlash("pause");
       } else {
-        videoRef.current.play().catch(() => {});
+        safePlay(videoRef.current);
         setPlaybackFlash("play");
       }
       setTimeout(() => setPlaybackFlash(null), 520);
@@ -1055,6 +1234,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
   const handleShare = (e) => {
     if (e) e.stopPropagation();
+    handleCloseMenu.transition("shareSheet");
     setShowMenu(false);
     if (isPremium) return;
     const shareUrl = `${window.location.origin}/v/${video.message_id}`;
@@ -1067,12 +1247,17 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       thumbnailUrl: video.thumbnail_url,
       subtitle: `@${getVideoCreatorHandle(video) || getPostDisplayName(video)}`,
       messageId: video.message_id,
-      onShared: () => {
+      onShared: (channel) => {
         setSharesCount(prev => prev + 1);
         fetch(`${APP_CONFIG.apiUrl}/api/interactions/share`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message_id: video.message_id })
+          headers: getAuthAndViewerHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            message_id: video.message_id,
+            target_type: 'video',
+            target_id: String(video.message_id),
+            channel: channel || 'native'
+          })
         }).catch(() => {});
       }
     });
@@ -1082,6 +1267,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     e.stopPropagation();
     const token = localStorage.getItem("token");
     if (!token) return promptLogin("comment");
+    trackEvent("comment_open", { target_type: "video", target_id: String(video.message_id), category: video.category || "general" });
     
     if (onCommentClick) {
         onCommentClick(video);
@@ -1096,7 +1282,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         e.stopImmediatePropagation();
       }
     }
-    setShowMenu(false);
+    handleCloseMenu();
     if (isPremium || isDownloading) return;
 
     // 🛑 STRICT RULE: Only logged in and email verified users can download videos
@@ -1294,84 +1480,627 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   if (!video) return null;
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   const fallbackCategories = ['hotties', 'knacks', 'baddies', 'trends', 'shots', 'premium'];
+  const formattedViews = Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0));
+  const creatorAvatarUrl = video.avatar_url || (video.uploader_id ? `${APP_CONFIG.apiUrl}/avatar.jpg?user_id=${video.uploader_id}&v=2` : (creatorHandle ? `${APP_CONFIG.apiUrl}/avatar.jpg?username=${encodeURIComponent(creatorHandle)}&v=2` : ""));
+  const postDateLabel = formatTwitterDate(video.created_at);
+
+  const desktopFrameMetrics = (() => {
+    if (!isDesktop) return null;
+    const vpW = Math.max(1025, Number(viewportSize.width || 1440));
+    const vpH = Math.max(360, Number(viewportSize.height || 900));
+    const sideWidth = Math.round(Math.min(400, Math.max(340, vpW * 0.265)));
+    const maxFrameW = Math.max(720, vpW - 56);
+    const vPad = vpH < 640 ? 20 : 44;
+    const maxFrameH = Math.max(320, vpH - vPad);
+    const maxVideoW = Math.max(320, maxFrameW - sideWidth);
+
+    const nw = Number(mediaDims.width || 0);
+    const nh = Number(mediaDims.height || 0);
+    const rawAspect = nw > 0 && nh > 0 ? nw / nh : 0.625;
+    const effectiveAspect = isRotated ? 1 / rawAspect : rawAspect;
+
+    let videoWidth = Math.round(maxFrameH * effectiveAspect);
+    let stageHeight = maxFrameH;
+    if (videoWidth > maxVideoW) {
+      videoWidth = maxVideoW;
+      stageHeight = Math.round(videoWidth / effectiveAspect);
+    }
+
+    const minStageH = Math.min(maxFrameH, vpH < 640 ? 360 : 500);
+    stageHeight = Math.max(minStageH, Math.min(maxFrameH, stageHeight));
+    videoWidth = Math.max(340, Math.min(maxVideoW, videoWidth));
+
+    return {
+      videoWidth,
+      sideWidth,
+      stageWidth: videoWidth + sideWidth,
+      stageHeight
+    };
+  })();
+
+  const showDesktopVideoControls = Boolean(
+    !isPlaying ||
+    isDragging ||
+    isDesktopControlsHovered ||
+    isDesktopControlsAwake ||
+    (downloadState && downloadState.status !== "idle")
+  );
+
+  const renderMoreMenuButton = (customStyle = {}, isInline = false) => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        if (showMenu) handleCloseMenu();
+        else setShowMenu(true);
+      }}
+      style={{
+        ...menuButtonStyle,
+        ...customStyle
+      }}
+      aria-label="More Options"
+      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = isInline ? "rgba(255, 255, 255, 0.1)" : "rgba(255, 255, 255, 0.15)"}
+      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = isInline ? "rgba(255, 255, 255, 0.05)" : "transparent"}
+    >
+      <MoreVertical size={isInline ? 20 : 25} strokeWidth={1.7} color="var(--atelier-ivory, #f2efe9)" />
+    </button>
+  );
+
+  const renderCreatorHeader = ({ inlineRightSlot = null } = {}) => (
+    <div style={creatorHeaderRowStyle}>
+      <div style={creatorLeftGroupStyle}>
+        <StoryAvatar
+          username={creatorHandle}
+          avatarUrl={creatorAvatarUrl}
+          displayName={getPostDisplayName(video)}
+          size={40}
+          borderWidth={2}
+          onClick={handleCreatorClick}
+        />
+        <div style={creatorNamesColStyle}>
+          <div
+            style={getCreatorDisplayNameStyle(creatorHandle, getPostDisplayName(video), {
+              ...displayNameStyle,
+              textShadow: isDesktop ? "none" : displayNameStyle.textShadow,
+              cursor: onCreatorClick ? "pointer" : "default"
+            })}
+            onClick={handleCreatorClick}
+            title={getPostDisplayName(video)}
+          >
+            {getPostDisplayName(video)}
+          </div>
+          <div
+            style={{ ...handleRowStyle, cursor: onCreatorClick ? "pointer" : "default" }}
+            onClick={handleCreatorClick}
+            title={`@${creatorHandle}`}
+          >
+            <span style={{
+              ...handleSubtextStyle,
+              textShadow: isDesktop ? "none" : handleSubtextStyle.textShadow
+            }}>
+              @{creatorHandle}
+            </span>
+            {isCreatorVerified && <TwitterVerifiedBadge size={13} style={{ flexShrink: 0 }} />}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+        {!isOwner && (
+          <button
+            onClick={handleFollowClick}
+            disabled={isFollowLoading}
+            style={isFollowing ? followingBtnStyle : followBtnStyle}
+            title={isFollowing ? `Unfollow @${creatorHandle}` : `Follow @${creatorHandle}`}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.opacity = "0.9";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = "1";
+            }}
+          >
+            <span>{isFollowLoading ? "..." : isFollowing ? "Following" : "Follow"}</span>
+          </button>
+        )}
+        {inlineRightSlot}
+      </div>
+    </div>
+  );
+
+  const renderCaptionBlock = ({ desktopExpanded = false } = {}) => (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", position: "relative" }}>
+      <div
+        data-allow-scroll={desktopExpanded || isCaptionExpanded ? "true" : undefined}
+        style={{
+          ...captionStyle,
+          flex: 1,
+          ...(desktopExpanded
+            ? {
+                display: "block",
+                fontSize: "14.5px",
+                lineHeight: "1.55",
+                color: "#e4e4e7",
+                textShadow: "none",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                cursor: "text",
+                userSelect: "text",
+                WebkitUserSelect: "text"
+              }
+            : {
+                display: isCaptionExpanded ? "block" : "-webkit-box",
+                WebkitLineClamp: isCaptionExpanded ? "unset" : 2,
+                WebkitBoxOrient: "vertical",
+                overflow: isCaptionExpanded ? "auto" : "hidden",
+                maxHeight: isCaptionExpanded ? "40vh" : "none",
+                touchAction: isCaptionExpanded ? "pan-y" : "none",
+                textOverflow: "ellipsis",
+                whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
+                wordBreak: "break-word",
+                cursor: "pointer"
+              })
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!desktopExpanded) setIsCaptionExpanded((prev) => !prev);
+        }}
+        title={desktopExpanded ? undefined : (isCaptionExpanded ? "Tap to show less" : "Tap to show full caption")}
+      >
+        {renderClickableCaption(activeCaption || APP_CONFIG.defaultCaption, (handle) => handleCreatorClick(null, handle))}
+      </div>
+
+      {canModify && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleEditCaption(e);
+          }}
+          style={{
+            background: "rgba(255, 255, 255, 0.08)",
+            border: "none",
+            borderRadius: "6px",
+            padding: "4px 8px",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
+            cursor: "pointer",
+            color: "#a1a1aa",
+            fontSize: "11px",
+            fontWeight: "600",
+            flexShrink: 0,
+            marginTop: "2px",
+            transition: "background 0.15s ease, color 0.15s ease",
+            WebkitTapHighlightColor: "transparent"
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.18)";
+            e.currentTarget.style.color = "#f4f4f5";
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.08)";
+            e.currentTarget.style.color = "#a1a1aa";
+          }}
+          title="Edit Caption"
+          aria-label="Edit Caption"
+        >
+          <Edit2 size={12} />
+          <span>Edit</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const renderDesktopMetaRow = () => (
+    <div style={desktopMetaRowStyle}>
+      {!isPremium && (
+        <span style={desktopMetaStatStyle}>
+          <Eye size={14} strokeWidth={1.9} />
+          <span className="nhm-tabular">{formattedViews}</span>
+          <span>views</span>
+        </span>
+      )}
+      {postDateLabel && (
+        <>
+          {!isPremium && <span style={desktopMetaDotStyle}>·</span>}
+          <span>{postDateLabel}</span>
+        </>
+      )}
+      {video.category && (
+        <>
+          {(!isPremium || postDateLabel) && <span style={desktopMetaDotStyle}>·</span>}
+          <span style={desktopCategoryPillStyle}>
+            {String(video.category).charAt(0).toUpperCase() + String(video.category).slice(1)}
+          </span>
+        </>
+      )}
+    </div>
+  );
+
+  const renderEngagementBar = ({ includeViews = true, compact = false } = {}) => (
+    <div
+      data-fullscreen-engagement-bar="true"
+      style={compact ? desktopEngagementBarStyle : engagementBarStyle}
+    >
+      {includeViews && (
+        <div style={{ ...engagementBtnStyle, justifyContent: "flex-start", padding: "2px 8px 2px 0", minWidth: "auto", cursor: "default" }}>
+          <Eye size={19} strokeWidth={2.15} />
+          <span className="nhm-tabular">{formattedViews}</span>
+        </div>
+      )}
+      <button
+        className="nhm-tactile nhm-heart-btn"
+        style={{
+          ...engagementBtnStyle,
+          ...(compact ? { filter: "none", padding: "4px 6px" } : {}),
+          color: isLiked ? "#f43f5e" : "#d4d4d8"
+        }}
+        onClick={(e) => {
+          if (!isLiked) {
+            setLikePopping(true);
+            setTimeout(() => setLikePopping(false), 380);
+          }
+          handleLike(e);
+        }}
+        aria-label="Like video"
+        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.06)"}
+        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+      >
+        <Heart
+          size={19}
+          strokeWidth={2.15}
+          fill={isLiked ? "#f43f5e" : "none"}
+          className={likePopping ? "nhm-icon-pop" : undefined}
+        />
+        {likesCount > 0 && <span className="nhm-tabular">{likesCount}</span>}
+      </button>
+      <button
+        className="nhm-tactile"
+        style={{
+          ...engagementBtnStyle,
+          ...(compact ? { filter: "none", padding: "4px 6px" } : {})
+        }}
+        onClick={handleCommentClick}
+        aria-label="Comments"
+        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.06)"}
+        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+      >
+        <MessageCircle size={19} strokeWidth={2.15} />
+        {commentsCount > 0 && <span className="nhm-tabular">{commentsCount}</span>}
+      </button>
+      {!isPremium && (
+        <button
+          className="nhm-tactile"
+          style={{
+            ...engagementBtnStyle,
+            ...(compact ? { filter: "none", padding: "4px 6px" } : {}),
+            color: isReposted ? "#10b981" : "#d4d4d8"
+          }}
+          onClick={handleRepost}
+          aria-label="Repost"
+          onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.06)"}
+          onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+        >
+          <Repeat2
+            size={19}
+            strokeWidth={isReposted ? 2.4 : 2.15}
+            className={repostPopping ? "nhm-icon-pop" : undefined}
+          />
+          {repostsCount > 0 && (
+            <span className="nhm-tabular">{repostsCount}</span>
+          )}
+        </button>
+      )}
+      <button
+        className="nhm-tactile"
+        style={{
+          ...engagementBtnStyle,
+          ...(compact ? { filter: "none", padding: "4px 6px" } : {}),
+          ...(isPremium && !compact ? { justifyContent: "flex-end", padding: "2px 0 2px 10px" } : {}),
+          color: isSaved ? "#ffffff" : "#d4d4d8"
+        }}
+        onClick={(e) => {
+          if (!isSaved) {
+            setSavePopping(true);
+            setTimeout(() => setSavePopping(false), 380);
+          }
+          handleSaveToProfile(e);
+        }}
+        aria-label="Save video"
+        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.06)"}
+        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+      >
+        <Bookmark
+          size={19}
+          strokeWidth={2.15}
+          fill={isSaved ? "#ffffff" : "none"}
+          className={savePopping ? "nhm-icon-pop" : undefined}
+        />
+        {savesCount > 0 && <span className="nhm-tabular">{savesCount}</span>}
+      </button>
+      {!isPremium && (
+        <button
+          className="nhm-tactile"
+          style={{
+            ...engagementBtnStyle,
+            ...(compact
+              ? { filter: "none", padding: "4px 6px" }
+              : { justifyContent: "flex-end", padding: "2px 0 2px 10px" }),
+            color: copied ? "#ffffff" : "#d4d4d8"
+          }}
+          onClick={handleShare}
+          aria-label="Share video"
+          onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.06)"}
+          onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
+        >
+          {copied ? (
+            <Check size={19} strokeWidth={2.15} color="#ffffff" />
+          ) : (
+            <AtelierShareGlyph size={19} color="currentColor" />
+          )}
+          {sharesCount > 0 && <span className="nhm-tabular">{sharesCount}</span>}
+        </button>
+      )}
+    </div>
+  );
+
+  const renderDownloadBanner = () => (
+    downloadState && downloadState.status !== "idle" ? (
+      <div
+        style={{
+          ...tiktokDownloadBannerStyle,
+          ...(isDesktop ? { margin: 0 } : {})
+        }}
+        onClick={(e) => e.stopPropagation()}
+        role="status"
+        aria-live="polite"
+      >
+        <div style={tiktokDownloadRowStyle}>
+          <div style={tiktokDownloadLeftStyle}>
+            {downloadState.status === "preparing" && (
+              <Loader2 size={13} className="spin-animation" color="#38bdf8" />
+            )}
+            {downloadState.status === "downloading" && (
+              <Download size={13} className="pulse-animation" color="#f43f5e" />
+            )}
+            {downloadState.status === "completed" && (
+              <Check size={14} color="#34d399" />
+            )}
+            {downloadState.status === "error" && (
+              <X size={13} color="#fb7185" />
+            )}
+            <span style={tiktokDownloadTitleStyle}>
+              {downloadState.status === "preparing" && "Preparing video..."}
+              {downloadState.status === "downloading" && "Downloading video..."}
+              {downloadState.status === "completed" && "Download complete! Saved to device"}
+              {downloadState.status === "error" && (downloadState.error || "Download failed")}
+            </span>
+          </div>
+
+          <div style={tiktokDownloadRightStyle}>
+            {downloadState.status === "downloading" && downloadState.totalMB && (
+              <span style={tiktokDownloadSizeStyle}>
+                {downloadState.loadedMB} / {downloadState.totalMB}
+              </span>
+            )}
+            {downloadState.status === "downloading" && (
+              <span style={tiktokDownloadBadgeStyle}>
+                {downloadState.percent}%
+              </span>
+            )}
+            {downloadState.status === "completed" && (
+              <span style={{ fontSize: "11px", fontWeight: 700, color: "#34d399" }}>
+                100%
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div style={tiktokDownloadTrackStyle}>
+          <div
+            style={{
+              ...tiktokDownloadFillStyle,
+              width: downloadState.status === "completed"
+                ? "100%"
+                : downloadState.status === "preparing"
+                  ? "15%"
+                  : `${downloadState.percent}%`,
+              backgroundColor: downloadState.status === "completed"
+                ? "#10b981"
+                : downloadState.status === "error"
+                  ? "#ef4444"
+                  : "#f43f5e"
+            }}
+          />
+        </div>
+      </div>
+    ) : null
+  );
+
+  const renderProgressBar = () => (
+    <div
+      ref={progressBarRef}
+      style={isDesktop ? desktopProgressContainerStyle : progressContainerStyle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onClick={(e) => e.stopPropagation()}
+      role="slider"
+      tabIndex={0}
+      aria-label="Video progress slider"
+      aria-valuemin={0}
+      aria-valuemax={duration || 100}
+      aria-valuenow={currentTime || 0}
+    >
+      <div style={isDesktop ? desktopVisualTrackStyle : visualTrackStyle}>
+        <div style={{ ...progressFillStyle, width: `${progressPercent}%` }} />
+      </div>
+      <div
+        style={{
+          ...scrubberThumbStyle,
+          ...(isDesktop
+            ? {
+                bottom: "auto",
+                top: "50%",
+                transform: `translate(-50%, -50%) scale(${isDragging ? 1.3 : 1})`
+              }
+            : {
+                transform: `translate(-50%, 50%) scale(${isDragging ? 1.35 : 1})`
+              }),
+          left: `${progressPercent}%`
+        }}
+      />
+    </div>
+  );
+
+  const renderMediaControlsRow = () => (
+    <div style={isDesktop ? desktopPlayerControlsRowStyle : playerControlsRowStyle}>
+      <div style={controlsLeftStyle}>
+        <button
+          onClick={handleTogglePlay}
+          style={isDesktop ? desktopMediaControlBtnStyle : playPauseBtnStyle}
+          aria-label={isPlaying ? "Pause video" : "Play video"}
+          title={isPlaying ? "Pause" : "Play"}
+          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = isDesktop ? "rgba(255, 255, 255, 0.1)" : "transparent"}
+          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+        >
+          {isPlaying ? (
+            <Pause size={isDesktop ? 21 : 24} fill="#f3f4f6" color="#f3f4f6" strokeWidth={0} />
+          ) : (
+            <Play size={isDesktop ? 21 : 24} fill="#f3f4f6" color="#f3f4f6" strokeWidth={0} style={{ marginLeft: "2px" }} />
+          )}
+        </button>
+
+        <div style={timeDisplayStyle}>
+          <span>{formatTime(currentTime)}</span>
+          <span style={{ opacity: 0.4, margin: "0 2.5px" }}>/</span>
+          <span>{formatTime(duration)}</span>
+        </div>
+      </div>
+
+      <div style={controlsRightStyle}>
+        <button
+          onClick={(e) => { e.stopPropagation(); setIsMuted(!isMuted); }}
+          style={isDesktop ? desktopMediaControlBtnStyle : mediaControlBtnStyle}
+          title={isMuted ? "Unmute" : "Mute"}
+          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
+          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+        >
+          {isMuted ? <VolumeX size={isDesktop ? 20 : 23} strokeWidth={1.65} color="var(--atelier-ivory, #f2efe9)" /> : <Volume2 size={isDesktop ? 20 : 23} strokeWidth={1.65} color="var(--atelier-ivory, #f2efe9)" />}
+        </button>
+
+        {!isPremium && (
+          <button
+            type="button"
+            className="no-pop no-ad"
+            data-no-pop="true"
+            data-no-ad="true"
+            onClick={(e) => handleDownload(e)}
+            style={isDesktop ? desktopMediaControlBtnStyle : mediaControlBtnStyle}
+            title="Download video"
+            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
+            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+          >
+            {isDownloading ? <Loader2 size={isDesktop ? 20 : 23} strokeWidth={1.65} className="spin-animation" color="#f3f4f6" /> : <Download size={isDesktop ? 20 : 23} strokeWidth={1.65} color="#f4f4f5" />}
+          </button>
+        )}
+
+        <button
+          onClick={(e) => { e.stopPropagation(); setIsRotated(!isRotated); }}
+          style={isDesktop ? desktopMediaControlBtnStyle : mediaControlBtnStyle}
+          title="Rotate video"
+          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
+          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+        >
+          <RotateCw size={isDesktop ? 20 : 23} strokeWidth={1.65} color="var(--atelier-ivory, #f2efe9)" />
+        </button>
+
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            hasManualZoomRef.current = true;
+            setIsZoomed((prev) => !prev);
+          }}
+          style={isDesktop ? desktopMediaControlBtnStyle : mediaControlBtnStyle}
+          title={isZoomed ? "Fit to screen" : "Zoom to fill"}
+          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
+          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+        >
+          {isZoomed ? <Minimize size={isDesktop ? 20 : 23} strokeWidth={1.65} color="var(--atelier-ivory, #f2efe9)" /> : <Maximize size={isDesktop ? 20 : 23} strokeWidth={1.65} color="var(--atelier-ivory, #f2efe9)" />}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div 
       ref={containerRef} 
-      style={overlayStyle} 
-      onClick={onClose}
+      style={isDesktop ? {
+        ...desktopOverlayStyle,
+        padding: viewportSize.height < 640 ? "10px 20px" : desktopOverlayStyle.padding
+      } : overlayStyle} 
+      onClick={handleClose}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
-      <div style={{ ...topGradientStyle, opacity: showControls ? 1 : 0, pointerEvents: "none" }} />
-
-      {/* Header Buttons */}
-      {!isDesktop ? (
-        <button 
-          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
-          style={{ 
-            ...mobileBackButtonStyle, 
-            opacity: (showControls || adState === "playing") ? 1 : 0, 
-            pointerEvents: (showControls || adState === "playing") ? "auto" : "none", 
-            zIndex: 10010 
-          }}
-          title="Back"
-          aria-label="Back"
-          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-        >
-          <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
-        </button>
-      ) : (
-        <button 
-          onClick={(e) => { e.stopPropagation(); handleClose(); }} 
-          style={{ 
-            ...desktopCloseButtonStyle, 
-            opacity: (showControls || adState === "playing") ? 1 : 0, 
-            pointerEvents: (showControls || adState === "playing") ? "auto" : "none", 
-            zIndex: 10010 
-          }}
-          aria-label="Close"
-          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-        >
-          <X size={24} />
-        </button>
+      {isDesktop && video?.thumbnail_url && (
+        <div aria-hidden="true" style={desktopAmbientWrapStyle}>
+          <img
+            src={video.thumbnail_url}
+            alt=""
+            referrerPolicy="origin"
+            style={desktopAmbientImgStyle}
+          />
+          <div style={desktopAmbientVignetteStyle} />
+        </div>
       )}
 
-      {/* 3-Dot Menu Button - only visible on main video */}
-      {adState === "finished" && (
-        <button 
-          onClick={(e) => { e.stopPropagation(); setShowMenu(!showMenu); }} 
-          style={{ 
-            ...menuButtonStyle, 
-            right: isDesktop ? "90px" : "20px",
-            opacity: showControls ? 1 : 0, 
-            pointerEvents: showControls ? "auto" : "none", 
-            zIndex: 10006 
-          }}
-          aria-label="More Options"
-          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-        >
-          <MoreVertical size={24} />
-        </button>
+      {!isDesktop && (
+        <>
+          <div style={{ ...topGradientStyle, opacity: showControls ? 1 : 0, pointerEvents: "none" }} />
+
+          <button 
+            onClick={(e) => { e.stopPropagation(); handleClose(); }} 
+            style={{ 
+              ...mobileBackButtonStyle, 
+              opacity: (showControls || adState === "playing") ? 1 : 0, 
+              pointerEvents: (showControls || adState === "playing") ? "auto" : "none", 
+              zIndex: 10010 
+            }}
+            title="Back"
+            aria-label="Back"
+            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
+            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+          >
+            <ArrowLeft size={26} strokeWidth={1.75} color="var(--atelier-ivory, #f2efe9)" />
+          </button>
+
+          {adState === "finished" && renderMoreMenuButton({
+            right: "16px",
+            opacity: showControls ? 1 : 0,
+            pointerEvents: showControls ? "auto" : "none",
+            zIndex: 10006
+          })}
+        </>
       )}
 
-      {/* 🌟 FULLSCREEN PLAYER ACTION SHEET (Slides up from the bottom like X) */}
-      {showMenu && (
-        <div 
-          style={{
-            ...playerMenuOverlay,
-            alignItems: isDesktop ? "center" : "flex-end"
-          }} 
-          onClick={(e) => { e.stopPropagation(); handleCloseMenu(); }}
-        >
+      {/* 🌟 FULLSCREEN PLAYER ACTION SHEET (Slides up cleanly above player via document.body portal) */}
+      {showMenu && (() => {
+        const isSideMenu = Boolean(isDesktop && menuAnchorRect?.isPlayerSidePane);
+        const menuSheetNode = (
           <div 
             style={{
               ...playerMenuSheet,
-              borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
-              border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-              animation: isDesktop ? "promptFadeScale 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards" : "playerSheetSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+              width: "100%",
+              maxWidth: isSideMenu ? "100%" : (isDesktop ? "620px" : "560px"),
+              position: "relative",
+              zIndex: 1,
+              borderRadius: isSideMenu ? "20px 20px 0 0" : "24px 24px 0 0",
+              border: isDesktop && !isSideMenu ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+              borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+              borderBottom: "none",
+              backgroundColor: isSideMenu ? "rgba(20, 21, 26, 0.96)" : playerMenuSheet.backgroundColor,
+              animation: "playerSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards"
             }} 
             onClick={(e) => e.stopPropagation()}
           >
@@ -1390,7 +2119,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
                     onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                   >
-                    <Edit2 size={18} color="#a1a1aa" /> 
+                    <Edit2 size={20} strokeWidth={1.65} color="#c7c3ba" /> 
                     <span>Edit Caption</span>
                   </button>
                   <button 
@@ -1399,7 +2128,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(244, 33, 46, 0.08)"}
                     onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                   >
-                    <Trash2 size={18} color="#fb7185" /> 
+                    <Trash2 size={20} strokeWidth={1.65} color="#fb7185" /> 
                     <span>Delete Video</span>
                   </button>
                 </>
@@ -1413,7 +2142,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
                     onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                   >
-                    {copied ? <Check size={18} color="#34d399" /> : <Share2 size={18} color="#a1a1aa" />} 
+                    {copied ? <Check size={20} strokeWidth={1.75} color="#34d399" /> : <AtelierShareGlyph size={20} color="#d4d4d8" />} 
                     <span>{copied ? "Copied Link!" : "Share / Copy Link"}</span>
                   </button>
                   <button 
@@ -1426,7 +2155,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.05)"}
                     onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
                   >
-                    {isDownloading ? <Loader2 size={18} className="spin-animation" color="#38bdf8" /> : <Download size={18} color="#a1a1aa" />} 
+                    {isDownloading ? <Loader2 size={20} strokeWidth={1.65} className="spin-animation" color="#f3f4f6" /> : <Download size={20} strokeWidth={1.65} color="#d1d5db" />} 
                     <span>{isDownloading ? "Preparing download..." : "Download Video"}</span>
                   </button>
                 </>
@@ -1437,22 +2166,19 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 style={{ ...playerMenuItem, color: '#fb7185' }} 
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowMenu(false);
                   if (!localStorage.getItem("token")) {
+                    handleCloseMenu();
                     promptLogin("report");
                     return;
                   }
-                  const currentState = window.history.state || {};
-                  const newState = { ...currentState };
-                  delete newState.playerMenu;
-                  newState.reportModal = true;
-                  window.history.replaceState(newState, document.title);
+                  handleCloseMenu.transition("reportModal");
+                  setShowMenu(false);
                   setShowReport(true);
                 }}
                 onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(244, 33, 46, 0.08)"}
                 onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
               >
-                <Flag size={18} color="#fb7185" />
+                <Flag size={20} strokeWidth={1.65} color="#fb7185" />
                 <span>Report Video</span>
               </button>
             </div>
@@ -1475,8 +2201,50 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+
+        const menuNode = (
+          <div 
+            data-bottom-sheet-overlay="true"
+            style={{
+              ...playerMenuOverlay,
+              backgroundColor: isSideMenu ? "transparent" : playerMenuOverlay.backgroundColor,
+              justifyContent: "center",
+              alignItems: "flex-end"
+            }} 
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.target === e.currentTarget) handleCloseMenu();
+            }}
+          >
+            {isSideMenu ? (
+              <div
+                style={{
+                  position: "fixed",
+                  top: `${menuAnchorRect.top ?? 0}px`,
+                  left: `${menuAnchorRect.left}px`,
+                  width: `${menuAnchorRect.width}px`,
+                  height: `${menuAnchorRect.height ?? "100%"}px`,
+                  borderRadius: "0 20px 20px 0",
+                  overflow: "hidden",
+                  backgroundColor: "rgba(9, 10, 14, 0.34)",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "flex-end",
+                  pointerEvents: "auto"
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.target === e.currentTarget) handleCloseMenu();
+                }}
+              >
+                {menuSheetNode}
+              </div>
+            ) : menuSheetNode}
+          </div>
+        );
+        return typeof document !== "undefined" ? createPortal(menuNode, document.body) : menuNode;
+      })()}
 
       {/* 🚩 REPORT MODAL */}
       {showReport && (
@@ -1487,8 +2255,53 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         />
       )}
 
-      <div style={stageStyle} onClick={(e) => e.stopPropagation()}>
-        <div ref={videoWrapperRef} onClick={adState === "finished" ? handleStageTap : undefined} style={videoWrapperStyle}>
+      <div
+        style={isDesktop && desktopFrameMetrics ? {
+          ...desktopTheaterStageStyle,
+          width: `${desktopFrameMetrics.stageWidth}px`,
+          height: `${desktopFrameMetrics.stageHeight}px`
+        } : {
+          ...stageStyle,
+          flexDirection: "column"
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          style={isDesktop && desktopFrameMetrics ? {
+            ...desktopVideoPaneStyle,
+            width: `${desktopFrameMetrics.videoWidth}px`
+          } : { display: "flex", flex: 1, width: "100%", height: "100%", position: "relative" }}
+          onMouseEnter={isDesktop ? wakeDesktopVideoControls : undefined}
+          onMouseMove={isDesktop ? wakeDesktopVideoControls : undefined}
+          onMouseLeave={isDesktop ? () => setIsDesktopControlsAwake(false) : undefined}
+        >
+          {isDesktop && (
+            <>
+              <div
+                aria-hidden="true"
+                style={{
+                  ...desktopVideoTopVignetteStyle,
+                  opacity: showDesktopVideoControls ? 1 : 0.35
+                }}
+              />
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); handleClose(); }}
+                style={{
+                  ...desktopStageCloseButtonStyle,
+                  opacity: showDesktopVideoControls ? 0.96 : 0.45,
+                  zIndex: 10010
+                }}
+                aria-label="Close"
+                title="Close (Esc)"
+                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(39, 39, 42, 0.9)"}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "rgba(18, 19, 24, 0.65)"}
+              >
+                <X size={21} strokeWidth={1.85} color="var(--atelier-ivory, #f2efe9)" />
+              </button>
+            </>
+          )}
+          <div ref={videoWrapperRef} onClick={adState === "finished" ? handleStageTap : undefined} style={videoWrapperStyle}>
           {/* Coordinate-Exact Double-Tap Vanishing Heart Bursts */}
           {heartBursts.map((burst) => (
             <div
@@ -1500,14 +2313,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 zIndex: 10010,
                 pointerEvents: "none",
                 "--tilt": burst.tilt,
-                animation: "nhmHeartBurstAtTap 800ms cubic-bezier(0.16, 1, 0.3, 1) forwards"
+                animation: "nhmHeartBurstAtTap 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
               }}
             >
               <Heart
-                size={90}
+                size={64}
                 fill="#f43f5e"
                 color="#f43f5e"
-                style={{ filter: "drop-shadow(0 8px 24px rgba(244, 63, 94, 0.65))" }}
+                style={{ filter: "drop-shadow(0 6px 16px rgba(244, 63, 94, 0.35))" }}
               />
             </div>
           ))}
@@ -1519,31 +2332,103 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 position: "absolute",
                 left: "50%",
                 top: "50%",
-                width: "66px",
-                height: "66px",
+                width: "56px",
+                height: "56px",
                 borderRadius: "50%",
-                backgroundColor: "rgba(9, 9, 11, 0.62)",
+                backgroundColor: "rgba(10, 11, 13, 0.65)",
                 backdropFilter: "blur(8px)",
-                border: "1px solid rgba(255, 255, 255, 0.16)",
+                border: "none",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 zIndex: 10010,
                 pointerEvents: "none",
-                animation: "nhmControlFlash 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards"
+                animation: "nhmControlFlash 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
               }}
             >
               {playbackFlash === "pause" ? (
-                <Pause size={28} fill="#f4f4f5" color="#f4f4f5" />
+                <Pause size={24} fill="#f3f4f6" color="#f3f4f6" strokeWidth={0} />
               ) : (
-                <Play size={28} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "3px" }} />
+                <Play size={24} fill="#f3f4f6" color="#f3f4f6" strokeWidth={0} style={{ marginLeft: "2px" }} />
               )}
             </div>
           )}
 
-          {(((isLoading || !isAspectReady) && !isDragging && adState === "finished") || adState === "loading") && (
+          {(((isLoading || !isAspectReady) && !isDragging && adState === "finished" && !hasPlaybackError) || adState === "loading") && (
             <div style={loaderContainerStyle}>
               <Loader2 size={48} color="var(--primary-color)" className="spin-animation" />
+            </div>
+          )}
+
+          {hasPlaybackError && adState === "finished" && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "absolute",
+                top: "50%",
+                left: "50%",
+                transform: "translate(-50%, -50%)",
+                zIndex: 28,
+                backgroundColor: "rgba(14, 15, 19, 0.9)",
+                backdropFilter: "blur(10px)",
+                borderRadius: "18px",
+                padding: "16px 20px",
+                textAlign: "center",
+                maxWidth: "260px",
+                color: "#f3f4f6"
+              }}
+            >
+              <div style={{ fontSize: "14px", fontWeight: "700", marginBottom: "6px" }}>Video could not load</div>
+              <div style={{ fontSize: "12px", color: "#9ca3af", marginBottom: "12px", lineHeight: "1.4" }}>
+                Your connection or browser blocked playback for this clip.
+              </div>
+              <div style={{ display: "flex", gap: "8px", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasPlaybackError(false);
+                    setIsLoading(true);
+                    try {
+                      videoRef.current?.load();
+                      safePlay(videoRef.current, () => setIsLoading(false));
+                    } catch {
+                      setIsLoading(false);
+                    }
+                  }}
+                  style={{
+                    backgroundColor: "#f3f4f6",
+                    color: "#0a0b0d",
+                    border: "none",
+                    borderRadius: "9999px",
+                    padding: "7px 14px",
+                    fontSize: "12px",
+                    fontWeight: "700",
+                    cursor: "pointer"
+                  }}
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openFeedbackSheet({
+                    category: "playback",
+                    summary: `Playback failed on video ${video?.message_id || ""}`,
+                    context: { message_id: video?.message_id, category: video?.category }
+                  })}
+                  style={{
+                    backgroundColor: "#16181e",
+                    color: "#e5e7eb",
+                    border: "none",
+                    borderRadius: "9999px",
+                    padding: "7px 14px",
+                    fontSize: "12px",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  Report
+                </button>
+              </div>
             </div>
           )}
 
@@ -1585,8 +2470,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               <div
                 style={{
                   position: "absolute",
-                  top: !isDesktop ? "max(24px, env(safe-area-inset-top))" : "32px",
-                  left: !isDesktop ? "76px" : "30px",
+                  top: !isDesktop ? "max(24px, env(safe-area-inset-top))" : "22px",
+                  left: "76px",
                   display: "flex",
                   alignItems: "center",
                   gap: "7px",
@@ -1619,8 +2504,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               <div
                 style={{
                   position: "absolute",
-                  top: !isDesktop ? "max(24px, env(safe-area-inset-top))" : "32px",
-                  right: isDesktop ? "90px" : "20px",
+                  top: !isDesktop ? "max(24px, env(safe-area-inset-top))" : "22px",
+                  right: "20px",
                   zIndex: 10008
                 }}
               >
@@ -1763,7 +2648,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           {/* Main Video */}
           <video
             ref={videoRef}
-            crossOrigin="anonymous"
+            referrerPolicy="no-referrer-when-downgrade"
             poster={video.thumbnail_url || undefined}
             preload="auto"
             muted={isMuted}
@@ -1777,6 +2662,10 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               if (waitingTimerRef.current) {
                 clearTimeout(waitingTimerRef.current);
                 waitingTimerRef.current = null;
+              }
+              if (stallReportTimerRef.current) {
+                clearTimeout(stallReportTimerRef.current);
+                stallReportTimerRef.current = null;
               }
               handleTimeUpdate();
             }}
@@ -1798,8 +2687,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                       videoRef.current.currentTime = savedPos;
                       setCurrentTime(savedPos);
                       latestPosRef.current = savedPos;
-                      setResumedFromSec(savedPos);
-                      setTimeout(() => setResumedFromSec(0), 4500);
                     } catch (_) {}
                   }
                 }
@@ -1810,6 +2697,47 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               waitingTimerRef.current = setTimeout(() => {
                 setIsLoading(true);
               }, 220);
+              if (stallReportTimerRef.current) clearTimeout(stallReportTimerRef.current);
+              stallReportTimerRef.current = setTimeout(async () => {
+                const stallingEl = videoRef.current;
+                const activeMsgId = video?.message_id;
+                if (!stallingEl || stallingEl.paused || stallingEl.ended || stallingEl.readyState >= 3) {
+                  return;
+                }
+                if (stallingEl.readyState < 2) {
+                  const recovered = await recoverMediaElementWithR2Fallback({
+                    element: stallingEl,
+                    currentUrl: effectiveVideoUrl,
+                    chatId: video?.chat_id,
+                    messageId: activeMsgId,
+                    onRecovered: (signedUrl) => {
+                      if (activeVideoMsgIdRef.current === activeMsgId) {
+                        setIsLoading(true);
+                        setHasPlaybackError(false);
+                        setFallbackVideoUrl(signedUrl);
+                      }
+                    },
+                  });
+                  if (recovered) return;
+                }
+                // Wait an additional 7.8s (12s total) before escalating buffering to an admin issue
+                stallReportTimerRef.current = setTimeout(() => {
+                  const elNow = videoRef.current;
+                  if (!elNow || elNow.paused || elNow.ended || elNow.readyState >= 3) return;
+                  if (activeVideoMsgIdRef.current !== activeMsgId) return;
+                  reportClientIssue("playback_stall", {
+                    event_category: "performance",
+                    target_type: "video",
+                    target_id: activeMsgId,
+                    category: video?.category,
+                    component: "FullscreenPlayer",
+                    duration_ms: 12000,
+                    value_num: 12000,
+                    message: "Video stream stalled >12s",
+                    dedupMs: 15000
+                  });
+                }, 7800);
+              }, 4200);
             }}
             onLoadedData={() => {
               const nw = videoRef.current?.videoWidth || 0;
@@ -1818,36 +2746,94 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 syncAutoZoom(nw, nh);
               }
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
               setIsLoading(false);
+              setHasPlaybackError(false);
             }}
             onCanPlay={() => {
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
               setIsLoading(false);
+              setHasPlaybackError(false);
             }}
             onCanPlayThrough={() => {
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
               setIsLoading(false);
             }}
             onPlaying={() => {
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
               setIsLoading(false);
+              setHasPlaybackError(false);
               setIsPlaying(true);
               if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+              if (!ttffReportedRef.current && playbackLoadStartRef.current > 0) {
+                ttffReportedRef.current = true;
+                const ttff = Math.min(30000, Math.max(0, Date.now() - playbackLoadStartRef.current));
+                trackEvent("playback_ttff", {
+                  event_category: "performance",
+                  target_type: "video",
+                  target_id: video?.message_id,
+                  category: video?.category,
+                  duration_ms: ttff,
+                  value_num: ttff,
+                  dedupMs: 5000
+                });
+              }
             }}
             onPlay={() => {
               setIsPlaying(true);
               if (!playStartTsRef.current) playStartTsRef.current = Date.now();
             }}
             onPause={() => {
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
               setIsPlaying(false);
               flushWatchTelemetry(false, false);
             }}
             onEnded={() => {
               flushWatchTelemetry(true, false);
             }}
-            onError={(e) => {
-              console.warn("[Player] Video error event:", e);
+            onError={async (e) => {
+              const videoEl = e.currentTarget;
+              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+              const errCode = videoEl?.error?.code;
+              const activeMsgId = video?.message_id;
+              const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || effectiveVideoUrl;
+
+              // Ignore user/navigation abort or empty-src teardown
+              if (!currentSrc || Number(errCode) === 1) {
+                setIsLoading(false);
+                return;
+              }
+
+              const recovered = await recoverMediaElementWithR2Fallback({
+                element: videoEl,
+                currentUrl: currentSrc,
+                chatId: video?.chat_id,
+                messageId: activeMsgId,
+                onRecovered: (signedUrl) => {
+                  if (activeVideoMsgIdRef.current === activeMsgId) {
+                    setIsLoading(true);
+                    setHasPlaybackError(false);
+                    setFallbackVideoUrl(signedUrl);
+                  }
+                },
+              });
+              if (recovered) return;
+
+              console.warn("[Player] Video error event:", errCode, currentSrc);
               setIsLoading(false);
+              if (activeVideoMsgIdRef.current === activeMsgId && errCode && Number(errCode) !== 1) {
+                setHasPlaybackError(true);
+              }
+              reportPlaybackError({
+                component: "FullscreenPlayer",
+                targetType: "video",
+                targetId: activeMsgId,
+                category: video?.category,
+                videoEl
+              });
             }}
             style={{ 
                 width: "100%", height: "100%", 
@@ -1867,47 +2853,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           {adState === "finished" && nextVideo?.video_url && !getPlaybackPrefs().dataSaver && (
             <video
               src={nextVideo.video_url}
-              preload="metadata"
+              preload="auto"
               muted
               playsInline
               style={{ display: "none" }}
             />
           )}
 
-          {adState === "finished" && resumedFromSec > 0 && (
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                if (videoRef.current) {
-                  videoRef.current.currentTime = 0;
-                  setCurrentTime(0);
-                }
-                setResumedFromSec(0);
-              }}
-              style={{
-                position: "absolute",
-                top: !isDesktop ? "max(74px, env(safe-area-inset-top))" : "24px",
-                left: "50%",
-                transform: "translateX(-50%)",
-                zIndex: 10009,
-                backgroundColor: "rgba(24, 24, 27, 0.9)",
-                backdropFilter: "blur(10px)",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
-                borderRadius: "9999px",
-                padding: "6px 14px",
-                color: "#f4f4f5",
-                fontSize: "12px",
-                fontWeight: "600",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.45)"
-              }}
-            >
-              Resumed at {formatVideoDuration(resumedFromSec)} · <span style={{ color: "#f43f5e", fontWeight: "700" }}>Restart</span>
-            </div>
-          )}
-
-          {adState === "finished" && (
+          {!isDesktop && adState === "finished" && (
             <>
               <div style={{ ...bottomGradientStyle, opacity: showControls ? 1 : 0 }} />
 
@@ -1922,474 +2875,152 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 onTouchStart={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
               >
-                {/* 1. 🟢 Creator Info: Avatar + Names + Follow button row, followed by Caption starting directly below Avatar */}
                 <div style={postInfoStyle}>
-                   <div style={creatorHeaderRowStyle}>
-                      <div style={creatorLeftGroupStyle}>
-                        <StoryAvatar
-                          username={creatorHandle}
-                          avatarUrl={video.avatar_url || (video.uploader_id ? `${APP_CONFIG.apiUrl}/avatar.jpg?user_id=${video.uploader_id}&v=2` : (creatorHandle ? `${APP_CONFIG.apiUrl}/avatar.jpg?username=${encodeURIComponent(creatorHandle)}&v=2` : ""))}
-                          displayName={getPostDisplayName(video)}
-                          size={40}
-                          borderWidth={2}
-                          onClick={handleCreatorClick}
-                        />
-                        <div style={creatorNamesColStyle}>
-                          <div 
-                            style={getCreatorDisplayNameStyle(creatorHandle, getPostDisplayName(video), { ...displayNameStyle, cursor: onCreatorClick ? "pointer" : "default" })}
-                            onClick={handleCreatorClick}
-                            title={getPostDisplayName(video)}
-                          >
-                            {getPostDisplayName(video)}
-                          </div>
-                          <div 
-                            style={{ ...handleRowStyle, cursor: onCreatorClick ? "pointer" : "default" }}
-                            onClick={handleCreatorClick}
-                            title={`@${creatorHandle}`}
-                          >
-                            <span style={handleSubtextStyle}>@{creatorHandle}</span>
-                            {isCreatorVerified && <TwitterVerifiedBadge size={13} style={{ flexShrink: 0 }} />}
-                          </div>
-                        </div>
-                      </div>
-
-                      {!isOwner && (
-                        <button
-                          onClick={handleFollowClick}
-                          disabled={isFollowLoading}
-                          style={isFollowing ? followingBtnStyle : followBtnStyle}
-                          title={isFollowing ? `Unfollow @${creatorHandle}` : `Follow @${creatorHandle}`}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = isFollowing ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.2)";
-                            e.currentTarget.style.transform = "scale(1.05)";
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = "transparent";
-                            e.currentTarget.style.transform = "scale(1)";
-                          }}
-                        >
-                          <span>{isFollowLoading ? "..." : isFollowing ? "Following" : "+ Follow"}</span>
-                        </button>
-                      )}
-                   </div>
-
-                   {/* Caption: Starts directly below the Avatar, clamped to 2 lines with ellipsis, tap to expand */}
-                   <div style={{ display: "flex", alignItems: "flex-start", gap: "8px", position: "relative" }}>
-                     <div 
-                       data-allow-scroll={isCaptionExpanded ? "true" : undefined}
-                       style={{
-                         ...captionStyle,
-                         flex: 1,
-                         display: isCaptionExpanded ? "block" : "-webkit-box",
-                         WebkitLineClamp: isCaptionExpanded ? "unset" : 2,
-                         WebkitBoxOrient: "vertical",
-                         overflow: isCaptionExpanded ? "auto" : "hidden",
-                         maxHeight: isCaptionExpanded ? "40vh" : "none",
-                         touchAction: isCaptionExpanded ? "pan-y" : "none",
-                         textOverflow: "ellipsis",
-                         whiteSpace: isCaptionExpanded ? "pre-wrap" : "normal",
-                         wordBreak: "break-word",
-                         cursor: "pointer"
-                       }}
-                       onClick={(e) => {
-                         e.stopPropagation();
-                         setIsCaptionExpanded(prev => !prev);
-                       }}
-                       title={isCaptionExpanded ? "Tap to show less" : "Tap to show full caption"}
-                     >
-                       {renderClickableCaption(activeCaption || APP_CONFIG.defaultCaption, (handle) => handleCreatorClick(null, handle))}
-                     </div>
-
-                     {canModify && (
-                       <button
-                         type="button"
-                         onClick={(e) => {
-                           e.stopPropagation();
-                           handleEditCaption(e);
-                         }}
-                         style={{
-                           background: "rgba(255, 255, 255, 0.08)",
-                           border: "none",
-                           borderRadius: "6px",
-                           padding: "4px 8px",
-                           display: "inline-flex",
-                           alignItems: "center",
-                           gap: "4px",
-                           cursor: "pointer",
-                           color: "#a1a1aa",
-                           fontSize: "11px",
-                           fontWeight: "600",
-                           flexShrink: 0,
-                           marginTop: "2px",
-                           transition: "background 0.15s ease, color 0.15s ease",
-                           WebkitTapHighlightColor: "transparent"
-                         }}
-                         onMouseEnter={(e) => {
-                           e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.18)";
-                           e.currentTarget.style.color = "#f4f4f5";
-                         }}
-                         onMouseLeave={(e) => {
-                           e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.08)";
-                           e.currentTarget.style.color = "#a1a1aa";
-                         }}
-                         title="Edit Caption"
-                         aria-label="Edit Caption"
-                       >
-                         <Edit2 size={12} />
-                         <span>Edit</span>
-                       </button>
-                     )}
-                   </div>
+                  {renderCreatorHeader()}
+                  {renderCaptionBlock({ desktopExpanded: false })}
                 </div>
 
-                {/* 2. 🟢 Engagement Bar (Above Progress Bar, Below Creator Info: Views, Like, Comment, Save, Share) */}
-                <div style={engagementBarStyle}>
-                   <div style={{ ...engagementBtnStyle, cursor: "default" }}>
-                      <Eye size={20} color="#d4d4d8" />
-                      <span>{Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(video.views || 0))}</span>
-                   </div>
-                    <button 
-                      className="nhm-tactile nhm-heart-btn"
-                      style={engagementBtnStyle} 
-                      onClick={(e) => {
-                        if (!isLiked) {
-                          setLikePopping(true);
-                          setTimeout(() => setLikePopping(false), 380);
-                        }
-                        handleLike(e);
-                      }}
-                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                    >
-                       <Heart
-                         size={21}
-                         fill={isLiked ? "#f91880" : "none"}
-                         color={isLiked ? "#f91880" : "#d4d4d8"}
-                         className={likePopping ? "nhm-icon-pop" : undefined}
-                       />
-                       <span>{likesCount > 0 ? likesCount : 'Like'}</span>
-                    </button>
-                    <button 
-                      className="nhm-tactile"
-                      style={engagementBtnStyle} 
-                      onClick={handleCommentClick}
-                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                    >
-                       <MessageCircle size={21} color="#d4d4d8" />
-                       <span>{commentsCount > 0 ? commentsCount : 'Reply'}</span>
-                    </button>
-                    {!isPremium && (
-                      <button
-                        className="nhm-tactile"
-                        style={engagementBtnStyle}
-                        onClick={handleRepost}
-                        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                      >
-                        <Repeat2
-                          size={21}
-                          color={isReposted ? "#10b981" : "#d4d4d8"}
-                          strokeWidth={isReposted ? 2.4 : 2}
-                          className={repostPopping ? "nhm-icon-pop" : undefined}
-                        />
-                        <span style={{ color: isReposted ? "#10b981" : undefined }}>
-                          {repostsCount > 0 ? repostsCount : 'Repost'}
-                        </span>
-                      </button>
-                    )}
-                    <button 
-                      className="nhm-tactile"
-                      style={engagementBtnStyle} 
-                      onClick={(e) => {
-                        if (!isSaved) {
-                          setSavePopping(true);
-                          setTimeout(() => setSavePopping(false), 380);
-                        }
-                        handleSaveToProfile(e);
-                      }}
-                      onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                      onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                    >
-                       <Bookmark
-                         size={21}
-                         fill={isSaved ? "var(--primary-color)" : "none"}
-                         color={isSaved ? "var(--primary-color)" : "#d4d4d8"}
-                         className={savePopping ? "nhm-icon-pop" : undefined}
-                       />
-                       <span>{savesCount > 0 ? savesCount : 'Save'}</span>
-                    </button>
-                     {!isPremium && (
-                       <button 
-                         className="nhm-tactile"
-                         style={engagementBtnStyle} 
-                         onClick={handleShare}
-                         onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.08)"}
-                         onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                       >
-                         {copied ? <Check size={21} color="#f4f4f5" /> : <Share2 size={21} color="#d4d4d8" />}
-                         <span>{sharesCount > 0 ? sharesCount : 'Share'}</span>
-                      </button>
-                    )}
-                </div>
+                {renderEngagementBar({ includeViews: !isPremium, compact: false })}
+                {renderProgressBar()}
 
-                {/* 3. 🟢 End-to-End Progress Bar (Stretches full width from edge to edge) */}
-                <div 
-                  ref={progressBarRef}
-                  style={progressContainerStyle}
-                  onPointerDown={handlePointerDown}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={handlePointerUp}
-                  onPointerCancel={handlePointerUp}
-                  onClick={(e) => e.stopPropagation()}
-                  role="slider"
-                  tabIndex={0}
-                  aria-label="Video progress slider"
-                  aria-valuemin={0}
-                  aria-valuemax={duration || 100}
-                  aria-valuenow={currentTime || 0}
-                >
-                  {/* Visual Background Track (end-to-end sleek bar) */}
-                  <div style={visualTrackStyle}>
-                    {/* Played Progress Fill */}
-                    <div style={{ ...progressFillStyle, width: `${progressPercent}%` }} />
-                  </div>
-
-                  {/* Interactive Scrubbing Thumb */}
-                  <div 
-                    style={{
-                      ...scrubberThumbStyle,
-                      left: `${progressPercent}%`,
-                      transform: `translate(-50%, 50%) scale(${isDragging ? 1.35 : 1})`
-                    }} 
-                  />
-                </div>
-
-                {/* 4. 🟢 Area Below Progress Bar: Solid App Background (#09090b / Calm Black) like X/Twitter */}
                 <div style={bottomControlsAreaStyle}>
-                  {/* TIKTOK-STYLE DOWNLOAD PROGRESS & DETAILS BANNER (Directly below progress bar) */}
-                  {downloadState && downloadState.status !== "idle" && (
-                    <div 
-                      style={tiktokDownloadBannerStyle}
-                      onClick={(e) => e.stopPropagation()}
-                      role="status"
-                      aria-live="polite"
-                    >
-                      <div style={tiktokDownloadRowStyle}>
-                        <div style={tiktokDownloadLeftStyle}>
-                          {downloadState.status === "preparing" && (
-                            <Loader2 size={13} className="spin-animation" color="#38bdf8" />
-                          )}
-                          {downloadState.status === "downloading" && (
-                            <Download size={13} className="pulse-animation" color="#f43f5e" />
-                          )}
-                          {downloadState.status === "completed" && (
-                            <Check size={14} color="#34d399" />
-                          )}
-                          {downloadState.status === "error" && (
-                            <X size={13} color="#fb7185" />
-                          )}
-                          <span style={tiktokDownloadTitleStyle}>
-                            {downloadState.status === "preparing" && "Preparing video..."}
-                            {downloadState.status === "downloading" && "Downloading video..."}
-                            {downloadState.status === "completed" && "Download complete! Saved to device"}
-                            {downloadState.status === "error" && (downloadState.error || "Download failed")}
-                          </span>
-                        </div>
-
-                        <div style={tiktokDownloadRightStyle}>
-                          {downloadState.status === "downloading" && downloadState.totalMB && (
-                            <span style={tiktokDownloadSizeStyle}>
-                              {downloadState.loadedMB} / {downloadState.totalMB}
-                            </span>
-                          )}
-                          {downloadState.status === "downloading" && (
-                            <span style={tiktokDownloadBadgeStyle}>
-                              {downloadState.percent}%
-                            </span>
-                          )}
-                          {downloadState.status === "completed" && (
-                            <span style={{ fontSize: "11px", fontWeight: 700, color: "#34d399" }}>
-                              100%
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Progress Track */}
-                      <div style={tiktokDownloadTrackStyle}>
-                        <div 
-                          style={{
-                            ...tiktokDownloadFillStyle,
-                            width: downloadState.status === "completed"
-                              ? "100%"
-                              : downloadState.status === "preparing"
-                                ? "15%"
-                                : `${downloadState.percent}%`,
-                            backgroundColor: downloadState.status === "completed" 
-                              ? "#10b981" 
-                              : downloadState.status === "error" 
-                                ? "#ef4444" 
-                                : "#f43f5e"
-                          }} 
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Controls Row (Below Progress Bar): Play/Pause & Duration at extreme left; Volume, Download, Rotate, Zoom at extreme right */}
-                  <div style={playerControlsRowStyle}>
-                    {/* Extreme Left: Play/Pause and Time Count */}
-                    <div style={controlsLeftStyle}>
-                      <button 
-                        onClick={handleTogglePlay} 
-                        style={playPauseBtnStyle}
-                        aria-label={isPlaying ? "Pause video" : "Play video"}
-                        title={isPlaying ? "Pause" : "Play"}
-                        onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.12)"}
-                        onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
-                      >
-                        {isPlaying ? (
-                          <Pause size={20} fill="#f4f4f5" color="#f4f4f5" />
-                        ) : (
-                          <Play size={20} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "2px" }} />
-                        )}
-                      </button>
-
-                      <div style={timeDisplayStyle}>
-                        <span>{formatTime(currentTime)}</span>
-                        <span style={{ opacity: 0.4, margin: "0 2.5px" }}>/</span>
-                        <span>{formatTime(duration)}</span>
-                      </div>
-                    </div>
-
-                    {/* Extreme Right: Volume, Download, Rotate, Zoom */}
-                    <div style={controlsRightStyle}>
-                      {/* Volume Mute Toggle */}
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); setIsMuted(!isMuted); }} 
-                        style={mediaControlBtnStyle} 
-                        title={isMuted ? "Unmute" : "Mute"}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                      >
-                        {isMuted ? <VolumeX size={19} color="#f4f4f5" /> : <Volume2 size={19} color="#f4f4f5" />}
-                      </button>
-
-                      {/* Direct Download Button (Hidden for premium videos) */}
-                      {!isPremium && (
-                        <button 
-                          type="button"
-                          className="no-pop no-ad"
-                          data-no-pop="true"
-                          data-no-ad="true"
-                          onClick={(e) => handleDownload(e)} 
-                          style={mediaControlBtnStyle} 
-                          title="Download video"
-                          onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                          onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                        >
-                          {isDownloading ? <Loader2 size={19} className="spin-animation" color="#f4f4f5" /> : <Download size={19} color="#f4f4f5" />}
-                        </button>
-                      )}
-
-                      {/* Rotate Button */}
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); setIsRotated(!isRotated); }} 
-                        style={mediaControlBtnStyle} 
-                        title="Rotate video"
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                      >
-                        <RotateCw size={19} color="#f4f4f5" />
-                      </button>
-
-                      {/* Zoom / Aspect Ratio Toggle */}
-                      <button 
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          hasManualZoomRef.current = true;
-                          setIsZoomed((prev) => !prev);
-                        }} 
-                        style={mediaControlBtnStyle} 
-                        title={isZoomed ? "Fit to screen" : "Zoom to fill"}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.15)"}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
-                      >
-                        {isZoomed ? <Minimize size={19} color="#f4f4f5" /> : <Maximize size={19} color="#f4f4f5" />}
-                      </button>
-                    </div>
-                  </div>
+                  {renderDownloadBanner()}
+                  {renderMediaControlsRow()}
                 </div>
-
               </div>
             </>
           )}
+
+          {isDesktop && (
+            <div aria-hidden="true" style={desktopVideoRightSeamFeatherStyle} />
+          )}
+
+          {isDesktop && adState === "finished" && (
+            <div
+              style={{
+                ...desktopVideoControlsScrimStyle,
+                opacity: showDesktopVideoControls ? 1 : 0,
+                transform: showDesktopVideoControls ? "translateY(0)" : "translateY(6px)",
+                pointerEvents: showDesktopVideoControls ? "auto" : "none"
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseEnter={() => setIsDesktopControlsHovered(true)}
+              onMouseLeave={() => setIsDesktopControlsHovered(false)}
+            >
+              {renderDownloadBanner()}
+              {renderProgressBar()}
+              {renderMediaControlsRow()}
+            </div>
+          )}
         </div>
+        </div>
+
+        {/* Desktop Blended Side-by-Side Contents & Engagement Pane */}
+        {isDesktop && desktopFrameMetrics && (
+          <aside
+            ref={sidePaneRef}
+            data-desktop-middle-pane="true"
+            data-desktop-player-side-pane="true"
+            style={{
+              ...desktopSidePaneStyle,
+              width: `${desktopFrameMetrics.sideWidth}px`
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {/* Top Creator Header */}
+            <div style={desktopSideHeaderStyle}>
+              {renderCreatorHeader({
+                inlineRightSlot: adState === "finished"
+                  ? renderMoreMenuButton(desktopInlineMoreBtnStyle, true)
+                  : null
+              })}
+            </div>
+
+            {/* Middle Scrollable Contents Area (Caption + Stats/Metadata) */}
+            <div
+              ref={desktopContentScrollRef}
+              className="custom-scrollbar"
+              style={desktopSideContentScrollStyle}
+            >
+              {renderCaptionBlock({ desktopExpanded: true })}
+              {renderDesktopMetaRow()}
+            </div>
+
+            {/* Bottom Engagement Icons (Cleanly paired with Captions) */}
+            <div style={desktopSideEngagementDockStyle}>
+              {renderEngagementBar({ includeViews: false, compact: true })}
+            </div>
+          </aside>
+        )}
       </div>
 
       {/* Edit Video Modal */}
-      {isEditingMode && (
-        <div style={editFullscreenStyle} onClick={(e) => e.stopPropagation()}>
-          <div style={editTopNavStyle}>
-            <button 
-              type="button" 
-              onClick={handleCloseEditMode}
-              style={editNavBackBtnStyle}
-              title="Back"
-              aria-label="Back"
-            >
-              <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
-            </button>
-            <span style={editTopNavTitleStyle}>Edit Post Caption</span>
-            <button 
-              type="button" 
-              onClick={handleSaveEdit}
-              style={{ ...editTopNavDoneBtnStyle, color: "var(--primary-color, #e11d48)" }}
-            >
-              Done
-            </button>
-          </div>
+      {isEditingMode && (() => {
+        const editNode = (
+          <div style={{ ...editFullscreenStyle, zIndex: 1000345 }} onClick={(e) => e.stopPropagation()}>
+            <div style={editTopNavStyle}>
+              <button 
+                type="button" 
+                onClick={handleCloseEditMode}
+                style={editNavBackBtnStyle}
+                title="Back"
+                aria-label="Back"
+              >
+                <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />
+              </button>
+              <span style={editTopNavTitleStyle}>Edit Post Caption</span>
+              <button 
+                type="button" 
+                onClick={handleSaveEdit}
+                style={{ ...editTopNavDoneBtnStyle, color: "var(--primary-color, #e11d48)" }}
+              >
+                Done
+              </button>
+            </div>
 
-          <div style={editScrollAreaStyle}>
-            <form onSubmit={handleSaveEdit} style={editFormInnerStyle}>
-              <div style={inputGroupStyle}>
-                <label style={formLabelStyle}>Caption</label>
-                <textarea 
-                  rows={5}
-                  value={editForm.caption} 
-                  onChange={e => setEditForm({...editForm, caption: e.target.value})} 
-                  style={{
-                    ...formInputStyle,
-                    minHeight: "120px",
-                    resize: "vertical",
-                    lineHeight: "1.5",
-                    fontFamily: "inherit"
-                  }}
-                  placeholder="Enter video caption, hashtags, and mentions..." 
-                />
-              </div>
-              <div style={inputGroupStyle}>
-                <label style={formLabelStyle}>Category</label>
-                <NativeSelectSheet
-                  title="Select category"
-                  value={editForm.category}
-                  onChange={(val) => setEditForm({ ...editForm, category: val })}
-                  options={[
-                    ...(APP_CONFIG.categories || fallbackCategories).map((cat) => ({
-                      value: cat,
-                      label: cat.charAt(0).toUpperCase() + cat.slice(1)
-                    })),
-                    { value: "premium", label: "Premium" }
-                  ]}
-                  triggerStyle={formInputStyle}
-                />
-              </div>
-              <button type="submit" style={saveBtnStyle}>Save Changes</button>
-            </form>
+            <div style={editScrollAreaStyle}>
+              <form onSubmit={handleSaveEdit} style={editFormInnerStyle}>
+                <div style={inputGroupStyle}>
+                  <label style={formLabelStyle}>Caption</label>
+                  <textarea 
+                    rows={5}
+                    value={editForm.caption} 
+                    onChange={e => setEditForm({...editForm, caption: e.target.value})} 
+                    style={{
+                      ...formInputStyle,
+                      minHeight: "120px",
+                      resize: "vertical",
+                      lineHeight: "1.5",
+                      fontFamily: "inherit"
+                    }}
+                    placeholder="Enter video caption, hashtags, and mentions..." 
+                  />
+                </div>
+                <div style={inputGroupStyle}>
+                  <label style={formLabelStyle}>Category</label>
+                  <NativeSelectSheet
+                    title="Select category"
+                    value={editForm.category}
+                    onChange={(val) => setEditForm({ ...editForm, category: val })}
+                    options={[
+                      ...(APP_CONFIG.categories || fallbackCategories).map((cat) => ({
+                        value: cat,
+                        label: cat.charAt(0).toUpperCase() + cat.slice(1)
+                      })),
+                      { value: "premium", label: "Premium" }
+                    ]}
+                    triggerStyle={formInputStyle}
+                  />
+                </div>
+                <button type="submit" style={saveBtnStyle}>Save Changes</button>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+        return typeof document !== "undefined" ? createPortal(editNode, document.body) : editNode;
+      })()}
 
       <style>{`
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
@@ -2423,8 +3054,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         }
 
         @keyframes playerSheetSlideUp {
-          from { transform: translateY(100%); }
-          to { transform: translateY(0); }
+          from { transform: translate3d(0, 100%, 0); opacity: 0.92; }
+          to { transform: translate3d(0, 0, 0); opacity: 1; }
+        }
+        @keyframes promptFadeScale {
+          from { opacity: 0; transform: scale(0.96); }
+          to { opacity: 1; transform: scale(1); }
         }
       `}</style>
     </div>
@@ -2433,6 +3068,52 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
 // 🖌 UI STYLES
 const overlayStyle = { position: "fixed", inset: 0, height: "100%", backgroundColor: "#09090b", zIndex: 999999, display: "flex", flexDirection: "column", overflow: "hidden", touchAction: "none", overscrollBehavior: "none" };
+const desktopOverlayStyle = {
+  position: "fixed",
+  inset: 0,
+  height: "100%",
+  backgroundColor: "#09090b",
+  zIndex: 999999,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "22px 28px",
+  boxSizing: "border-box",
+  overflow: "hidden",
+  overscrollBehavior: "none"
+};
+const desktopAmbientWrapStyle = {
+  position: "absolute",
+  inset: "-10%",
+  overflow: "hidden",
+  pointerEvents: "none",
+  zIndex: 0
+};
+const desktopAmbientImgStyle = {
+  width: "100%",
+  height: "100%",
+  objectFit: "cover",
+  filter: "blur(84px) saturate(1.25) brightness(0.45)",
+  opacity: 0.45,
+  transform: "scale(1.18)"
+};
+const desktopAmbientVignetteStyle = {
+  position: "absolute",
+  inset: 0,
+  background: "radial-gradient(circle at 46% 50%, rgba(9, 9, 11, 0.25) 0%, rgba(9, 9, 11, 0.88) 76%, rgba(9, 9, 11, 1) 100%)",
+  pointerEvents: "none"
+};
+const desktopTheaterStageStyle = {
+  display: "flex",
+  flexDirection: "row",
+  alignItems: "stretch",
+  borderRadius: "20px",
+  overflow: "hidden",
+  position: "relative",
+  zIndex: 2,
+  backgroundColor: "#0c0d11",
+  boxShadow: "0 18px 56px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06)"
+};
 const stageStyle = { display: "flex", width: "100%", height: "100%", background: "#09090b", position: "relative" };
 const videoWrapperStyle = { flex: 1, width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent" };
 const loaderContainerStyle = { position: "absolute", zIndex: 10, display: "flex", alignItems: "center", justifyContent: "center" };
@@ -2453,9 +3134,203 @@ const topGradientStyle = { position: "absolute", top: 0, left: 0, right: 0, heig
 const bottomGradientStyle = { position: "absolute", bottom: 0, left: 0, right: 0, height: "320px", background: "linear-gradient(to top, rgba(9,9,11,0.95) 0%, rgba(9,9,11,0.6) 55%, rgba(9,9,11,0) 100%)", zIndex: 10001, transition: "opacity 0.3s ease", pointerEvents: "none" };
 
 const mobileBackButtonStyle = { position: "absolute", top: "max(16px, env(safe-area-inset-top))", left: "14px", background: "transparent", color: "#f4f4f5", border: "none", borderRadius: "50%", minWidth: "48px", minHeight: "48px", width: "48px", height: "48px", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", cursor: "pointer", transition: "all 0.2s ease", outline: "none", touchAction: "manipulation", WebkitTapHighlightColor: "transparent" };
-const desktopCloseButtonStyle = { position: "absolute", top: "30px", right: "30px", background: "transparent", color: "#d4d4d8", border: "none", borderRadius: "50%", width: "48px", height: "48px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", transition: "all 0.2s ease" };
+const desktopStageCloseButtonStyle = {
+  position: "absolute",
+  top: "16px",
+  left: "16px",
+  backgroundColor: "rgba(18, 19, 24, 0.65)",
+  backdropFilter: "blur(10px)",
+  WebkitBackdropFilter: "blur(10px)",
+  color: "#f4f4f5",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
+  borderRadius: "50%",
+  width: "40px",
+  height: "40px",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.35)",
+  transition: "background-color 0.18s ease, opacity 0.24s ease"
+};
+const desktopVideoPaneStyle = {
+  flexShrink: 0,
+  height: "100%",
+  backgroundColor: "#08090c",
+  position: "relative",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden"
+};
+const desktopVideoTopVignetteStyle = {
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  height: "64px",
+  background: "linear-gradient(to bottom, rgba(8, 9, 12, 0.36) 0%, rgba(8, 9, 12, 0) 100%)",
+  pointerEvents: "none",
+  zIndex: 10002,
+  transition: "opacity 0.24s ease"
+};
+const desktopVideoRightSeamFeatherStyle = {
+  position: "absolute",
+  top: 0,
+  bottom: 0,
+  right: 0,
+  width: "14px",
+  background: "linear-gradient(to left, rgba(16, 17, 22, 0.26) 0%, rgba(16, 17, 22, 0) 100%)",
+  pointerEvents: "none",
+  zIndex: 10001
+};
+const desktopVideoControlsScrimStyle = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  zIndex: 10004,
+  padding: "28px 16px 12px 16px",
+  background: "linear-gradient(to top, rgba(8, 9, 12, 0.78) 0%, rgba(10, 11, 15, 0.34) 52%, rgba(10, 11, 15, 0) 100%)",
+  display: "flex",
+  flexDirection: "column",
+  gap: "6px",
+  transition: "opacity 0.24s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1)",
+  boxSizing: "border-box"
+};
+const desktopSidePaneStyle = {
+  flexShrink: 0,
+  height: "100%",
+  background: "linear-gradient(to right, rgba(16, 17, 22, 0.88) 0%, rgba(17, 18, 24, 0.84) 55%, rgba(16, 17, 22, 0.9) 100%)",
+  backdropFilter: "blur(24px)",
+  WebkitBackdropFilter: "blur(24px)",
+  display: "flex",
+  flexDirection: "column",
+  position: "relative",
+  overflow: "hidden",
+  boxSizing: "border-box"
+};
+const desktopSideHeaderStyle = {
+  flexShrink: 0,
+  padding: "16px 18px 14px 18px",
+  borderBottom: "1px solid rgba(255, 255, 255, 0.05)"
+};
+const desktopInlineMoreBtnStyle = {
+  position: "static",
+  top: "auto",
+  right: "auto",
+  width: "36px",
+  height: "36px",
+  minWidth: "36px",
+  minHeight: "36px",
+  backgroundColor: "rgba(255, 255, 255, 0.05)",
+  filter: "none"
+};
+const desktopSideContentScrollStyle = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: "auto",
+  padding: "16px 18px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "12px",
+  overscrollBehavior: "contain"
+};
+const desktopMetaRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "8px",
+  fontSize: "12.5px",
+  color: "#a1a1aa",
+  paddingTop: "4px"
+};
+const desktopMetaStatStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5px",
+  color: "#a1a1aa"
+};
+const desktopMetaDotStyle = {
+  color: "#52525b"
+};
+const desktopCategoryPillStyle = {
+  padding: "2px 9px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.06)",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  color: "#d4d4d8",
+  fontSize: "11.5px",
+  fontWeight: "600",
+  letterSpacing: "0.01em"
+};
+const desktopSideEngagementDockStyle = {
+  flexShrink: 0,
+  backgroundColor: "rgba(10, 11, 15, 0.55)",
+  borderTop: "1px solid rgba(255, 255, 255, 0.05)",
+  padding: "12px 18px 15px 18px",
+  display: "flex",
+  flexDirection: "column",
+  boxSizing: "border-box"
+};
+const desktopEngagementBarStyle = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  width: "100%",
+  padding: "0 2px",
+  boxSizing: "border-box"
+};
+const desktopProgressContainerStyle = {
+  position: "relative",
+  width: "100%",
+  height: "16px",
+  zIndex: 2,
+  cursor: "pointer",
+  touchAction: "none",
+  userSelect: "none",
+  WebkitUserSelect: "none",
+  margin: 0,
+  padding: 0
+};
+const desktopVisualTrackStyle = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  top: "50%",
+  transform: "translateY(-50%)",
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.24)",
+  pointerEvents: "none",
+  overflow: "hidden"
+};
+const desktopPlayerControlsRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  width: "100%",
+  padding: "0",
+  boxSizing: "border-box"
+};
+const desktopMediaControlBtnStyle = {
+  background: "transparent",
+  border: "none",
+  color: "#f4f4f5",
+  minWidth: "36px",
+  minHeight: "36px",
+  width: "36px",
+  height: "36px",
+  borderRadius: "50%",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  transition: "background-color 0.16s ease",
+  padding: 0
+};
 
-const menuButtonStyle = { position: "absolute", top: "max(20px, env(safe-area-inset-top))", background: "transparent", color: "#d4d4d8", border: "none", borderRadius: "50%", width: "44px", height: "44px", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", transition: "all 0.2s ease", cursor: "pointer" };
+const menuButtonStyle = { position: "absolute", top: "max(20px, env(safe-area-inset-top))", background: "transparent", color: "#d4d4d8", border: "none", borderRadius: "50%", width: "48px", height: "48px", display: "flex", alignItems: "center", justifyContent: "center", filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.7))", transition: "all 0.2s ease", cursor: "pointer", touchAction: "manipulation" };
 const dropdownMenuStyle = { position: "absolute", top: "max(75px, calc(env(safe-area-inset-top) + 75px))", background: "rgba(25, 25, 25, 0.95)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "12px", padding: "6px", display: "flex", flexDirection: "column", gap: "2px", minWidth: "170px", backdropFilter: "blur(15px)", boxShadow: "0 10px 40px rgba(0,0,0,0.8)" };
 const dropdownItemStyle = { background: "transparent", border: "none", color: "#d4d4d8", padding: "12px 14px", display: "flex", alignItems: "center", gap: "12px", fontSize: "14px", fontWeight: "500", cursor: "pointer", borderRadius: "8px", width: "100%", textAlign: "left", transition: "background 0.2s" };
 const dropdownDividerStyle = { height: "1px", background: "rgba(255,255,255,0.08)", margin: "4px 0" };
@@ -2485,7 +3360,8 @@ const bottomControlsAreaStyle = {
 const progressContainerStyle = {
   position: "relative",
   width: "100%",
-  height: "16px",
+  height: "14px",
+  zIndex: 2,
   cursor: "pointer",
   touchAction: "none",
   userSelect: "none",
@@ -2507,7 +3383,7 @@ const visualTrackStyle = {
 
 const progressFillStyle = {
   height: "100%",
-  backgroundColor: "#f4f4f5",
+  background: "linear-gradient(90deg, #9ca3af 0%, #f3f4f6 100%)",
   pointerEvents: "none"
 };
 
@@ -2517,7 +3393,7 @@ const scrubberThumbStyle = {
   width: "12px",
   height: "12px",
   borderRadius: "50%",
-  backgroundColor: "#ffffff",
+  backgroundColor: "#f3f4f6",
   boxShadow: "0 1px 6px rgba(0, 0, 0, 0.9)",
   pointerEvents: "none",
   transition: "transform 0.15s ease",
@@ -2550,16 +3426,17 @@ const playPauseBtnStyle = {
   border: "none", 
   cursor: "pointer", 
   padding: 0, 
-  minWidth: "34px", 
-  minHeight: "34px", 
-  width: "34px", 
-  height: "34px", 
+  minWidth: "44px", 
+  minHeight: "44px", 
+  width: "44px", 
+  height: "44px", 
   borderRadius: "50%", 
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center", 
   transition: "transform 0.15s ease", 
   color: "#f4f4f5",
+  touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
 
@@ -2567,10 +3444,10 @@ const mediaControlBtnStyle = {
   background: "transparent", 
   border: "none", 
   color: "#f4f4f5", 
-  minWidth: "36px", 
-  minHeight: "36px", 
-  width: "36px", 
-  height: "36px", 
+  minWidth: "44px", 
+  minHeight: "44px", 
+  width: "44px", 
+  height: "44px", 
   borderRadius: "50%", 
   display: "flex", 
   alignItems: "center", 
@@ -2578,6 +3455,7 @@ const mediaControlBtnStyle = {
   cursor: "pointer", 
   transition: "all 0.18s ease",
   padding: 0,
+  touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
 
@@ -2597,7 +3475,7 @@ const postInfoStyle = {
   display: "flex", 
   flexDirection: "column", 
   gap: "6px", 
-  marginBottom: "4px", 
+  marginBottom: "1px", 
   padding: "0 14px", 
   width: "100%", 
   boxSizing: "border-box" 
@@ -2660,29 +3538,28 @@ const handleSubtextStyle = {
 };
 
 const followBtnStyle = {
-  background: "transparent",
-  color: "#f4f4f5",
-  border: "1px solid rgba(255, 255, 255, 0.45)",
+  background: "#f3f4f6",
+  color: "#0a0b0d",
+  border: "none",
   borderRadius: "9999px",
-  padding: "5px 16px",
-  fontSize: "13.5px",
+  padding: "6px 16px",
+  fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
   flexShrink: 0,
-  filter: "drop-shadow(0 2px 6px rgba(0,0,0,0.6))",
-  transition: "all 0.2s ease",
+  transition: "opacity 0.18s ease, background-color 0.2s ease",
   WebkitTapHighlightColor: "transparent"
 };
 
 const followingBtnStyle = {
-  background: "transparent",
-  color: "rgba(255, 255, 255, 0.85)",
-  border: "1px solid rgba(255, 255, 255, 0.35)",
+  background: "rgba(255, 255, 255, 0.14)",
+  color: "#f4f4f5",
+  border: "none",
   borderRadius: "9999px",
-  padding: "5px 14px",
+  padding: "6px 15px",
   fontSize: "13px",
   fontWeight: "600",
   cursor: "pointer",
@@ -2690,7 +3567,7 @@ const followingBtnStyle = {
   alignItems: "center",
   justifyContent: "center",
   flexShrink: 0,
-  transition: "all 0.2s ease",
+  transition: "opacity 0.18s ease, background-color 0.2s ease",
   WebkitTapHighlightColor: "transparent"
 };
 
@@ -2707,7 +3584,8 @@ const engagementBarStyle = {
   display: "flex", 
   justifyContent: "space-between", 
   alignItems: "center", 
-  padding: "4px 14px 6px 14px", 
+  padding: "2px 14px 0 14px",
+  marginBottom: "-4px",
   width: "100%", 
   boxSizing: "border-box" 
 };
@@ -2717,14 +3595,20 @@ const engagementBtnStyle = {
   border: "none", 
   display: "flex", 
   alignItems: "center", 
-  gap: "6px", 
-  color: "#f3f4f6", 
+  justifyContent: "center",
+  minWidth: "34px",
+  minHeight: "32px",
+  gap: "4px", 
+  color: "#d4d4d8", 
   fontSize: "13px", 
   fontWeight: "600", 
+  lineHeight: "1",
+  fontVariantNumeric: "tabular-nums",
   cursor: "pointer", 
-  filter: "drop-shadow(0 1px 3px rgba(0,0,0,0.8))", 
-  transition: "transform 0.15s ease", 
-  padding: "4px",
+  filter: "drop-shadow(0 1px 2px rgba(0,0,0,0.65))", 
+  transition: "transform 0.15s ease, color 0.18s ease", 
+  padding: "2px 6px", 
+  touchAction: "manipulation",
   WebkitTapHighlightColor: "transparent"
 };
 
@@ -2734,7 +3618,7 @@ const editFullscreenStyle = {
   background: "#09090b",
   display: "flex",
   flexDirection: "column",
-  zIndex: 9999999,
+  zIndex: 2000150,
   animation: "fadeIn 0.2s ease-out"
 };
 
@@ -2807,14 +3691,15 @@ const saveBtnStyle = { width: "100%", background: "var(--primary-color)", color:
 const playerMenuOverlay = {
   position: "fixed",
   inset: 0,
-  zIndex: 100020,
-  backgroundColor: "rgba(0, 0, 0, 0.65)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
+  zIndex: 2000140,
+  backgroundColor: "rgba(0, 0, 0, 0.34)",
+  backdropFilter: "none",
+  WebkitBackdropFilter: "none",
   display: "flex",
-  flexDirection: "column",
-  justifyContent: "flex-end",
-  alignItems: "center"
+  flexDirection: "row",
+  justifyContent: "center",
+  alignItems: "flex-end",
+  overscrollBehavior: "contain"
 };
 
 const playerMenuSheet = {
@@ -2825,7 +3710,7 @@ const playerMenuSheet = {
   borderRadius: "24px 24px 0 0",
   padding: "12px 16px max(20px, env(safe-area-inset-bottom, 20px))",
   boxSizing: "border-box",
-  boxShadow: "0 -10px 40px rgba(0, 0, 0, 0.6), 0 20px 60px rgba(0, 0, 0, 0.7)",
+  boxShadow: "0 -6px 24px rgba(0, 0, 0, 0.28)",
   display: "flex",
   flexDirection: "column",
   animation: "playerSheetSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1)"
@@ -2858,10 +3743,11 @@ const playerMenuItem = {
   border: "none",
   cursor: "pointer",
   width: "100%",
+  minHeight: "48px",
   display: "flex",
   alignItems: "center",
   gap: "12px",
-  padding: "11px 12px",
+  padding: "12px 14px",
   borderRadius: "12px",
   color: "#f4f4f5",
   fontSize: "14px",

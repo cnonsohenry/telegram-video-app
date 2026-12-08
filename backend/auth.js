@@ -17,6 +17,8 @@ import React from "react";
 import pool from "./db.js";
 import crmService from "./services/crmService.js";
 import { purgeAvatarCache } from "./avatarCache.js";
+import { recordServerBehaviorEvent, mergeViewerActivityToUser } from "./behaviorAnalytics.js";
+import { extractClientInfo } from "./downloadTracker.js";
 
 const router = express.Router();
 
@@ -143,6 +145,8 @@ const RESERVED_USERNAMES = new Set([
 const APP_USER_PUBLIC_SELECT = `id, email, username, avatar_url, role, settings, is_premium,
   is_creator, display_name, creator_bio, banner_url, creator_category,
   subscription_price, social_links, is_verified, location, website,
+  COALESCE(stars_balance, 0)::int as stars_balance,
+  COALESCE(earned_stars, 0)::int as earned_stars,
   COALESCE(email_verified, FALSE) as email_verified,
   COALESCE(kyc_status, 'none') as kyc_status,
   kyc_rejection_reason, kyc_verified_at, telegram_user_id,
@@ -172,16 +176,44 @@ export const validateUsernameValue = (rawUsername, currentUsername = "", isAdmin
   return { valid: true, clean, reason: null, error: null };
 };
 
+const getUserVideoUnlocks = async (userId) => {
+  if (!userId) return { videoIds: [], groupIds: [] };
+  try {
+    const unlocksRes = await pool.query(
+      `SELECT message_id, media_group_id
+       FROM premium_video_unlocks
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 3000`,
+      [userId]
+    );
+    const videoIds = [];
+    const groupSet = new Set();
+    for (const row of unlocksRes.rows) {
+      if (row.message_id) videoIds.push(String(row.message_id));
+      if (row.media_group_id && row.media_group_id !== "none") {
+        groupSet.add(String(row.media_group_id));
+      }
+    }
+    return { videoIds, groupIds: Array.from(groupSet) };
+  } catch (err) {
+    return { videoIds: [], groupIds: [] };
+  }
+};
+
 const attachUserSocialMetrics = async (user) => {
-  const [userSubs, userFolls, followersCnt] = await Promise.all([
+  const [userSubs, userFolls, followersCnt, videoUnlocks] = await Promise.all([
     getUserSubscriptions(user.id),
     getUserFollows(user.id),
-    getUserFollowersCount(user.id, user.telegram_user_id)
+    getUserFollowersCount(user.id, user.telegram_user_id),
+    getUserVideoUnlocks(user.id)
   ]);
   user.subscriptions = userSubs;
   user.follows = userFolls;
   user.followers_count = followersCnt;
   user.following_count = userFolls.length;
+  user.unlocked_video_ids = videoUnlocks.videoIds;
+  user.unlocked_group_ids = videoUnlocks.groupIds;
   return user;
 };
 
@@ -291,7 +323,7 @@ export const getUserFollowersCount = async (userId, telegramUserId = null) => {
 };
 
 // Helper to process and upsert Google OAuth user
-async function processGoogleIdToken(token) {
+async function processGoogleIdToken(token, clientMeta = {}) {
   const ticket = await googleClient.verifyIdToken({
     idToken: token,
     audience: GOOGLE_CLIENT_ID,
@@ -307,7 +339,8 @@ async function processGoogleIdToken(token) {
 
   let finalUsername = baseUsername;
   const existingUser = await pool.query("SELECT id, username FROM app_users WHERE email = $1", [email]);
-  if (existingUser.rows.length > 0) {
+  const isNewUser = existingUser.rows.length === 0;
+  if (!isNewUser) {
     finalUsername = existingUser.rows[0].username;
   } else {
     const usernameCheck = await pool.query("SELECT id FROM app_users WHERE LOWER(username) = LOWER($1)", [finalUsername]);
@@ -317,8 +350,8 @@ async function processGoogleIdToken(token) {
   }
 
   const userQuery = await pool.query(
-    `INSERT INTO app_users (email, username, display_name, avatar_url, google_id, email_verified) 
-     VALUES ($1, $2, $3, $4, $5, TRUE) 
+    `INSERT INTO app_users (email, username, display_name, avatar_url, google_id, email_verified, signup_source, signup_country, signup_device, last_login_at, last_active_at) 
+     VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8, NOW(), NOW()) 
      ON CONFLICT (email) DO UPDATE 
      SET avatar_url = CASE 
            WHEN app_users.avatar_url IS NOT NULL 
@@ -328,9 +361,20 @@ async function processGoogleIdToken(token) {
            ELSE COALESCE(EXCLUDED.avatar_url, app_users.avatar_url)
          END, 
          google_id = COALESCE(app_users.google_id, EXCLUDED.google_id),
-         email_verified = TRUE
+         email_verified = TRUE,
+         last_login_at = NOW(),
+         last_active_at = NOW()
      RETURNING ${APP_USER_PUBLIC_SELECT}`,
-    [email, finalUsername, name || finalUsername, picture, googleId]
+    [
+      email,
+      finalUsername,
+      name || finalUsername,
+      picture,
+      googleId,
+      clientMeta.signupSource || "google",
+      clientMeta.countryCode || null,
+      clientMeta.deviceType || null
+    ]
   );
 
   const user = await attachUserSocialMetrics(userQuery.rows[0]);
@@ -339,7 +383,7 @@ async function processGoogleIdToken(token) {
   // 🟢 CRM Integration: Synchronize contact to Twenty CRM
   crmService.syncContact(user);
 
-  return { token: appToken, user };
+  return { token: appToken, user, isNewUser };
 }
 
 // 🟢 3. GOOGLE LOGIN (JSON / Popup / FedCM)
@@ -350,7 +394,23 @@ router.post("/google", async (req, res) => {
   }
 
   try {
-    const { token, user } = await processGoogleIdToken(parsed.data.token);
+    const clientMeta = extractClientInfo(req);
+    const { token, user, isNewUser } = await processGoogleIdToken(parsed.data.token, {
+      ...clientMeta,
+      signupSource: req.body?.signup_source || "google"
+    });
+    const viewerId = req.headers?.["x-viewer-id"] || req.body?.viewer_id || null;
+    if (viewerId) {
+      mergeViewerActivityToUser(pool, { userId: user.id, viewerId });
+    }
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user.id,
+      viewerId,
+      eventType: isNewUser ? "signup_complete" : "login_success",
+      targetType: "auth",
+      category: "google"
+    });
     res.json({ token, user });
   } catch (err) {
     console.error("[GOOGLE AUTH ERROR]", err.message);
@@ -366,7 +426,18 @@ router.post("/google/callback", async (req, res) => {
   }
 
   try {
-    const { token } = await processGoogleIdToken(credential);
+    const clientMeta = extractClientInfo(req);
+    const { token, user, isNewUser } = await processGoogleIdToken(credential, {
+      ...clientMeta,
+      signupSource: "google_redirect"
+    });
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user.id,
+      eventType: isNewUser ? "signup_complete" : "login_success",
+      targetType: "auth",
+      category: "google_redirect"
+    });
     return res.redirect(`/?auth_token=${token}`);
   } catch (err) {
     console.error("[GOOGLE REDIRECT AUTH ERROR]", err.message);
@@ -406,25 +477,31 @@ router.post("/register", registerLimiter, async (req, res) => {
     const category = creator_category?.trim() || "Member";
     const bio = creator_bio?.trim() || "";
 
+    const clientMeta = extractClientInfo(req);
+    const signupSource = String(req.body?.signup_source || "email").slice(0, 64);
+
     const newUser = await pool.query(
       `INSERT INTO app_users (
         email, password_hash, username, avatar_url, role,
         is_creator, display_name, creator_category, creator_bio, subscription_price, is_verified,
-        email_verified, kyc_status
-      ) VALUES ($1, $2, $3, $4, 'user', FALSE, $5, $6, $7, 0, FALSE, FALSE, 'none') 
+        email_verified, kyc_status, signup_source, signup_country, signup_device, last_login_at, last_active_at
+      ) VALUES ($1, $2, $3, $4, 'user', FALSE, $5, $6, $7, 0, FALSE, FALSE, 'none', $8, $9, $10, NOW(), NOW()) 
       RETURNING ${APP_USER_PUBLIC_SELECT}`,
       [
         email, hash, desiredUsername, 
         "https://naijahomemade.com/assets/default-avatar.png",
-        displayName, category, bio
+        displayName, category, bio,
+        signupSource, clientMeta.countryCode || null, clientMeta.deviceType || null
       ]
     );
 
-    sendReactEmail(
-      email,
-      "Welcome to the Community! 🚀",
-      React.createElement(WelcomeEmail, { username: desiredUsername })
-    ).catch(e => console.error("[WELCOME EMAIL ERROR]", e.message));
+    if (process.env.SEND_WELCOME_EMAIL === "true") {
+      sendReactEmail(
+        email,
+        `Your Naijahomemade account is ready, ${desiredUsername}`,
+        React.createElement(WelcomeEmail, { username: desiredUsername })
+      ).catch(e => console.error("[WELCOME EMAIL ERROR]", e.message));
+    }
 
     const token = jwt.sign({ id: newUser.rows[0].id, role: newUser.rows[0].role }, JWT_SECRET, { expiresIn: "30d" });
     const userData = newUser.rows[0];
@@ -432,9 +509,25 @@ router.post("/register", registerLimiter, async (req, res) => {
     userData.follows = [];
     userData.followers_count = 0;
     userData.following_count = 0;
+    userData.unlocked_video_ids = [];
+    userData.unlocked_group_ids = [];
 
     // 🟢 CRM Integration: Synchronize new user to Twenty CRM
     crmService.syncContact(userData);
+
+    const viewerId = req.headers?.["x-viewer-id"] || req.body?.viewer_id || null;
+    if (viewerId) {
+      mergeViewerActivityToUser(pool, { userId: userData.id, viewerId });
+    }
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: userData.id,
+      viewerId,
+      eventType: "signup_complete",
+      targetType: "auth",
+      category: "email",
+      metadata: { signup_source: signupSource }
+    });
 
     res.json({ token, user: userData });
   } catch (err) {
@@ -465,11 +558,38 @@ router.post("/login", loginLimiter, async (req, res) => {
     }
 
     const validPass = await bcrypt.compare(password, user.password_hash);
-    if (!validPass) return res.status(400).json({ error: "Invalid password" });
+    if (!validPass) {
+      recordServerBehaviorEvent(pool, {
+        req,
+        userId: user.id,
+        eventType: "login_failed",
+        targetType: "auth",
+        category: "email",
+        metadata: { reason: "invalid_password" }
+      });
+      return res.status(400).json({ error: "Invalid password" });
+    }
+
+    await pool.query("UPDATE app_users SET last_login_at = NOW(), last_active_at = NOW() WHERE id = $1", [user.id]).catch(() => {});
+
+    const viewerId = req.headers?.["x-viewer-id"] || req.body?.viewer_id || null;
+    if (viewerId) {
+      mergeViewerActivityToUser(pool, { userId: user.id, viewerId });
+    }
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: user.id,
+      viewerId,
+      eventType: "login_success",
+      targetType: "auth",
+      category: "email"
+    });
 
     const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: "30d" });
     const { password_hash, ...userData } = user;
     userData.has_password = Boolean(password_hash);
+    userData.stars_balance = Number(userData.stars_balance || 0);
+    userData.earned_stars = Number(userData.earned_stars || 0);
     await attachUserSocialMetrics(userData);
     res.json({ token, user: userData });
   } catch (err) {
@@ -535,14 +655,16 @@ router.post("/send-email-verification", authenticateToken, otpSendLimiter, async
 
     const code = String(Math.floor(100000 + Math.random() * 900000)); // 6-digit OTP
 
-    await pool.query(
+    const insertRes = await pool.query(
       `INSERT INTO email_verification_codes (user_id, email, code, expires_at, attempts)
-       VALUES ($1, $2, $3, NOW() + INTERVAL '15 minutes', 0)`,
+       VALUES ($1, $2, $3, NOW() + INTERVAL '15 minutes', 0)
+       RETURNING id`,
       [userId, targetEmail, code]
     );
+    const codeId = insertRes.rows[0]?.id;
 
-    const recipientName = user.display_name || user.username || "Creator";
-    const subject = `Your NaijaHomemade verification code is ${code}`;
+    const recipientName = user.display_name || user.username || "Member";
+    const subject = `Your Naijahomemade verification code: ${code}`;
     const emailElement = React.createElement(VerificationEmail, {
       recipientName,
       code,
@@ -551,7 +673,13 @@ router.post("/send-email-verification", authenticateToken, otpSendLimiter, async
 
     const mailRes = await sendReactEmail(targetEmail, subject, emailElement);
     if (!mailRes.success) {
-      console.warn("[EMAIL OTP] Mailer warning:", mailRes.error);
+      console.error("[EMAIL OTP] Delivery failed across all providers:", mailRes.error);
+      if (codeId) {
+        await pool.query("DELETE FROM email_verification_codes WHERE id = $1", [codeId]).catch(() => {});
+      }
+      return res.status(503).json({
+        error: "Could not deliver the verification email right now. Please try again shortly."
+      });
     }
 
     res.json({
@@ -620,6 +748,14 @@ router.post("/verify-email-code", authenticateToken, otpVerifyLimiter, async (re
     // 🟢 CRM Integration: Synchronize verified contact to Twenty CRM
     crmService.syncContact(verifiedUser);
 
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId,
+      eventType: "email_verified",
+      targetType: "auth",
+      category: "otp"
+    });
+
     res.json({
       success: true,
       email_verified: true,
@@ -651,6 +787,14 @@ router.patch("/settings", authenticateToken, async (req, res) => {
     `;
 
     const result = await pool.query(query, [JSON.stringify(settings), userId]);
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId,
+      eventType: "setting_change",
+      targetType: "settings",
+      targetId: Object.keys(settings || {}).join(",") || "preferences",
+      metadata: { keys: Object.keys(settings || {}) }
+    });
     res.json({ success: true, settings: result.rows[0].settings });
   } catch (err) {
     console.error("[SETTINGS ERROR]", err);
@@ -821,6 +965,14 @@ router.patch("/username", authenticateToken, accountUpdateLimiter, async (req, r
 
     const updatedUser = await attachUserSocialMetrics(updatedRes.rows[0]);
     crmService.syncContact(updatedUser);
+
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId,
+      eventType: "setting_change",
+      targetType: "username",
+      targetId: validation.clean
+    });
 
     return res.json({
       success: true,

@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { ArrowLeft } from "lucide-react";
+import { AtelierCrest } from "../components/AtelierIdentity";
 
 // 🟢 Import legal content sections
 import Terms from "./legal/Terms";
@@ -10,12 +11,12 @@ import Privacy from "./legal/Privacy";
 import Cookies from "./legal/Cookies";
 
 const LEGAL_TABS = [
-  { id: "about", label: "About Us", shortLabel: "About" },
-  { id: "terms", label: "Terms of Service", shortLabel: "Terms" },
-  { id: "privacy", label: "Privacy Policy", shortLabel: "Privacy" },
-  { id: "cookies", label: "Cookie Policy", shortLabel: "Cookies" },
-  { id: "dmca", label: "DMCA Policy", shortLabel: "DMCA" },
-  { id: "2257", label: "2257 Compliance", shortLabel: "2257" }
+  { id: "about", label: "About Us", shortLabel: "About", charter: "Section 01 · Platform Overview" },
+  { id: "terms", label: "Terms of Service", shortLabel: "Terms", charter: "Section 02 · Terms & Charter" },
+  { id: "privacy", label: "Privacy Policy", shortLabel: "Privacy", charter: "Section 03 · Privacy & Data Protection" },
+  { id: "cookies", label: "Cookie Policy", shortLabel: "Cookies", charter: "Section 04 · Cookies & Storage" },
+  { id: "dmca", label: "DMCA Policy", shortLabel: "DMCA", charter: "Section 05 · Intellectual Property" },
+  { id: "2257", label: "2257 Compliance", shortLabel: "2257", charter: "Section 06 · 18 U.S.C. § 2257" }
 ];
 
 export default function LegalPages({ onBack, initialPage = "terms" }) {
@@ -104,23 +105,28 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
 
   return (
     <div ref={containerRef} className="legal-shell hide-scrollbar" style={containerStyle}>
-      {/* 🟢 TOP HEADER BAR */}
+      {/* 🟢 ATELIER TOP HEADER BAR */}
       <header style={headerStyle}>
         <div style={headerInnerStyle}>
           <button onClick={onBack} aria-label="Back" style={backBtnStyle}>
-            <ArrowLeft size={isDesktop ? 18 : 22} strokeWidth={2.4} color="#f4f4f5" />
+            <ArrowLeft size={isDesktop ? 18 : 22} strokeWidth={2.4} color="var(--atelier-ivory, #f2efe9)" />
             {isDesktop && (
-              <span style={{ fontSize: "14px", fontWeight: "600", color: "#f4f4f5" }}>
-                Back to Website
+              <span style={{ fontSize: "13.5px", fontWeight: "600", color: "var(--atelier-ivory, #f2efe9)" }}>
+                Back to Gallery
               </span>
             )}
           </button>
-          <span style={headerTitleStyle}>Legal Center</span>
-          <div style={{ width: isDesktop ? "120px" : "36px" }} />
+
+          <div style={headerBrandStyle}>
+            <AtelierCrest size={16} />
+            <span style={headerTitleStyle}>Legal Center</span>
+          </div>
+
+          <div style={{ width: isDesktop ? "128px" : "48px" }} />
         </div>
       </header>
 
-      {/* 🟢 SIMPLIFIED SLIDABLE NAVIGATION TABS (Look & Feel of Home.jsx) */}
+      {/* 🟢 SLIDABLE ATELIER NAVIGATION TABS */}
       <div style={navWrapperStyle}>
         <div style={navInnerStyle}>
           <nav 
@@ -140,10 +146,11 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
                 >
                   <span
                     style={{
-                      color: isActive ? "#f4f4f5" : "#a1a1aa",
+                      fontFamily: "var(--font-sans, 'Plus Jakarta Sans', sans-serif)",
+                      color: isActive ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
                       fontWeight: isActive ? "700" : "500",
                       fontSize: "13.5px",
-                      letterSpacing: "0.15px",
+                      letterSpacing: "0.01em",
                       transition: "color 0.25s ease, font-weight 0.2s ease",
                       display: "inline-block"
                     }}
@@ -154,7 +161,7 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
               );
             })}
 
-            {/* Sliding Rose Pill Indicator (Home.jsx signature style) */}
+            {/* Sliding Champagne Indicator Pill */}
             <div 
               style={{ 
                 ...indicatorStyle, 
@@ -168,55 +175,74 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
         </div>
       </div>
 
-      {/* 🟢 MAIN DOCUMENT VIEW (Unboxed, centered, free reading flow) */}
+      {/* 🟢 MAIN DOCUMENT VIEW (Atelier Editorial Layout) */}
       <div style={contentContainerStyle}>
         <main style={{
-          padding: isDesktop ? "36px 20px 60px" : "18px 16px 48px",
+          padding: isDesktop ? "40px 24px 72px" : "24px 18px 56px",
           width: "100%",
           boxSizing: "border-box"
         }}>
-          {/* Crisp Document Title & Date */}
-          <h1 style={{
-            fontSize: isDesktop ? "28px" : "22px",
-            fontWeight: "800",
-            color: "#f4f4f5",
-            margin: "0 0 6px 0",
-            letterSpacing: "-0.02em",
-            lineHeight: "1.25"
-          }}>
-            {activeTabDetails.label}
-          </h1>
-          <div style={{ fontSize: "13px", color: "#71717a", marginBottom: "24px" }}>
-            Last updated: February 2026
+          {/* Hero Header */}
+          <div style={heroHeaderStyle}>
+            <div style={charterSealStyle}>
+              <svg width="7" height="7" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M6 0.8L7.45 4.55L11.2 6L7.45 7.45L6 11.2L4.55 7.45L0.8 6L4.55 4.55L6 0.8Z" fill="#d1d5db" />
+              </svg>
+              <span>{activeTabDetails.charter}</span>
+            </div>
+
+            <h1 style={{
+              fontFamily: "inherit",
+              fontSize: isDesktop ? "32px" : "25px",
+              fontWeight: "700",
+              color: "#f4f4f5",
+              margin: "0 0 10px 0",
+              letterSpacing: "-0.025em",
+              lineHeight: "1.16"
+            }}>
+              {activeTabDetails.label}
+            </h1>
+
+            <div style={heroMetaStyle}>
+              <span>Last updated · February 2026</span>
+              <span style={{ color: "rgba(156, 163, 175, 0.55)" }}>&bull;</span>
+              <span>NaijaHomemade Charter</span>
+            </div>
+
+            <div style={heroRuleStyle} />
           </div>
 
-          {/* Clean Article Content */}
+          {/* Editorial Article Content */}
           <div className="legal-article-content selectable-text">
             {renderContent()}
           </div>
 
-          {/* Minimal Text Navigator (Next / Prev) */}
+          {/* Architectural Prev / Next Document Navigator */}
           <div style={bottomNavRowStyle}>
             {prevTab ? (
-              <button onClick={() => handleTabSelect(prevTab.id)} style={textNavBtnStyle}>
-                ← {prevTab.label}
+              <button onClick={() => handleTabSelect(prevTab.id)} className="legal-doc-nav-btn" style={docNavBtnStyle}>
+                <span style={docNavEyebrowStyle}>&larr; Previous Document</span>
+                <span style={docNavTitleStyle}>{prevTab.label}</span>
               </button>
             ) : <span />}
 
             {nextTab && (
-              <button onClick={() => handleTabSelect(nextTab.id)} style={textNavBtnStyle}>
-                {nextTab.label} →
+              <button onClick={() => handleTabSelect(nextTab.id)} className="legal-doc-nav-btn" style={{ ...docNavBtnStyle, alignItems: "flex-end", textAlign: "right" }}>
+                <span style={docNavEyebrowStyle}>Next Document &rarr;</span>
+                <span style={docNavTitleStyle}>{nextTab.label}</span>
               </button>
             )}
           </div>
 
-          {/* Unboxed Support Note */}
-          <p style={{ marginTop: "32px", fontSize: "12.5px", color: "#71717a", lineHeight: "1.6" }}>
-            Questions regarding our policies? Contact our compliance team at{" "}
-            <a href="mailto:legal@naijahomemade.com" style={{ color: "#f43f5e", textDecoration: "none" }}>
-              legal@naijahomemade.com
-            </a>
-          </p>
+          {/* Compliance Support Note */}
+          <div style={supportBannerStyle}>
+            <span>
+              Questions regarding our policies? Contact our compliance atelier at{" "}
+              <a href="mailto:legal@naijahomemade.com" style={supportLinkStyle}>
+                legal@naijahomemade.com
+              </a>
+            </span>
+          </div>
         </main>
       </div>
 
@@ -234,15 +260,21 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
         }
 
         .legal-article-content {
-          animation: legalFadeIn 0.2s ease-out;
+          animation: legalFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+          font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
         }
 
         @keyframes legalFadeIn {
-          from { opacity: 0; transform: translateY(4px); }
+          from { opacity: 0; transform: translateY(5px); }
           to { opacity: 1; transform: translateY(0); }
         }
 
-        /* Scoped normalization for clean reading */
+        .legal-doc-nav-btn:hover {
+          border-color: rgba(230, 213, 184, 0.32) !important;
+          background: #17171b !important;
+        }
+
+        /* Scoped normalization for Atelier Editorial reading */
         .legal-article-content > div {
           padding: 0 !important;
           margin: 0 !important;
@@ -259,27 +291,31 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
         }
 
         .legal-article-content h2 {
+          font-family: inherit !important;
           color: #f4f4f5 !important;
-          font-size: 19px !important;
+          font-size: 21px !important;
           font-weight: 700 !important;
-          letter-spacing: -0.01em !important;
-          margin-top: 32px !important;
-          margin-bottom: 12px !important;
-          padding-bottom: 0 !important;
+          letter-spacing: -0.02em !important;
+          margin-top: 36px !important;
+          margin-bottom: 14px !important;
+          padding-bottom: 6px !important;
           border-bottom: none !important;
         }
 
         .legal-article-content h3 {
+          font-family: inherit !important;
           color: #f4f4f5 !important;
-          font-size: 16px !important;
+          font-size: 15.5px !important;
           font-weight: 600 !important;
-          margin-top: 22px !important;
+          letter-spacing: -0.01em !important;
+          margin-top: 24px !important;
           margin-bottom: 8px !important;
         }
 
         .legal-article-content p {
-          color: #d4d4d8 !important;
-          line-height: 1.75 !important;
+          font-family: inherit !important;
+          color: #d1d5db !important;
+          line-height: 1.8 !important;
           font-size: 15px !important;
           margin-bottom: 16px !important;
         }
@@ -289,11 +325,28 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
           font-weight: 600 !important;
         }
 
+        .legal-article-content a {
+          color: #f3f4f6 !important;
+          text-decoration: underline !important;
+          text-decoration-color: rgba(243, 244, 246, 0.35) !important;
+          text-underline-offset: 3px !important;
+        }
+
+        .legal-article-content code {
+          font-family: var(--font-mono, ui-monospace, monospace) !important;
+          font-size: 13px !important;
+          color: #e5e7eb !important;
+          background: #16181e !important;
+          padding: 3px 8px !important;
+          border-radius: 9999px !important;
+          border: none !important;
+        }
+
         .legal-article-content ul, .legal-article-content ol {
-          color: #d4d4d8 !important;
+          color: var(--atelier-ink, #d6d3cc) !important;
           padding-left: 20px !important;
           margin-bottom: 18px !important;
-          line-height: 1.75 !important;
+          line-height: 1.8 !important;
           font-size: 15px !important;
         }
 
@@ -301,44 +354,64 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
           margin-bottom: 8px !important;
         }
 
+        .legal-article-content li::marker {
+          color: rgba(230, 213, 184, 0.72) !important;
+        }
+
         .legal-article-content hr {
           display: none !important;
         }
 
-        /* Free callouts from boxed backgrounds */
+        /* Seamless obsidian callout cards */
+        .legal-article-content .atelier-legal-callout,
         .legal-article-content div[style*="background: rgb(26, 26, 26)"],
-        .legal-article-content div[style*="background: #1a1a1a"] {
-          background: transparent !important;
+        .legal-article-content div[style*="background: #1a1a1a"],
+        .legal-article-content div[style*="border-left: 2px solid"] {
+          background: #111215 !important;
           border: none !important;
-          border-left: 2px solid rgba(255, 255, 255, 0.22) !important;
-          border-radius: 0 !important;
-          padding: 6px 0 6px 14px !important;
-          margin: 18px 0 !important;
-          box-shadow: none !important;
+          border-radius: 18px !important;
+          padding: 18px 20px !important;
+          margin: 22px 0 !important;
         }
 
-        /* Clean borderless tables */
+        .legal-article-content .atelier-legal-callout--alert {
+          background: linear-gradient(180deg, rgba(225, 29, 72, 0.08) 0%, #111215 100%) !important;
+        }
+
+        /* Gallery tables */
         .legal-article-content table {
           width: 100% !important;
           border-collapse: collapse !important;
+          background: #111215 !important;
           border: none !important;
-          margin: 16px 0 24px 0 !important;
+          border-radius: 18px !important;
+          overflow: hidden !important;
+          margin: 16px 0 26px 0 !important;
           font-size: 13.5px !important;
         }
 
         .legal-article-content th {
-          background: transparent !important;
+          background: #16181e !important;
           color: #f4f4f5 !important;
           font-weight: 600 !important;
-          padding: 8px 12px 10px 0 !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+          font-size: 12px !important;
+          letter-spacing: 0.04em !important;
+          text-transform: uppercase !important;
+          padding: 12px 14px !important;
+          border-bottom: none !important;
           text-align: left !important;
         }
 
         .legal-article-content td {
-          padding: 10px 12px 10px 0 !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
-          color: #d4d4d8 !important;
+          padding: 12px 14px !important;
+          border-bottom: none !important;
+          color: #d1d5db !important;
+        }
+
+        .legal-article-content td:first-child {
+          font-family: var(--font-mono, ui-monospace, monospace) !important;
+          font-size: 12.5px !important;
+          color: #f4f4f5 !important;
         }
 
         .legal-article-content tr:last-child td {
@@ -349,14 +422,14 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
   );
 }
 
-// 🖌 Centralized Clean Styles
+// 🖌 Centralized Atelier Styles
 const containerStyle = { 
   minHeight: "100vh", 
-  background: "var(--bg-color, #09090b)", 
-  color: "#d4d4d8", 
+  background: "var(--atelier-canvas, #09090b)", 
+  color: "var(--atelier-ink, #d6d3cc)", 
   position: "fixed", 
   inset: 0, 
-  zIndex: 1000500, 
+  zIndex: 2000350, 
   overflowY: "auto",
   overscrollBehaviorY: "contain"
 };
@@ -365,15 +438,15 @@ const headerStyle = {
   display: "flex", 
   alignItems: "center", 
   justifyContent: "center",
-  height: "48px",
+  height: "52px",
   padding: "0 14px", 
   boxSizing: "border-box",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.06)", 
+  borderBottom: "none", 
   position: "sticky", 
   top: 0, 
-  background: "rgba(9, 9, 11, 0.95)", 
-  backdropFilter: "blur(16px)", 
-  WebkitBackdropFilter: "blur(16px)",
+  background: "rgba(10, 11, 13, 0.92)", 
+  backdropFilter: "blur(18px)", 
+  WebkitBackdropFilter: "blur(18px)",
   zIndex: 40,
   width: "100%"
 };
@@ -395,27 +468,35 @@ const backBtnStyle = {
   display: "inline-flex", 
   alignItems: "center", 
   gap: "8px",
-  height: "36px", 
+  minWidth: "48px",
+  minHeight: "48px",
   padding: "0 4px",
   WebkitTapHighlightColor: "transparent"
 };
 
+const headerBrandStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "8px"
+};
+
 const headerTitleStyle = {
-  fontSize: "15px",
+  fontFamily: "inherit",
+  fontSize: "18px",
   fontWeight: "700",
   color: "#f4f4f5",
-  letterSpacing: "-0.01em"
+  letterSpacing: "-0.02em"
 };
 
 const navWrapperStyle = {
   position: "sticky",
-  top: "48px",
+  top: "52px",
   zIndex: 35,
   width: "100%",
-  background: "rgba(9, 9, 11, 0.95)",
-  backdropFilter: "blur(16px)",
-  WebkitBackdropFilter: "blur(16px)",
-  borderBottom: "1px solid var(--border-color, rgba(255, 255, 255, 0.08))"
+  background: "rgba(10, 11, 13, 0.92)",
+  backdropFilter: "blur(18px)",
+  WebkitBackdropFilter: "blur(18px)",
+  borderBottom: "none"
 };
 
 const navInnerStyle = {
@@ -442,7 +523,7 @@ const navStyle = {
 
 const tabButtonStyle = { 
   flexShrink: 0, 
-  padding: "12px 14px 11px 14px", 
+  padding: "13px 14px 12px 14px", 
   background: "none", 
   border: "none", 
   display: "inline-flex", 
@@ -466,10 +547,10 @@ const indicatorStyle = {
 };
 
 const indicatorPillStyle = { 
-  width: "22px", 
-  height: "3px", 
-  borderRadius: "3px", 
-  background: "var(--primary-color, #e11d48)" 
+  width: "26px", 
+  height: "2.5px", 
+  borderRadius: "9999px", 
+  background: "#f3f4f6"
 };
 
 const contentContainerStyle = { 
@@ -479,23 +560,100 @@ const contentContainerStyle = {
   boxSizing: "border-box"
 };
 
-const bottomNavRowStyle = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "16px",
-  marginTop: "48px",
-  paddingTop: "20px",
-  borderTop: "1px solid rgba(255, 255, 255, 0.06)"
+const heroHeaderStyle = {
+  marginBottom: "28px"
 };
 
-const textNavBtnStyle = {
-  background: "transparent",
+const charterSealStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "5px 12px",
+  borderRadius: "9999px",
+  background: "#16181e",
   border: "none",
-  color: "#f4f4f5",
-  fontSize: "14px",
+  color: "#e5e7eb",
+  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+  fontSize: "9.5px",
   fontWeight: "600",
+  letterSpacing: "0.14em",
+  textTransform: "uppercase",
+  marginBottom: "14px"
+};
+
+const heroMetaStyle = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "8px",
+  fontSize: "12.5px",
+  color: "#9ca3af",
+  fontWeight: "500",
+  marginBottom: "20px"
+};
+
+const heroRuleStyle = {
+  height: "0px",
+  width: "100%",
+  background: "transparent"
+};
+
+const bottomNavRowStyle = {
+  display: "grid",
+  gridTemplateColumns: "1fr 1fr",
+  alignItems: "stretch",
+  gap: "12px",
+  marginTop: "48px",
+  paddingTop: "12px",
+  borderTop: "none"
+};
+
+const docNavBtnStyle = {
+  background: "#111215",
+  border: "none",
+  borderRadius: "20px",
+  color: "#f4f4f5",
   cursor: "pointer",
-  padding: "8px 0",
-  transition: "opacity 0.15s ease"
+  padding: "14px 16px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  textAlign: "left",
+  gap: "4px",
+  minWidth: 0,
+  transition: "background 0.2s ease"
+};
+
+const docNavEyebrowStyle = {
+  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+  fontSize: "10px",
+  letterSpacing: "0.1em",
+  textTransform: "uppercase",
+  color: "#9ca3af"
+};
+
+const docNavTitleStyle = {
+  fontFamily: "inherit",
+  fontSize: "15.5px",
+  fontWeight: "700",
+  color: "#f4f4f5"
+};
+
+const supportBannerStyle = {
+  marginTop: "28px",
+  padding: "16px 18px",
+  borderRadius: "20px",
+  background: "#111215",
+  border: "none",
+  fontSize: "12.5px",
+  color: "#9ca3af",
+  lineHeight: "1.65"
+};
+
+const supportLinkStyle = {
+  color: "#f3f4f6",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(243, 244, 246, 0.38)",
+  textUnderlineOffset: "3px",
+  fontWeight: "600"
 };

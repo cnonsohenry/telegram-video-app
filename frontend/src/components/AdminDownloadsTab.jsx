@@ -7,8 +7,9 @@ import {
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { CF, cfStyles, cfBadgeStyle, CfStatusPill, cfCategoryBadgeStyle } from "./adminTheme";
+import AdminExportModal from "./AdminExportModal";
 
-export default function AdminDownloadsTab({ overviewStats }) {
+export default function AdminDownloadsTab({ overviewStats, onOpenExport }) {
   const [downloads, setDownloads] = useState([]);
   const [stats, setStats] = useState(null);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 });
@@ -25,6 +26,7 @@ export default function AdminDownloadsTab({ overviewStats }) {
   // Detail Modal & Copy State
   const [selectedItem, setSelectedItem] = useState(null);
   const [copiedIp, setCopiedIp] = useState(null);
+  const [localExportOpen, setLocalExportOpen] = useState(false);
 
   // Fetch download intelligence
   const fetchDownloads = async () => {
@@ -106,42 +108,24 @@ export default function AdminDownloadsTab({ overviewStats }) {
     return new Date(dateStr).toLocaleDateString();
   };
 
-  // Export current list to CSV
-  const handleExportCSV = () => {
-    if (!downloads || downloads.length === 0) {
-      showToast("No downloads data to export", "info");
-      return;
+  // Enterprise Export trigger (passes active filters & current view rows to unified Export Suite)
+  const handleTriggerExport = () => {
+    const exportCfg = {
+      dataset: "downloads",
+      filters: {
+        search: searchTerm.trim(),
+        category: categoryFilter,
+        timeframe: timeframeFilter,
+        device: deviceFilter
+      },
+      currentViewRows: downloads,
+      totalMatchingCount: pagination.total
+    };
+    if (onOpenExport) {
+      onOpenExport(exportCfg);
+    } else {
+      setLocalExportOpen(true);
     }
-
-    const headers = ["Download ID", "Username", "Email", "Role", "Video ID", "Message ID", "Category", "Creator", "Country", "City", "IP Address", "Device", "OS", "Browser", "Watermarked", "Downloaded At UTC"];
-    const rows = downloads.map(d => [
-      d.id,
-      `"${(d.username || "").replace(/"/g, '""')}"`,
-      `"${(d.user_email || "").replace(/"/g, '""')}"`,
-      d.user_role || "user",
-      d.video_id || "",
-      `"${(d.video_message_id || "").replace(/"/g, '""')}"`,
-      d.video_category || "",
-      `"${(d.uploader_username || "").replace(/"/g, '""')}"`,
-      `"${(d.country_name || "").replace(/"/g, '""')}"`,
-      `"${(d.city || "").replace(/"/g, '""')}"`,
-      d.ip_address || "",
-      d.device_type || "",
-      d.os || "",
-      d.browser || "",
-      d.is_watermarked ? "Yes" : "No",
-      new Date(d.downloaded_at).toISOString()
-    ]);
-
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `naijahomemade_downloads_audit_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast("CSV exported successfully", "success");
   };
 
   const categories = ["all", "baddies", "premium", "knacks", "hotties", "amateurs", "college", "shots"];
@@ -151,7 +135,7 @@ export default function AdminDownloadsTab({ overviewStats }) {
       {/* Header Section */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "16px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <div style={{ width: "32px", height: "32px", borderRadius: "6px", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ width: "34px", height: "34px", borderRadius: "10px", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
             <Download size={16} color={CF.accent} />
           </div>
           <div>
@@ -176,15 +160,33 @@ export default function AdminDownloadsTab({ overviewStats }) {
           </button>
 
           <button
-            onClick={handleExportCSV}
+            onClick={handleTriggerExport}
             style={{ ...cfStyles.btnPrimary, padding: "7px 12px" }}
-            title="Export filtered records to CSV"
+            title="Open Enterprise Export Suite for Download Audit"
           >
             <FileDown size={13} />
-            <span>Export CSV</span>
+            <span>Export</span>
           </button>
         </div>
       </div>
+
+      {!onOpenExport && localExportOpen && (
+        <AdminExportModal
+          open={localExportOpen}
+          onClose={() => setLocalExportOpen(false)}
+          initialDataset="downloads"
+          context={{
+            filters: {
+              search: searchTerm.trim(),
+              category: categoryFilter,
+              timeframe: timeframeFilter,
+              device: deviceFilter
+            },
+            currentViewRows: downloads,
+            totalMatchingCount: pagination.total
+          }}
+        />
+      )}
 
       {/* KPI Summary Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
@@ -399,6 +401,7 @@ export default function AdminDownloadsTab({ overviewStats }) {
             <option value="today">Past 24 Hours</option>
             <option value="7d">Past 7 Days</option>
             <option value="30d">Past 30 Days</option>
+            <option value="365d">Past Year (365d)</option>
           </select>
         </div>
 
@@ -752,7 +755,7 @@ export default function AdminDownloadsTab({ overviewStats }) {
   );
 }
 
-// Enterprise Cloudflare Dark Styles
+// Fluid/Flow Calm Enterprise Dark Styles
 const cardStyle = cfStyles.card;
 
 const actionBtnStyle = cfStyles.btnSecondary;
@@ -760,11 +763,12 @@ const actionBtnStyle = cfStyles.btnSecondary;
 const kpiCardStyle = {
   background: CF.bgSurface,
   border: `1px solid ${CF.borderSubtle}`,
-  borderRadius: "6px",
-  padding: "16px 18px",
+  borderRadius: "16px",
+  padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
-  gap: "6px"
+  gap: "6px",
+  transition: `border-color 0.2s ${CF.ease}`
 };
 
 const kpiLabelStyle = {
@@ -792,12 +796,12 @@ const topVideoRowStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "8px 10px",
-  borderRadius: "6px",
+  padding: "9px 12px",
+  borderRadius: "12px",
   background: CF.bgElevated,
   border: `1px solid ${CF.borderSubtle}`,
   cursor: "pointer",
-  transition: "border-color 0.12s ease"
+  transition: `all 0.18s ${CF.ease}`
 };
 
 const rankBadgeStyle = {
@@ -809,11 +813,11 @@ const rankBadgeStyle = {
 };
 
 const thumbBoxStyle = {
-  width: "32px",
-  height: "32px",
-  borderRadius: "4px",
+  width: "34px",
+  height: "34px",
+  borderRadius: "8px",
   background: CF.bgCanvas,
-  border: `1px solid ${CF.borderStrong}`,
+  border: `1px solid ${CF.borderSubtle}`,
   display: "flex",
   alignItems: "center",
   justifyContent: "center"
@@ -826,8 +830,8 @@ const downloadCountBadgeStyle = {
   background: CF.accentBg,
   border: `1px solid ${CF.accentBorder}`,
   color: CF.accent,
-  padding: "3px 8px",
-  borderRadius: "4px",
+  padding: "3px 10px",
+  borderRadius: "9999px",
   fontSize: "11px",
   fontWeight: "600",
   fontFamily: CF.mono
@@ -838,25 +842,25 @@ const devicePillStyle = {
   alignItems: "center",
   gap: "6px",
   background: CF.bgElevated,
-  padding: "5px 10px",
-  borderRadius: "6px",
+  padding: "6px 12px",
+  borderRadius: "9999px",
   border: `1px solid ${CF.borderSubtle}`
 };
 
 const progressTrackStyle = {
-  height: "5px",
+  height: "6px",
   width: "100%",
   background: CF.bgCanvas,
   border: `1px solid ${CF.borderSubtle}`,
-  borderRadius: "3px",
+  borderRadius: "9999px",
   overflow: "hidden"
 };
 
 const progressFillStyle = {
   height: "100%",
   background: CF.accent,
-  borderRadius: "2px",
-  transition: "width 0.3s ease"
+  borderRadius: "9999px",
+  transition: `width 0.35s ${CF.ease}`
 };
 
 const filterContainerStyle = {
@@ -866,8 +870,8 @@ const filterContainerStyle = {
   flexWrap: "wrap",
   background: CF.bgSurface,
   border: `1px solid ${CF.borderSubtle}`,
-  borderRadius: "6px",
-  padding: "12px 16px"
+  borderRadius: "16px",
+  padding: "14px 18px"
 };
 
 const searchBoxStyle = {
@@ -875,11 +879,12 @@ const searchBoxStyle = {
   alignItems: "center",
   gap: "8px",
   background: CF.bgElevated,
-  border: `1px solid ${CF.borderStrong}`,
-  borderRadius: "6px",
-  padding: "6px 10px",
+  border: `1px solid ${CF.borderSubtle}`,
+  borderRadius: "9999px",
+  padding: "7px 14px",
   flex: 1,
-  minWidth: "240px"
+  minWidth: "240px",
+  transition: `all 0.18s ${CF.ease}`
 };
 
 const inputStyle = {
@@ -906,7 +911,7 @@ const tdStyle = cfStyles.td;
 
 const inspectBtnStyle = {
   ...cfStyles.btnSecondary,
-  padding: "4px 9px",
+  padding: "5px 12px",
   fontSize: "11px"
 };
 
@@ -925,8 +930,8 @@ const closeBtnStyle = cfStyles.iconBtn;
 const modalSectionStyle = {
   background: CF.bgElevated,
   border: `1px solid ${CF.borderSubtle}`,
-  borderRadius: "6px",
-  padding: "12px 14px",
+  borderRadius: "14px",
+  padding: "14px 16px",
   display: "flex",
   flexDirection: "column",
   gap: "6px"
@@ -962,10 +967,10 @@ const modalFieldValueStyle = {
 
 const uaBoxStyle = {
   marginTop: "4px",
-  padding: "8px 10px",
+  padding: "10px 12px",
   background: CF.bgCanvas,
   border: `1px solid ${CF.borderSubtle}`,
-  borderRadius: "6px",
+  borderRadius: "10px",
   fontSize: "11px",
   color: CF.textSecondary,
   fontFamily: CF.mono,

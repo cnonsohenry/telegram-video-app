@@ -6,6 +6,7 @@ import express from "express";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { authenticateToken } from "./auth.js";
+import { mergeViewerActivityToUser } from "./behaviorAnalytics.js";
 
 const DEFAULT_TRENDS = [
   { category: "Entertainment · Trending", topic: "#NaijaKnacks", posts: "Trending now", catId: "knacks" },
@@ -471,7 +472,21 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
       whereClause += " AND viewer_id = $2";
     }
 
-    const [r, likedRes, savedRes, repostedRes] = await Promise.all([
+    const premiumMsgIds = [];
+    const premiumGroupSet = new Set();
+    if (viewer.userId) {
+      for (const v of videos) {
+        const isPrem = String(v.category || "").toLowerCase().trim() === "premium" || Boolean(v.is_premium);
+        if (!isPrem) continue;
+        if (v.message_id) premiumMsgIds.push(String(v.message_id));
+        if (v.media_group_id && v.media_group_id !== "none") {
+          premiumGroupSet.add(String(v.media_group_id));
+        }
+      }
+    }
+    const premiumGroupIds = Array.from(premiumGroupSet);
+
+    const [r, likedRes, savedRes, repostedRes, unlockedRes] = await Promise.all([
       pool.query(
         `SELECT message_id, last_position_seconds, completion_rate, completed, duration_seconds
          FROM watch_history
@@ -487,6 +502,17 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
         : Promise.resolve({ rows: [] }),
       viewer.userId
         ? pool.query("SELECT message_id FROM reposts WHERE user_id = $1 AND message_id = ANY($2::TEXT[])", [viewer.userId, msgIds]).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      viewer.userId && (premiumMsgIds.length > 0 || premiumGroupIds.length > 0)
+        ? pool.query(
+            `SELECT message_id, media_group_id FROM premium_video_unlocks
+             WHERE user_id = $1
+               AND (
+                 (cardinality($2::TEXT[]) > 0 AND message_id = ANY($2::TEXT[]))
+                 OR (cardinality($3::TEXT[]) > 0 AND media_group_id = ANY($3::TEXT[]))
+               )`,
+            [viewer.userId, premiumMsgIds, premiumGroupIds]
+          ).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] })
     ]);
 
@@ -499,9 +525,16 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
     const likedSet = new Set(likedRes.rows.map((row) => String(row.message_id)));
     const savedSet = new Set(savedRes.rows.map((row) => String(row.message_id)));
     const repostedSet = new Set(repostedRes.rows.map((row) => String(row.message_id)));
+    const unlockedMsgSet = new Set(unlockedRes.rows.map((row) => String(row.message_id)));
+    const unlockedGroupSet = new Set(
+      unlockedRes.rows
+        .map((row) => (row.media_group_id && row.media_group_id !== "none" ? String(row.media_group_id) : null))
+        .filter(Boolean)
+    );
 
     return videos.map((v) => {
       const msgKey = String(v.message_id || "");
+      const groupKey = v.media_group_id && v.media_group_id !== "none" ? String(v.media_group_id) : null;
       const w = watchByMsg.get(msgKey);
       const next = { ...v };
       if (w) {
@@ -514,6 +547,9 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
         if (next.is_liked === undefined) next.is_liked = likedSet.has(msgKey);
         if (next.is_saved === undefined) next.is_saved = savedSet.has(msgKey);
         if (next.is_reposted === undefined) next.is_reposted = repostedSet.has(msgKey);
+        if (unlockedMsgSet.has(msgKey) || (groupKey && unlockedGroupSet.has(groupKey))) {
+          next.is_unlocked = true;
+        }
       }
       return next;
     });
@@ -1270,6 +1306,8 @@ export function createPersonalizationRouter({ pool, jwtSecret, mapVideoToRespons
       await pool.query("DELETE FROM user_negative_feedback WHERE viewer_id = $1 AND user_id IS NULL", [viewerId]);
 
       await pool.query("UPDATE search_history SET user_id = $1 WHERE viewer_id = $2 AND user_id IS NULL", [userId, viewerId]);
+
+      await mergeViewerActivityToUser(pool, { userId, viewerId });
 
       invalidateForYouCacheForViewer({ userId, viewerId });
       return res.json({ success: true });

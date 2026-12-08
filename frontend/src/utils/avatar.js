@@ -153,6 +153,13 @@ export function isCustomAvatar(url) {
  * or gracefully returns the Telegram/TikTok style dynamic initial SVG Data URI.
  */
 export function resolveAvatar(avatarUrl, nameOrUser, identifier) {
+  if (avatarUrl && typeof avatarUrl === "object") {
+    const obj = avatarUrl;
+    const nestedUrl = obj.avatar_url || obj.avatarUrl || "";
+    const nestedName = nameOrUser || obj.display_name || obj.displayName || obj.username || obj.name || "user";
+    const nestedId = identifier || obj.id || obj.user_id || obj.username || nestedName;
+    return resolveAvatar(nestedUrl, nestedName, nestedId);
+  }
   const targetId = identifier || 
     (typeof nameOrUser === "object" ? (nameOrUser.id || nameOrUser.user_id || nameOrUser.username) : nameOrUser) || 
     "user";

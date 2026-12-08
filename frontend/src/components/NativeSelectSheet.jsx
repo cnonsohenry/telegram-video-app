@@ -77,10 +77,10 @@ export default function NativeSelectSheet({
               position: "fixed",
               inset: 0,
               height: "100dvh",
-              zIndex: 1000395,
-              backgroundColor: "rgba(0, 0, 0, 0.72)",
-              backdropFilter: "blur(8px)",
-              WebkitBackdropFilter: "blur(8px)",
+              zIndex: 2000230,
+              backgroundColor: "rgba(0, 0, 0, 0.34)",
+              backdropFilter: "none",
+              WebkitBackdropFilter: "none",
               display: "flex",
               alignItems: isDesktop ? "center" : "flex-end",
               justifyContent: "center",
@@ -97,14 +97,16 @@ export default function NativeSelectSheet({
                 width: "100%",
                 maxWidth: isDesktop ? "400px" : "560px",
                 maxHeight: "75dvh",
-                backgroundColor: "#18181b",
-                borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
+                backgroundColor: "#0e0f13",
+                border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+                borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
+                borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
                 padding: isDesktop
                   ? "20px"
                   : "10px 18px calc(22px + env(safe-area-inset-bottom)) 18px",
                 boxShadow: isDesktop
-                  ? "0 24px 64px rgba(0, 0, 0, 0.85)"
-                  : "0 -10px 40px rgba(0, 0, 0, 0.85)",
+                  ? "0 12px 34px rgba(0, 0, 0, 0.34)"
+                  : "0 -6px 24px rgba(0, 0, 0, 0.28)",
                 display: "flex",
                 flexDirection: "column",
                 color: "#f4f4f5",
@@ -114,7 +116,7 @@ export default function NativeSelectSheet({
             >
               {!isDesktop && (
                 <div style={{ display: "flex", justifyContent: "center", paddingBottom: "10px" }}>
-                  <div style={{ width: "36px", height: "4px", borderRadius: "2px", backgroundColor: "#3f3f46" }} />
+                  <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.18)" }} />
                 </div>
               )}
 
@@ -127,7 +129,14 @@ export default function NativeSelectSheet({
                   flexShrink: 0
                 }}
               >
-                <h3 style={{ margin: 0, fontSize: "16.5px", fontWeight: "800", color: "#f4f4f5" }}>
+                <h3 style={{
+                  margin: 0,
+                  fontFamily: "inherit",
+                  fontSize: "17px",
+                  fontWeight: "700",
+                  letterSpacing: "-0.02em",
+                  color: "#f4f4f5"
+                }}>
                   {title || label || "Select"}
                 </h3>
                 <button
@@ -135,19 +144,19 @@ export default function NativeSelectSheet({
                   onClick={handleSafeClose}
                   aria-label="Close"
                   style={{
-                    background: "#27272a",
+                    background: "#16181e",
                     border: "none",
-                    width: "30px",
-                    height: "30px",
+                    width: "36px",
+                    height: "36px",
                     borderRadius: "50%",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    color: "#a1a1aa",
+                    color: "#9ca3af",
                     cursor: "pointer"
                   }}
                 >
-                  <X size={16} />
+                  <X size={16} strokeWidth={1.8} />
                 </button>
               </div>
 
@@ -156,10 +165,11 @@ export default function NativeSelectSheet({
                   flex: 1,
                   minHeight: 0,
                   overflowY: "auto",
+                  WebkitOverflowScrolling: "touch",
                   overscrollBehaviorY: "contain",
                   display: "flex",
                   flexDirection: "column",
-                  gap: "6px"
+                  gap: "8px"
                 }}
               >
                 {normalizedOptions.map((opt) => {
@@ -177,19 +187,19 @@ export default function NativeSelectSheet({
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
-                        padding: "13px 14px",
-                        borderRadius: "14px",
+                        padding: "13px 16px",
+                        borderRadius: "9999px",
                         border: "none",
-                        backgroundColor: isSelected ? "rgba(225, 29, 72, 0.14)" : "#27272a",
-                        color: isSelected ? "#f43f5e" : "#f4f4f5",
+                        backgroundColor: isSelected ? "#1d212b" : "#16181e",
+                        color: isSelected ? "#ffffff" : "#e5e7eb",
                         fontSize: "14.5px",
-                        fontWeight: isSelected ? "700" : "600",
+                        fontWeight: isSelected ? "700" : "500",
                         cursor: "pointer",
                         textAlign: "left"
                       }}
                     >
                       <span>{opt.label}</span>
-                      {isSelected && <Check size={17} color="#f43f5e" strokeWidth={2.5} />}
+                      {isSelected && <Check size={16} color="#f3f4f6" strokeWidth={2.1} />}
                     </button>
                   );
                 })}

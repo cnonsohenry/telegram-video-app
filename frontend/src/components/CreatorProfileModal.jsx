@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { 
-  ArrowLeft, Share2, Heart, Lock, Grid3X3, Repeat2,
+  ArrowLeft, Heart, Lock, Grid3X3, Repeat2,
   MapPin, Globe, Sparkles, Send, Play, Loader2,
-  Film, Link2, ChevronDown, Plus, UserPlus, X
+  Film, Link2, Check, ChevronDown, Plus, UserPlus, X, Gift, MoreHorizontal
 } from "lucide-react";
+import { FaTelegram, FaWhatsapp, FaXTwitter } from "react-icons/fa6";
+import { AtelierShareGlyph } from "./AtelierIdentity";
+import { getNextOverlayZIndex } from "../utils/zIndex";
 import { APP_CONFIG } from "../config";
 import VideoCard from "./VideoCard";
 import FeedPost from "./FeedPost";
@@ -15,16 +18,24 @@ import CreatorSubscribeModal from "./CreatorSubscribeModal";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import StoryHighlightsTray from "./StoryHighlightsTray";
+import StoryComposerModal from "./StoryComposerModal";
 import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 import FollowListModal from "./FollowListModal";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
 import DesktopRightSidebar from "./DesktopRightSidebar";
 import PullToRefresh from "./PullToRefresh";
-import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet } from "../utils/toast";
+import { StarMark } from "./StarEmblems";
+import { promptLogin, showToast, promptEmailVerification, showConfirm, openShareSheet, copyToClipboard } from "../utils/toast";
+import { buildExternalShareTargets } from "../utils/shareChannels";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { formatStars, getPremiumVideoUnlockStars, openPremiumUnlockModal } from "../utils/stars";
+import { isUserSubscribedToCreator } from "../utils/subscription";
+import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks } from "../utils/bioLinks";
+import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 import useModalHistory from "../hooks/useModalHistory";
 import { useScrollLock } from "../utils/scrollLock";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { 
   getCachedCreator, 
   setCachedCreator, 
@@ -34,32 +45,18 @@ import {
   getGlobalFollow, 
   setGlobalFollow 
 } from "../utils/creatorProfileCache";
+import { trackEvent } from "../utils/behaviorTracker";
+import { navigateSpa } from "../utils/viewer";
 
-const renderBioWithLinks = (bioText) => {
-  if (!bioText || typeof bioText !== "string") return null;
-  const parts = bioText.split(/(https?:\/\/[^\s]+)/gi);
-  return parts.map((part, idx) => {
-    if (/^https?:\/\//i.test(part)) {
-      return (
-        <a
-          key={idx}
-          href={part}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            color: "#38bdf8",
-            textDecoration: "none",
-            fontWeight: "600",
-            wordBreak: "break-all"
-          }}
-        >
-          {part}
-        </a>
-      );
-    }
-    return part;
-  });
+const navigateFromCreatorDesktop = (detail, fallbackUrl, onFallbackClose) => {
+  if (typeof window !== "undefined" && window.__nhmSpaTabHandlerActive) {
+    navigateSpa(detail, fallbackUrl);
+    return;
+  }
+  onFallbackClose?.();
+  if (typeof window !== "undefined") {
+    window.location.href = fallbackUrl;
+  }
 };
 
 export default function CreatorProfileModal({ 
@@ -71,6 +68,7 @@ export default function CreatorProfileModal({
   setShowPaywall,
   onSubscriptionUpdated,
   onCommentClick,
+  isCoveredByOverlay = false,
   zIndex
 }) {
   const normalizedTarget = String(creatorUsername || "").toLowerCase().replace(/^@/, "").trim();
@@ -99,19 +97,68 @@ export default function CreatorProfileModal({
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [showTipModal, setShowTipModal] = useState(false);
   const [showSubscribeModal, setShowSubscribeModal] = useState(false);
+  const [subOverlayZIndex, setSubOverlayZIndex] = useState(() => getNextOverlayZIndex());
+
+  useEffect(() => {
+    if (showSubscribeModal) {
+      setSubOverlayZIndex(getNextOverlayZIndex());
+    }
+  }, [showSubscribeModal]);
 
   const handleOpenTipModal = () => {
     if (!currentUser) return promptLogin("tip");
     if (!currentUser.email_verified && currentUser.role !== "admin") {
       return promptEmailVerification({ reason: "tip", email: currentUser.email });
     }
+    setSubOverlayZIndex(getNextOverlayZIndex());
     setShowTipModal(true);
   };
   const [showDiscoverCreators, setShowDiscoverCreators] = useState(() => Boolean(initialCache?.showDiscoverCreators));
+  const [activeGroup, setActiveGroup] = useState(null);
+  const activeGroupRef = useRef(null);
+  const albumPreScrollRef = useRef(0);
+  const isOwnerRef = useRef(false);
+  useEffect(() => {
+    activeGroupRef.current = activeGroup;
+  }, [activeGroup]);
+  useEffect(() => {
+    isOwnerRef.current = Boolean(creatorData?.is_owner);
+  }, [creatorData?.is_owner]);
+  const handleCloseGroup = useCallback(() => {
+    if (!activeGroupRef.current) return;
+    setActiveGroup(null);
+    activeGroupRef.current = null;
+    if (window.history.state?.creatorAlbumOpen) {
+      window.history.back();
+    }
+    const prevY = albumPreScrollRef.current || 0;
+    requestAnimationFrame(() => {
+      const el = isDesktopRef.current ? desktopScrollRef.current : mobileScrollRef.current;
+      if (el) el.scrollTop = prevY;
+    });
+  }, []);
+  useEffect(() => {
+    const onAlbumPopState = (e) => {
+      const st = e.state || window.history.state || {};
+      if (!st.creatorAlbumOpen && activeGroupRef.current && !st.videoPlayer && !st.storyPlayer) {
+        setActiveGroup(null);
+        activeGroupRef.current = null;
+        const prevY = albumPreScrollRef.current || 0;
+        requestAnimationFrame(() => {
+          const el = isDesktopRef.current ? desktopScrollRef.current : mobileScrollRef.current;
+          if (el) el.scrollTop = prevY;
+        });
+      }
+    };
+    window.addEventListener("popstate", onAlbumPopState);
+    return () => window.removeEventListener("popstate", onAlbumPopState);
+  }, []);
   const [optionsVideo, setOptionsVideo] = useState(null);
   const [reportedVideo, setReportedVideo] = useState(null);
   const [showAvatarPreview, setShowAvatarPreview] = useState(false);
+  const [avatarShareCopied, setAvatarShareCopied] = useState(false);
   const [previewImgMeta, setPreviewImgMeta] = useState({ width: 0, height: 0, isSvg: false });
+  const avatarLightboxRef = useRef(null);
   useScrollLock(true);
   const handleCloseAvatarPreview = useModalHistory(showAvatarPreview, () => setShowAvatarPreview(false), "avatarPreview");
   const mobileScrollRef = useRef(null);
@@ -121,7 +168,9 @@ export default function CreatorProfileModal({
   const isSwitchingTargetRef = useRef(false);
   const [showScrolledHeader, setShowScrolledHeader] = useState(() => getCreatorScroll(normalizedTarget) > 105);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
-  const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview);
+  const [showStoryComposer, setShowStoryComposer] = useState(false);
+  const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview || showStoryComposer);
+  const isMediaPaused = Boolean(isAnyModalOpen || isCoveredByOverlay);
   const [tabVideos, setTabVideos] = useState(() => initialCache?.tabVideos || {
     posts: initialCache?.videos || [],
     reposts: [],
@@ -154,6 +203,52 @@ export default function CreatorProfileModal({
   });
 
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
+  useSmoothWheelScroll(desktopScrollRef, { enabled: Boolean(isDesktop && !showAvatarPreview) });
+
+  useEffect(() => {
+    if (!showAvatarPreview) return undefined;
+    const el = avatarLightboxRef.current;
+    if (!el) return undefined;
+    const blockScroll = (ev) => {
+      ev.preventDefault();
+    };
+    el.addEventListener("touchmove", blockScroll, { passive: false });
+    el.addEventListener("wheel", blockScroll, { passive: false });
+    return () => {
+      el.removeEventListener("touchmove", blockScroll);
+      el.removeEventListener("wheel", blockScroll);
+    };
+  }, [showAvatarPreview]);
+  const actionRowRef = useRef(null);
+  const secondActionBtnRef = useRef(null);
+
+  useEffect(() => {
+    const targetUname = String(creatorData?.username || creatorUsername || "").replace(/^@/, "").toLowerCase();
+    if (!targetUname) return;
+    const onHlUpdate = (e) => {
+      const evUname = String(e?.detail?.username || targetUname).replace(/^@/, "").toLowerCase();
+      if (evUname !== targetUname) return;
+      if (e?.detail?.highlight && (e.detail.action === "created" || e.detail.action === "updated")) {
+        const hl = e.detail.highlight;
+        setHighlights((prev) => [hl, ...prev.filter((h) => h.id !== hl.id && !h.is_auto)]);
+      } else if (e?.detail?.action === "deleted" && e?.detail?.deletedId) {
+        setHighlights((prev) => prev.filter((h) => h.id !== e.detail.deletedId));
+      } else {
+        const token = localStorage.getItem("token");
+        fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(targetUname)}/highlights`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (Array.isArray(d?.highlights)) setHighlights(d.highlights);
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener("highlightsUpdated", onHlUpdate);
+    return () => window.removeEventListener("highlightsUpdated", onHlUpdate);
+  }, [creatorData?.username, creatorUsername]);
+  const [bioMaxWidth, setBioMaxWidth] = useState(null);
 
   useEffect(() => {
     const handleResize = () => setIsDesktop(window.innerWidth > 1024);
@@ -176,6 +271,8 @@ export default function CreatorProfileModal({
   }, [isAnyModalOpen, onClose, showAvatarPreview, handleCloseAvatarPreview]);
 
   const handleAvatarTap = useCallback(() => {
+    setAvatarShareCopied(false);
+    setSubOverlayZIndex(getNextOverlayZIndex());
     setPreviewImgMeta({ width: 0, height: 0, isSvg: false });
     setShowAvatarPreview(true);
   }, []);
@@ -185,6 +282,7 @@ export default function CreatorProfileModal({
       ? (desktopScrollRef.current?.scrollTop || 0)
       : (mobileScrollRef.current?.scrollTop || 0);
     saveCreatorScroll(normalizedTarget, curScroll);
+    setSubOverlayZIndex(getNextOverlayZIndex());
     followListTabRef.current = tab;
     setFollowListTab(tab);
     const currentState = window.history.state || {};
@@ -249,8 +347,19 @@ export default function CreatorProfileModal({
       syncFollowListFromHistory(e.state || {});
     };
 
+    const handleNavigateTab = () => {
+      followListTabRef.current = null;
+      setFollowListTab(null);
+      activeGroupRef.current = null;
+      setActiveGroup(null);
+    };
+
     window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
+    window.addEventListener("navigateToTab", handleNavigateTab);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("navigateToTab", handleNavigateTab);
+    };
   }, [normalizedTarget]);
 
   const fetchTabVideos = useCallback(async (targetTab, targetPage = 1, isAppend = false) => {
@@ -261,12 +370,14 @@ export default function CreatorProfileModal({
       const headers = {};
       if (token) headers.Authorization = `Bearer ${token}`;
 
+      const batchLimit = isDesktop ? 24 : 18;
       const res = await fetch(
-        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(cleanUsername)}/videos?tab=${targetTab}&page=${targetPage}&limit=12`,
+        `${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(cleanUsername)}/videos?tab=${targetTab}&page=${targetPage}&limit=${batchLimit}`,
         { headers }
       );
       const data = await res.json();
       if (data?.videos) {
+        warmGalleryThumbnails(data.videos, { limit: batchLimit });
         setTabVideos(prev => {
           const prevList = isAppend ? (prev[targetTab] || []) : [];
           const map = new Map();
@@ -300,7 +411,7 @@ export default function CreatorProfileModal({
     } finally {
       setTabLoading(prev => ({ ...prev, [targetTab]: false }));
     }
-  }, [creatorUsername, normalizedTarget]);
+  }, [creatorUsername, normalizedTarget, isDesktop]);
 
   // Scroll restoration helper (single atomic pre-paint/rAF pass, zero jitter timers)
   const restoreScroll = useCallback((scrollY) => {
@@ -350,6 +461,15 @@ export default function CreatorProfileModal({
 
   // Tab change handler with cache & per-tab scroll persistence
   const handleTabChange = useCallback((targetTab) => {
+    if (activeGroupRef.current) {
+      setActiveGroup(null);
+      activeGroupRef.current = null;
+      if (window.history.state?.creatorAlbumOpen) {
+        const clean = { ...window.history.state };
+        delete clean.creatorAlbumOpen;
+        window.history.replaceState(clean, document.title, window.location.href);
+      }
+    }
     if (targetTab === activeTab) {
       scrollToProfileTop();
       return;
@@ -360,6 +480,12 @@ export default function CreatorProfileModal({
     }
     setActiveTab(targetTab);
     updateCachedCreator(normalizedTarget, { activeTab: targetTab });
+    trackEvent("creator_tab_switch", {
+      target_type: "creator",
+      target_id: String(normalizedTarget || ""),
+      category: targetTab,
+      dedupMs: 400
+    });
     const nextScroll = tabScrollsRef.current[`${normalizedTarget}:${targetTab}`] || 0;
     requestAnimationFrame(() => {
       restoreScroll(nextScroll);
@@ -380,6 +506,23 @@ export default function CreatorProfileModal({
       }
     };
   }, []);
+
+  const wasCoveredRef = useRef(isCoveredByOverlay);
+  useEffect(() => {
+    const wasCovered = wasCoveredRef.current;
+    wasCoveredRef.current = isCoveredByOverlay;
+    if (!wasCovered || isCoveredByOverlay || activeGroupRef.current) return;
+    const targetKey = activeDOMTargetRef.current;
+    const savedY = targetKey ? getCreatorScroll(targetKey) : 0;
+    if (savedY <= 0) return undefined;
+    const rafId = requestAnimationFrame(() => {
+      const el = isDesktopRef.current ? desktopScrollRef.current : mobileScrollRef.current;
+      if (el && Math.abs((el.scrollTop || 0) - savedY) > 6) {
+        restoreScroll(savedY);
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isCoveredByOverlay, restoreScroll]);
 
   // Synchronize follow changes across the application
   useEffect(() => {
@@ -546,6 +689,7 @@ export default function CreatorProfileModal({
 
     isSwitchingTargetRef.current = true;
     activeDOMTargetRef.current = targetKey;
+    setActiveGroup(null);
 
     const cached = getCachedCreator(targetKey);
     if (cached && cached.creatorData) {
@@ -615,6 +759,27 @@ export default function CreatorProfileModal({
   }, [activeTab, creatorData, loadedTabs, tabLoading, fetchTabVideos]);
 
   useEffect(() => {
+    if (showSubscribeModal && creatorData?.username) {
+      trackEvent("subscribe_modal_open", {
+        target_type: "creator",
+        target_id: creatorData.username,
+        value_num: Number(creatorData.subscription_price || 0),
+        dedupMs: 2000
+      });
+    }
+  }, [showSubscribeModal, creatorData?.username, creatorData?.subscription_price]);
+
+  useEffect(() => {
+    if (showTipModal && creatorData?.username) {
+      trackEvent("tip_modal_open", {
+        target_type: "creator",
+        target_id: creatorData.username,
+        dedupMs: 2000
+      });
+    }
+  }, [showTipModal, creatorData?.username]);
+
+  useEffect(() => {
     if (autoOpenSubscribe && !isSubscribed && creatorData && !creatorData.is_owner && Number(creatorData.subscription_price || 0) > 0) {
       const token = localStorage.getItem("token");
       if (!token) {
@@ -651,12 +816,19 @@ export default function CreatorProfileModal({
             }
           : v
       );
-      setTabVideos(prev => ({
-        ...prev,
-        posts: syncList(prev.posts),
-        reposts: syncList(prev.reposts),
-        reels: syncList(prev.reels),
-      }));
+      setTabVideos(prev => {
+        const nextReposts = syncList(prev.reposts);
+        const filteredReposts = (isOwnerRef.current && !reposted)
+          ? nextReposts.filter((v) => String(v.message_id || "") !== targetId)
+          : nextReposts;
+        return {
+          ...prev,
+          posts: syncList(prev.posts),
+          reposts: filteredReposts,
+          reels: syncList(prev.reels),
+          premium: syncList(prev.premium),
+        };
+      });
     };
 
     const handleVideoUpdated = (event) => {
@@ -671,9 +843,10 @@ export default function CreatorProfileModal({
         return v;
       });
 
-      setCatalog(prev => ({
+      setTabVideos(prev => ({
         ...prev,
         posts: updateList(prev.posts),
+        reposts: updateList(prev.reposts),
         reels: updateList(prev.reels),
         premium: updateList(prev.premium),
       }));
@@ -774,13 +947,14 @@ export default function CreatorProfileModal({
     const curLoading = tabLoading[activeTab];
     if (!curHasMore || curLoading) return;
 
+    const rootEl = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting && !tabLoading[activeTab] && tabHasMore[activeTab]) {
           handleLoadMoreVideos();
         }
       },
-      { root: null, rootMargin: "350px", threshold: 0.1 }
+      { root: rootEl || null, rootMargin: "1400px 0px", threshold: 0 }
     );
 
     const el = loaderSentinelRef.current;
@@ -789,7 +963,7 @@ export default function CreatorProfileModal({
       if (el) observer.unobserve(el);
       observer.disconnect();
     };
-  }, [activeTab, tabHasMore, tabLoading, handleLoadMoreVideos]);
+  }, [activeTab, tabHasMore, tabLoading, handleLoadMoreVideos, isDesktop]);
 
   const handleFollowToggle = async () => {
     const token = localStorage.getItem("token");
@@ -834,7 +1008,6 @@ export default function CreatorProfileModal({
         isFollowing: Boolean(data.following),
         followersCount: data.followers_count
       });
-      showToast(data.following ? `Following @${creatorUsername}` : `Unfollowed @${creatorUsername}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (e) {
       showToast(e.message || "Failed to update follow", "error");
@@ -978,11 +1151,42 @@ export default function CreatorProfileModal({
         ? "/avatar.jpg?user_id=-1004344719694&v=canonical_v1"
         : (creatorData?.avatar_url || (cleanUname ? `/avatar.jpg?username=${encodeURIComponent(cleanUname)}&v=2` : "")));
   const avatar = resolveAvatar(rawAvatarUrl, creatorData?.display_name || cleanUname, creatorData?.id || cleanUname);
-  const price = Number(creatorData?.subscription_price || 0);
+  const isOfficialFreeBrand = cleanUname === "naijahomemade";
+  const price = isOfficialFreeBrand ? 0 : Number(creatorData?.subscription_price || 0);
   const isMonetizedCreator = Boolean(creatorData?.is_creator) || price > 0;
-  const hasUniversalAccess = currentUser?.role === "admin" || (currentUser?.is_premium && cleanUname === "naijahomemade");
+  const hasUniversalAccess = currentUser?.role === "admin" || isOfficialFreeBrand;
   const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
   const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || !isMonetizedCreator));
+  const isDetailedXBio = String(creatorData?.creator_bio || "").trim().length >= 125;
+
+  useLayoutEffect(() => {
+    const measureBioCap = () => {
+      const row = actionRowRef.current;
+      const btn2 = secondActionBtnRef.current;
+      if (!row || !btn2) {
+        setBioMaxWidth(null);
+        return;
+      }
+      const rowRect = row.getBoundingClientRect();
+      const btnRect = btn2.getBoundingClientRect();
+      if (rowRect.width > 0 && btnRect.width > 0) {
+        const cap = Math.round((btnRect.left - rowRect.left) + btnRect.width * (2 / 3));
+        setBioMaxWidth(cap >= 140 ? cap : null);
+      }
+    };
+    measureBioCap();
+    const rafId = requestAnimationFrame(measureBioCap);
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && actionRowRef.current) {
+      ro = new ResizeObserver(measureBioCap);
+      ro.observe(actionRowRef.current);
+      if (secondActionBtnRef.current) ro.observe(secondActionBtnRef.current);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [isDesktop, loading, creatorData?.id, creatorData?.creator_bio, isOwner, price, canContactUser, isFollowing, isSubscribed]);
 
   const handleOpenMessage = () => {
     const token = localStorage.getItem("token");
@@ -1010,18 +1214,101 @@ export default function CreatorProfileModal({
   const loadingMoreVideos = Boolean(tabLoading[activeTab]);
   const hasMoreVideos = Boolean(tabHasMore[activeTab]);
 
-  const handleVideoCardClick = (vData, e) => {
+  const activeGridVideos = activeGroup ? activeGroup.videos : displayedVideos;
+
+  const [unlockTick, setUnlockTick] = useState(0);
+  useEffect(() => {
+    const onUnlockOrRefresh = () => setUnlockTick((t) => t + 1);
+    window.addEventListener("videoUnlocked", onUnlockOrRefresh);
+    window.addEventListener("refreshUser", onUnlockOrRefresh);
+    return () => {
+      window.removeEventListener("videoUnlocked", onUnlockOrRefresh);
+      window.removeEventListener("refreshUser", onUnlockOrRefresh);
+    };
+  }, []);
+
+  const handleVideoCardClick = async (vData, e) => {
+    void unlockTick;
     const isPremiumVideo = String(vData.category || "").toLowerCase().trim() === "premium" || Boolean(vData.is_premium);
     const creatorPrice = Number(creatorData?.subscription_price || 0);
+    const resolvedCreatorHandle = vData.reposted_by
+      ? (vData.uploader_handle || creatorData?.username || creatorUsername)
+      : (vData.uploader_handle || creatorData?.username || creatorUsername);
+    const hasSingleOrFullAccess =
+      !isPremiumVideo ||
+      hasAccess ||
+      isUserSubscribedToCreator(currentUser, {
+        ...vData,
+        uploader_handle: resolvedCreatorHandle,
+        subscription_price: creatorPrice
+      });
 
-    if (isPremiumVideo && !hasAccess) {
-      const token = localStorage.getItem("token");
-      if (!token) {
-        promptLogin("subscribe");
+    if (isPremiumVideo && !hasSingleOrFullAccess) {
+      openPremiumUnlockModal({
+        video: {
+          ...vData,
+          uploader_id: vData.uploader_id || creatorData?.id,
+          uploader_handle: resolvedCreatorHandle,
+          uploader_name: vData.uploader_name || creatorData?.display_name || resolvedCreatorHandle,
+          avatar_url: vData.avatar_url || creatorData?.avatar_url,
+          is_verified: vData.is_verified ?? creatorData?.is_verified,
+          subscription_price: vData.subscription_price !== undefined ? vData.subscription_price : creatorPrice
+        },
+        onUnlocked: (unlockedVid) => {
+          handleVideoCardClick({ ...unlockedVid, is_unlocked: true }, e);
+        },
+        onOpenCreator: () => setShowSubscribeModal(true)
+      });
+      return;
+    }
+
+    if (vData.is_group && !activeGroup && vData.media_group_id && vData.media_group_id !== "none") {
+      const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
+      albumPreScrollRef.current = el?.scrollTop || 0;
+      try {
+        let groupItems = Array.isArray(vData.group_videos) && vData.group_videos.length > 1
+          ? vData.group_videos
+          : null;
+        if (!groupItems) {
+          const tkn = localStorage.getItem("token");
+          const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${encodeURIComponent(vData.media_group_id)}`, {
+            headers: tkn ? { Authorization: `Bearer ${tkn}` } : {}
+          });
+          if (res.ok) {
+            groupItems = await res.json();
+          }
+        }
+        const cleanGroupVideos = Array.isArray(groupItems)
+          ? groupItems.map(item => ({
+              ...item,
+              uploader_handle: item.uploader_handle || creatorData?.username || creatorUsername,
+              subscription_price: creatorPrice,
+              is_subscribed: Boolean(hasAccess || vData.is_unlocked || item.is_unlocked),
+              is_group: false,
+              group_count: 1
+            }))
+          : [];
+        if (cleanGroupVideos.length > 0) {
+          const groupData = {
+            title: vData.caption || "Collection",
+            videos: cleanGroupVideos
+          };
+          setActiveGroup(groupData);
+          activeGroupRef.current = groupData;
+          if (!window.history.state?.creatorAlbumOpen) {
+            window.history.pushState(
+              { ...(window.history.state || {}), creatorAlbumOpen: true },
+              document.title,
+              window.location.href
+            );
+          }
+          if (el) el.scrollTop = 0;
+          return;
+        }
+      } catch (err) {
+        showToast("🚨 Failed to load album contents.", "error");
         return;
       }
-      setShowSubscribeModal(true);
-      return;
     }
 
     const currentScroll = isDesktop 
@@ -1033,12 +1320,22 @@ export default function CreatorProfileModal({
       activeTab
     });
 
+    if (typeof window !== "undefined") {
+      window.__activeVideoPlaylist = (activeGroup ? activeGroup.videos : displayedVideos).map(item => ({
+        ...item,
+        uploader_handle: item.reposted_by ? (item.uploader_handle || creatorData?.username || creatorUsername) : (creatorData?.username || creatorUsername),
+        subscription_price: creatorPrice,
+        is_subscribed: hasAccess
+      }));
+    }
+
     if (onVideoClick) {
       onVideoClick({
         ...vData,
-        uploader_handle: vData.reposted_by ? (vData.uploader_handle || creatorData?.username || creatorUsername) : (creatorData?.username || creatorUsername),
+        uploader_handle: resolvedCreatorHandle,
         subscription_price: creatorPrice,
-        is_subscribed: hasAccess
+        is_subscribed: Boolean(hasAccess),
+        is_unlocked: Boolean(vData.is_unlocked || hasSingleOrFullAccess)
       }, e);
     }
   };
@@ -1097,10 +1394,10 @@ export default function CreatorProfileModal({
                         style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                         title="View followers"
                       >
-                        <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                        <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                           {formatStat(followersCount)}
                         </span>
-                        <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                        <span style={{ fontSize: "11.5px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                           Followers
                         </span>
                       </div>
@@ -1110,26 +1407,26 @@ export default function CreatorProfileModal({
                         style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
                         title="View following"
                       >
-                        <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                        <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                           {formatStat(followingCount)}
                         </span>
-                        <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                        <span style={{ fontSize: "11.5px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                           Following
                         </span>
                       </div>
 
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                        <span style={{ fontSize: "17px", fontWeight: "800", color: "#f4f4f5", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
+                        <span className="nhm-tabular" style={{ fontSize: "17px", fontWeight: "700", color: "var(--atelier-ivory, #f2efe9)", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
                           {formatStat(likesCount)}
                         </span>
-                        <span style={{ fontSize: "12px", color: "#a1a1aa", fontWeight: "500", marginTop: "2px" }}>
+                        <span style={{ fontSize: "11.5px", color: "var(--atelier-muted, #8a877f)", fontWeight: "500", marginTop: "2px" }}>
                           Likes
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Avatar on Right (Bigger TikTok style) */}
+                  {/* Avatar on Right */}
                   <div style={avatarContainerMobile}>
                     <StoryAvatar
                       username={creatorUsername}
@@ -1143,16 +1440,16 @@ export default function CreatorProfileModal({
                 </div>
 
                 {/* Action Buttons Row */}
-                <div style={mobileActionButtonsRow}>
+                <div ref={actionRowRef} style={mobileActionButtonsRow}>
                   {!creatorData?.is_owner && (
                     <button
                       onClick={handleFollowToggle}
                       disabled={isFollowLoading}
                       style={{
                         ...mobileFollowBtn,
-                        backgroundColor: isFollowing ? "rgba(255, 255, 255, 0.08)" : "#e4e4e7",
-                        color: isFollowing ? "#a1a1aa" : "#09090b",
-                        border: isFollowing ? "1px solid rgba(255, 255, 255, 0.12)" : "none"
+                        backgroundColor: isFollowing ? "#181a20" : "var(--atelier-ivory, #f3f4f6)",
+                        color: isFollowing ? "var(--atelier-muted, #9ca3af)" : "#0a0b0d",
+                        border: "none"
                       }}
                     >
                       {isFollowLoading ? "..." : (isFollowing ? "Following" : "Follow")}
@@ -1161,33 +1458,39 @@ export default function CreatorProfileModal({
 
                   {!isOwner && (canContactUser ? (
                     <button
+                      ref={secondActionBtnRef}
                       type="button"
                       onClick={handleOpenMessage}
                       style={{
                         ...mobileSubscribeBtn,
-                        backgroundColor: "#27272a",
-                        color: "#d4d4d8",
-                        border: "1px solid rgba(255, 255, 255, 0.08)"
+                        backgroundColor: "#181a20",
+                        color: "#f3f4f6",
+                        border: "none"
                       }}
                     >
                       Message
                     </button>
                   ) : price > 0 ? (
                     <button
+                      ref={secondActionBtnRef}
                       onClick={handleSubscribeToggle}
                       disabled={isSubscribing}
                       style={{
                         ...mobileSubscribeBtn,
-                        backgroundColor: "#e11d48",
-                        color: "#f4f4f5",
-                        border: "none"
+                        backgroundColor: "#16181e",
+                        color: "#e5e7eb",
+                        border: "none",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: "0 14px"
                       }}
                     >
-                      Subscribe
+                      <span>{isSubscribed ? "Subscribed" : "Subscribe"}</span>
                     </button>
                   ) : null)}
 
-                  {/* User icon passport with plus sign positioned besides Subscribe button */}
+                  {/* Discover creators toggle */}
                   <button
                     type="button"
                     onClick={handleToggleDiscoverCreators}
@@ -1196,8 +1499,8 @@ export default function CreatorProfileModal({
                       width: "44px",
                       minWidth: "44px",
                       borderRadius: "22px",
-                      backgroundColor: showDiscoverCreators ? "rgba(255, 255, 255, 0.18)" : "#27272a",
-                      border: showDiscoverCreators ? "1px solid rgba(255, 255, 255, 0.28)" : "1px solid rgba(255, 255, 255, 0.08)",
+                      backgroundColor: showDiscoverCreators ? "#232732" : "#16181e",
+                      border: "none",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1208,17 +1511,18 @@ export default function CreatorProfileModal({
                     title="Discover creators"
                     aria-label="Discover creators"
                   >
-                    <UserPlus size={19} color={showDiscoverCreators ? "#f4f4f5" : "#d4d4d8"} />
+                    <UserPlus size={21} strokeWidth={1.7} color={showDiscoverCreators ? "#f3f4f6" : "#d1d5db"} />
                   </button>
                 </div>
 
-                {/* Bio text brought BELOW the Follow/Subscribe button */}
+                {/* Bio below Follow/Subscribe: brief & medium tiers cap at 2/3 of Subscribe/Message; detailed X extends naturally */}
                 {creatorData?.creator_bio && (
                   <p style={{
                     fontSize: "13.5px",
                     color: "#e4e4e7",
                     lineHeight: "1.45",
                     margin: "8px 0 6px 0",
+                    maxWidth: isDetailedXBio ? "100%" : (bioMaxWidth ? `${bioMaxWidth}px` : "min(68%, 245px)"),
                     whiteSpace: "pre-line",
                     wordBreak: "break-word"
                   }}>
@@ -1236,7 +1540,7 @@ export default function CreatorProfileModal({
                         rel="noopener noreferrer" 
                         style={websiteLinkStyle}
                       >
-                        <Link2 size={13} color="#00aff0" />
+                        <Link2 size={13} color={CALM_LINK_BLUE} />
                         <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
                       </a>
                     )}
@@ -1251,206 +1555,212 @@ export default function CreatorProfileModal({
               </div>
             ) : (
               /* DESKTOP HEADER */
-              <div style={{ display: "flex", gap: "40px", alignItems: "flex-start", justifyContent: "space-between", padding: "14px 24px 10px 24px", marginBottom: "8px" }}>
-                
-                {/* Desktop Details on Left */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  {/* Line 1: Display Name */}
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
-                    <h1 style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
-                      fontSize: "34px",
-                      fontWeight: "800",
-                      letterSpacing: "-0.6px",
-                      color: "#f4f4f5",
-                      margin: 0,
-                      lineHeight: "1.15"
-                    })}>
-                      {creatorData?.display_name || creatorUsername}
-                    </h1>
-                  </div>
+              <div style={{ padding: "14px 24px 10px 24px", marginBottom: "8px", boxSizing: "border-box" }}>
+                {/* Top Row: Details on Left, Bigger Avatar on Right */}
+                <div style={{ display: "flex", gap: "40px", alignItems: "flex-start", justifyContent: "space-between", marginBottom: "18px" }}>
+                  {/* Desktop Details on Left */}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {/* Line 1: Display Name */}
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
+                      <h1 style={getCreatorDisplayNameStyle(cleanUname, creatorData?.display_name || creatorUsername, {
+                        fontSize: "34px",
+                        fontWeight: "800",
+                        letterSpacing: "-0.6px",
+                        color: "#f4f4f5",
+                        margin: 0,
+                        lineHeight: "1.15"
+                      })}>
+                        {creatorData?.display_name || creatorUsername}
+                      </h1>
+                    </div>
 
-                  {/* Line 2: Username + Verified badge below Display Name */}
-                  <div style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    marginBottom: "14px"
-                  }}>
-                    <span style={{
-                      fontSize: "15px",
-                      color: "#a1a1aa",
-                      fontWeight: "500"
+                    {/* Line 2: Username + Verified badge below Display Name */}
+                    <div style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      marginBottom: "14px"
                     }}>
-                      @{cleanUname}
-                    </span>
-                    {creatorData?.is_verified && <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />}
-                  </div>
-
-                  {/* Line 3: Followers, following, likes count (TikTok style with labels below) */}
-                  <div style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "36px",
-                    marginTop: "4px",
-                    marginBottom: "20px"
-                  }}>
-                    <div
-                      onClick={() => handleOpenFollowList("followers")}
-                      style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
-                      title="View followers"
-                    >
-                      <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
-                        {formatStat(followersCount)}
+                      <span style={{
+                        fontSize: "15px",
+                        color: "#a1a1aa",
+                        fontWeight: "500"
+                      }}>
+                        @{cleanUname}
                       </span>
-                      <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
-                        Followers
-                      </span>
+                      {creatorData?.is_verified && <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />}
                     </div>
 
-                    <div
-                      onClick={() => handleOpenFollowList("following")}
-                      style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
-                      title="View following"
-                    >
-                      <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
-                        {formatStat(followingCount)}
-                      </span>
-                      <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
-                        Following
-                      </span>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                      <span style={{ color: "#f4f4f5", fontSize: "20px", fontWeight: "800", lineHeight: "1.2", fontFamily: "'TikTok Sans', 'Plus Jakarta Sans', -apple-system, sans-serif" }}>
-                        {formatStat(likesCount)}
-                      </span>
-                      <span style={{ color: "#a1a1aa", fontSize: "13px", fontWeight: "500", marginTop: "2px" }}>
-                        Likes
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Action Buttons */}
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "16px" }}>
-                    {!creatorData?.is_owner && (
-                      <button
-                        onClick={handleFollowToggle}
-                        disabled={isFollowLoading}
-                        style={{
-                          ...desktopFollowBtn,
-                          backgroundColor: isFollowing ? "rgba(255, 255, 255, 0.08)" : "#e4e4e7",
-                          color: isFollowing ? "#a1a1aa" : "#09090b",
-                          border: isFollowing ? "1px solid rgba(255, 255, 255, 0.12)" : "none"
-                        }}
-                      >
-                        {isFollowLoading ? "..." : (isFollowing ? "Following" : "Follow")}
-                      </button>
-                    )}
-
-                    {!isOwner && (canContactUser ? (
-                      <button
-                        type="button"
-                        onClick={handleOpenMessage}
-                        style={{
-                          ...desktopSubscribeBtn,
-                          backgroundColor: "#27272a",
-                          color: "#d4d4d8",
-                          border: "1px solid rgba(255, 255, 255, 0.08)"
-                        }}
-                      >
-                        Message
-                      </button>
-                    ) : price > 0 ? (
-                      <button
-                        onClick={handleSubscribeToggle}
-                        disabled={isSubscribing}
-                        style={{
-                          ...desktopSubscribeBtn,
-                          backgroundColor: "#e11d48",
-                          color: "#f4f4f5",
-                          border: "none"
-                        }}
-                      >
-                        Subscribe
-                      </button>
-                    ) : null)}
-
-                    {/* User icon passport with plus sign positioned besides Subscribe button */}
-                    <button
-                      type="button"
-                      onClick={handleToggleDiscoverCreators}
-                      style={{
-                        height: "44px",
-                        width: "44px",
-                        minWidth: "44px",
-                        borderRadius: "22px",
-                        backgroundColor: showDiscoverCreators ? "rgba(255, 255, 255, 0.18)" : "#27272a",
-                        border: showDiscoverCreators ? "1px solid rgba(255, 255, 255, 0.28)" : "1px solid rgba(255, 255, 255, 0.08)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        flexShrink: 0,
-                        transition: "all 0.2s ease"
-                      }}
-                      title="Discover creators"
-                      aria-label="Discover creators"
-                    >
-                      <UserPlus size={19} color={showDiscoverCreators ? "#f4f4f5" : "#d4d4d8"} />
-                    </button>
-                  </div>
-
-                  {/* Bio directly BELOW the Follow/Subscribe button */}
-                  {creatorData?.creator_bio && (
-                    <p style={{
-                      fontSize: "14.5px",
-                      color: "#d4d4d8",
-                      lineHeight: "1.48",
-                      margin: "0 0 14px 0",
-                      maxWidth: "600px",
-                      whiteSpace: "pre-line",
-                      wordBreak: "break-word"
+                    {/* Line 3: Followers, following, likes count (TikTok style with labels below) */}
+                    <div style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "36px",
+                      marginTop: "4px",
+                      marginBottom: "4px"
                     }}>
-                      {renderBioWithLinks(creatorData.creator_bio)}
-                    </p>
-                  )}
-
-                  {/* Links & Meta */}
-                  {(creatorData?.website || creatorData?.location) && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#8e8e93" }}>
-                      {creatorData?.website && (
-                        <a 
-                          href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
-                          style={websiteLinkStyle}
-                        >
-                          <Link2 size={13} color="#00aff0" />
-                          <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
-                        </a>
-                      )}
-                      {creatorData?.location && (
-                        <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                          <MapPin size={13} color="#8e8e93" />
-                          <span>{creatorData.location}</span>
+                      <div
+                        onClick={() => handleOpenFollowList("followers")}
+                        style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
+                        title="View followers"
+                      >
+                        <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
+                          {formatStat(followersCount)}
                         </span>
-                      )}
+                        <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "12.5px", fontWeight: "500", marginTop: "2px" }}>
+                          Followers
+                        </span>
+                      </div>
+
+                      <div
+                        onClick={() => handleOpenFollowList("following")}
+                        style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", cursor: "pointer" }}
+                        title="View following"
+                      >
+                        <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
+                          {formatStat(followingCount)}
+                        </span>
+                        <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "12.5px", fontWeight: "500", marginTop: "2px" }}>
+                          Following
+                        </span>
+                      </div>
+
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                        <span className="nhm-tabular" style={{ color: "var(--atelier-ivory, #f2efe9)", fontSize: "20px", fontWeight: "700", lineHeight: "1.2", fontFamily: "var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif)" }}>
+                          {formatStat(likesCount)}
+                        </span>
+                        <span style={{ color: "var(--atelier-muted, #8a877f)", fontSize: "12.5px", fontWeight: "500", marginTop: "2px" }}>
+                          Likes
+                        </span>
+                      </div>
                     </div>
+                  </div>
+
+                  {/* Desktop Avatar on Right (Bigger TikTok style) */}
+                  <div style={{ flexShrink: 0, position: "relative" }}>
+                    <StoryAvatar
+                      username={creatorUsername}
+                      avatarUrl={avatar}
+                      displayName={creatorData?.display_name || creatorUsername}
+                      size={150}
+                      borderWidth={4}
+                      onClick={handleAvatarTap}
+                    />
+                  </div>
+                </div>
+
+                {/* Action Buttons: end-to-end across desktop profile header */}
+                <div ref={actionRowRef} style={{ display: "flex", alignItems: "center", gap: "10px", width: "100%", marginBottom: "16px" }}>
+                  {!creatorData?.is_owner && (
+                    <button
+                      onClick={handleFollowToggle}
+                      disabled={isFollowLoading}
+                      style={{
+                        ...desktopFollowBtn,
+                        backgroundColor: isFollowing ? "#181a20" : "var(--atelier-ivory, #f3f4f6)",
+                        color: isFollowing ? "var(--atelier-muted, #9ca3af)" : "#0a0b0d",
+                        border: "none"
+                      }}
+                    >
+                      {isFollowLoading ? "..." : (isFollowing ? "Following" : "Follow")}
+                    </button>
                   )}
+
+                  {!isOwner && (canContactUser ? (
+                    <button
+                      ref={secondActionBtnRef}
+                      type="button"
+                      onClick={handleOpenMessage}
+                      style={{
+                        ...desktopSubscribeBtn,
+                        backgroundColor: "#181a20",
+                        color: "#f3f4f6",
+                        border: "none"
+                      }}
+                    >
+                      Message
+                    </button>
+                  ) : price > 0 ? (
+                    <button
+                      ref={secondActionBtnRef}
+                      onClick={handleSubscribeToggle}
+                      disabled={isSubscribing}
+                      style={{
+                        ...desktopSubscribeBtn,
+                        backgroundColor: "#16181e",
+                        color: "#e5e7eb",
+                        border: "none",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center"
+                      }}
+                    >
+                      <span>{isSubscribed ? "Subscribed" : "Subscribe"}</span>
+                    </button>
+                  ) : null)}
+
+                  {/* Discover creators */}
+                  <button
+                    type="button"
+                    onClick={handleToggleDiscoverCreators}
+                    style={{
+                      height: "44px",
+                      width: "44px",
+                      minWidth: "44px",
+                      borderRadius: "22px",
+                      backgroundColor: showDiscoverCreators ? "#232732" : "#16181e",
+                      border: "none",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                      transition: "all 0.2s ease"
+                    }}
+                    title="Discover creators"
+                    aria-label="Discover creators"
+                  >
+                    <UserPlus size={21} strokeWidth={1.7} color={showDiscoverCreators ? "#f3f4f6" : "#d1d5db"} />
+                  </button>
                 </div>
 
-                {/* Desktop Avatar on Right (Bigger TikTok style) */}
-                <div style={{ flexShrink: 0, position: "relative" }}>
-                  <StoryAvatar
-                    username={creatorUsername}
-                    avatarUrl={avatar}
-                    displayName={creatorData?.display_name || creatorUsername}
-                    size={150}
-                    borderWidth={4}
-                    onClick={handleAvatarTap}
-                  />
-                </div>
+                {/* Bio directly below Follow/Subscribe: brief & medium tiers cap at 2/3 of Subscribe/Message; detailed X extends naturally */}
+                {creatorData?.creator_bio && (
+                  <p style={{
+                    fontSize: isDetailedXBio ? "14px" : "13.5px",
+                    color: "#d4d4d8",
+                    lineHeight: isDetailedXBio ? "1.48" : "1.46",
+                    margin: "0 0 14px 0",
+                    maxWidth: isDetailedXBio ? "540px" : (bioMaxWidth ? `${bioMaxWidth}px` : "210px"),
+                    whiteSpace: "pre-line",
+                    wordBreak: "break-word"
+                  }}>
+                    {renderBioWithLinks(creatorData.creator_bio)}
+                  </p>
+                )}
 
+                {/* Links & Meta */}
+                {(creatorData?.website || creatorData?.location) && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#8e8e93" }}>
+                    {creatorData?.website && (
+                      <a 
+                        href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
+                        target="_blank" 
+                        rel="noopener noreferrer" 
+                        style={websiteLinkStyle}
+                      >
+                        <Link2 size={13} color={CALM_LINK_BLUE} />
+                        <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
+                      </a>
+                    )}
+                    {creatorData?.location && (
+                      <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                        <MapPin size={13} color="#8e8e93" />
+                        <span>{creatorData.location}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1483,7 +1793,7 @@ export default function CreatorProfileModal({
                 style={{
                   margin: 0,
                   background: "transparent",
-                  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+                  borderTop: "none",
                   borderBottom: "none",
                   padding: isDesktop ? "8px 24px" : "4px 10px"
                 }}
@@ -1495,8 +1805,13 @@ export default function CreatorProfileModal({
               highlights={highlights}
               creator={creatorData}
               isOwner={Boolean(creatorData?.is_owner)}
+              canCreateHighlights={Boolean(creatorData?.is_owner)}
+              onPostStory={() => setShowStoryComposer(true)}
               onHighlightCreated={(newHl) => {
                 setHighlights((prev) => [newHl, ...prev.filter(h => h.id !== newHl.id && !h.is_auto)]);
+              }}
+              onHighlightUpdated={(updatedHl) => {
+                setHighlights((prev) => [updatedHl, ...prev.filter(h => h.id !== updatedHl.id)]);
               }}
               onHighlightDeleted={(deletedId) => {
                 setHighlights((prev) => prev.filter(h => h.id !== deletedId));
@@ -1506,12 +1821,21 @@ export default function CreatorProfileModal({
               }}
             />
 
-            {/* 🌟 INSTAGRAM TABS */}
+            {showStoryComposer && (
+              <StoryComposerModal
+                isOpen={showStoryComposer}
+                onClose={() => setShowStoryComposer(false)}
+                user={currentUser || creatorData}
+              />
+            )}
+
+            {/* 🌟 ATELIER PROFILE TABS */}
             <div style={{ 
               ...tabsContainerStyle, 
               justifyContent: isDesktop ? "center" : "space-around",
               gap: isDesktop ? "40px" : "0",
-              borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+              borderTop: "none",
+              borderBottom: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))",
               top: isDesktop ? "53px" : "0px",
               zIndex: 90
             }}>
@@ -1519,110 +1843,147 @@ export default function CreatorProfileModal({
                 onClick={() => handleTabChange("posts")} 
                 style={{ 
                   ...tabBtnStyle, 
-                  borderTop: (isDesktop && activeTab === "posts") ? "1px solid #ffffff" : "none",
-                  borderBottom: (!isDesktop && activeTab === "posts") ? "2px solid #ffffff" : "none",
-                  opacity: activeTab === "posts" ? 1 : 0.4, 
-                  color: activeTab === "posts" ? "#d4d4d8" : "#a8a8a8" 
+                  borderTop: "none",
+                  borderBottom: activeTab === "posts" ? "2px solid #2e323b" : "2px solid transparent",
+                  opacity: activeTab === "posts" ? 1 : 0.6, 
+                  color: activeTab === "posts" ? "#ffffff" : "#9ca3af" 
                 }}
               >
-                <Grid3X3 size={isDesktop ? 16 : 22} />
-                {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>POSTS</span>}
+                <Grid3X3 size={isDesktop ? 19 : 25} strokeWidth={1.7} />
+                {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>POSTS</span>}
               </button>
               <button 
                 onClick={() => handleTabChange("reposts")} 
                 style={{ 
                   ...tabBtnStyle, 
-                  borderTop: (isDesktop && activeTab === "reposts") ? "1px solid #ffffff" : "none",
-                  borderBottom: (!isDesktop && activeTab === "reposts") ? "2px solid #ffffff" : "none",
-                  opacity: activeTab === "reposts" ? 1 : 0.4, 
-                  color: activeTab === "reposts" ? "#d4d4d8" : "#a8a8a8" 
+                  borderTop: "none",
+                  borderBottom: activeTab === "reposts" ? "2px solid #2e323b" : "2px solid transparent",
+                  opacity: activeTab === "reposts" ? 1 : 0.6, 
+                  color: activeTab === "reposts" ? "#ffffff" : "#9ca3af" 
                 }}
               >
-                <Repeat2 size={isDesktop ? 16 : 22} />
-                {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>REPOSTS</span>}
+                <Repeat2 size={isDesktop ? 19 : 25} strokeWidth={1.7} />
+                {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>REPOSTS</span>}
               </button>
               <button 
                 onClick={() => handleTabChange("reels")} 
                 style={{ 
                   ...tabBtnStyle, 
-                  borderTop: (isDesktop && activeTab === "reels") ? "1px solid #ffffff" : "none",
-                  borderBottom: (!isDesktop && activeTab === "reels") ? "2px solid #ffffff" : "none",
-                  opacity: activeTab === "reels" ? 1 : 0.4, 
-                  color: activeTab === "reels" ? "#d4d4d8" : "#a8a8a8" 
+                  borderTop: "none",
+                  borderBottom: activeTab === "reels" ? "2px solid #2e323b" : "2px solid transparent",
+                  opacity: activeTab === "reels" ? 1 : 0.6, 
+                  color: activeTab === "reels" ? "#ffffff" : "#9ca3af" 
                 }}
               >
-                <Film size={isDesktop ? 16 : 22} />
-                {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>REELS</span>}
+                <Film size={isDesktop ? 19 : 25} strokeWidth={1.7} />
+                {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>REELS</span>}
               </button>
-              {isMonetizedCreator && (
+              {isMonetizedCreator && !isOfficialFreeBrand && (
                 <button 
                   onClick={() => handleTabChange("premium")} 
                   style={{ 
                     ...tabBtnStyle, 
-                    borderTop: (isDesktop && activeTab === "premium") ? "1px solid #ffffff" : "none",
-                    borderBottom: (!isDesktop && activeTab === "premium") ? "2px solid #ffffff" : "none",
-                    opacity: activeTab === "premium" ? 1 : 0.4, 
-                    color: activeTab === "premium" ? "#d4d4d8" : "#a8a8a8" 
+                    borderTop: "none",
+                    borderBottom: activeTab === "premium" ? "2px solid #2e323b" : "2px solid transparent",
+                    opacity: activeTab === "premium" ? 1 : 0.6, 
+                    color: activeTab === "premium" ? "#ffffff" : "#9ca3af" 
                   }}
                 >
-                  <Lock size={isDesktop ? 16 : 22} />
-                  {isDesktop && <span style={{ fontSize: "12px", fontWeight: "700", letterSpacing: "1px" }}>VIP EXCLUSIVE</span>}
+                  <Lock size={isDesktop ? 19 : 25} strokeWidth={1.7} />
+                  {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>VIP ARCHIVE</span>}
                 </button>
               )}
             </div>
 
-            {/* 🌟 3-COLUMN INSTAGRAM SQUARE MEDIA GRID */}
-            {activeTab === "premium" && !hasAccess && price > 0 ? (
-              <div style={premiumTabContainerStyle}>
-                <div style={lockedBannerStyle}>
-                  <div style={{ width: "56px", height: "56px", borderRadius: "50%", backgroundColor: "rgba(255, 215, 0, 0.12)", border: "1px solid rgba(255, 215, 0, 0.3)", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "16px" }}>
-                    <Lock size={26} color="#FFD700" />
+            {/* 🌟 GALLERY MEDIA GRID */}
+            {activeTab === "premium" && !hasAccess && price > 0 && !activeGroup && displayedVideos.length > 0 && (
+              <div style={{
+                margin: isDesktop ? "12px 12px 2px 12px" : "10px 12px 2px 12px",
+                padding: "14px 16px",
+                borderRadius: "18px",
+                backgroundColor: "#111215",
+                border: "none",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+                flexWrap: "wrap"
+              }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <StarMark size={13} tone="gold" />
+                    <span>VIP Archive · {getPremiumVideoUnlockStars(price)} Stars / clip</span>
                   </div>
-                  <h3 style={{ margin: "0 0 6px 0", fontSize: "18px", fontWeight: "800", color: "#d4d4d8" }}>
-                    VIP Exclusive Drops
-                  </h3>
-                  <p style={{ margin: "0 0 20px 0", color: "#8e8e93", fontSize: "13px", maxWidth: "340px", lineHeight: "1.5" }}>
-                    Subscribe to @{creatorData?.username || creatorUsername} to unlock private full-length videos, uncensored drops, and member-only updates.
-                  </p>
-                  <button 
-                    onClick={handleSubscribeToggle}
-                    style={unlockNowBtnStyle}
-                  >
-                    <span>Subscribe</span>
-                  </button>
+                  <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "3px" }}>
+                    Tap any drop to unlock with Stars, or subscribe to unlock everything.
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  onClick={handleSubscribeToggle}
+                  style={{
+                    backgroundColor: "#f3f4f6",
+                    color: "#0a0b0d",
+                    border: "none",
+                    borderRadius: "9999px",
+                    padding: "9px 15px",
+                    fontSize: "12px",
+                    fontWeight: "700",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    transition: "background-color 0.18s ease, transform 0.16s ease"
+                  }}
+                >
+                  Subscribe · {formatStars(price)} ⭐/mo
+                </button>
               </div>
-            ) : (
-              loadingMoreVideos && displayedVideos.length === 0 ? (
+            )}
+
+            {loadingMoreVideos && !activeGroup && displayedVideos.length === 0 ? (
                 <div style={{ ...loaderCenterStyle, padding: "80px 20px" }}>
-                  <Loader2 size={32} className="animate-spin" color="#FFD700" />
-                  <span style={{ marginTop: "12px", color: "#8e8e93", fontSize: "14px" }}>
-                    {activeTab === "premium" ? "Loading VIP exclusive drops..." : activeTab === "reposts" ? "Loading reposts..." : "Loading posts..."}
+                  <Loader2 size={28} className="animate-spin" color="#9ca3af" />
+                  <span style={{ marginTop: "12px", color: "#9ca3af", fontSize: "13.5px" }}>
+                    {activeTab === "premium" ? "Loading VIP exclusive drops..." : activeTab === "reposts" ? "Loading reposts..." : activeTab === "reels" ? "Loading reels..." : "Loading posts..."}
                   </span>
                 </div>
-              ) : displayedVideos.length === 0 ? (
+              ) : !activeGroup && displayedVideos.length === 0 ? (
                 <div style={emptyVideosStyle}>
-                  <div style={{ width: "56px", height: "56px", borderRadius: "50%", border: "2px solid #333", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "12px" }}>
-                    {activeTab === "premium" ? <Lock size={26} color="#FFD700" /> : activeTab === "reposts" ? <Repeat2 size={26} color="#555" /> : <Grid3X3 size={26} color="#555" />}
+                  <div style={{ width: "54px", height: "54px", borderRadius: "10px", border: "1px solid #1d2028", background: "#111216", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "14px" }}>
+                    {activeTab === "premium" ? <Lock size={22} strokeWidth={1.75} color="#d1d5db" /> : activeTab === "reposts" ? <Repeat2 size={22} strokeWidth={1.6} color="#9ca3af" /> : activeTab === "reels" ? <Film size={22} strokeWidth={1.6} color="#9ca3af" /> : <Grid3X3 size={22} strokeWidth={1.6} color="#9ca3af" />}
                   </div>
-                  <span style={{ color: "#d4d4d8", fontWeight: "700", fontSize: "15px" }}>
-                    {activeTab === "premium" ? "No VIP Exclusive Drops Yet" : activeTab === "reposts" ? "No Reposts Yet" : "No Posts Yet"}
+                  <span style={{ fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)", color: "#f3f4f6", fontWeight: "700", fontSize: "18px" }}>
+                    {activeTab === "premium" ? "No VIP Exclusive Drops Yet" : activeTab === "reposts" ? "No Reposts Yet" : activeTab === "reels" ? "No Reels Yet" : "No Posts Yet"}
                   </span>
                   <span style={{ marginTop: "4px", color: "#8e8e93", fontSize: "13px" }}>
                     {activeTab === "premium" 
                       ? `When @${creatorUsername} publishes VIP exclusive drops, they will appear here.`
                       : activeTab === "reposts"
                       ? `When @${creatorUsername} reposts fellow creators, they will appear here.`
-                      : `When @${creatorUsername} uploads posts or reels, they will appear here.`}
+                      : activeTab === "reels"
+                      ? `When @${creatorUsername} uploads videos or albums, they will appear here.`
+                      : `When @${creatorUsername} uploads posts, they will appear here.`}
                   </span>
                 </div>
               ) : (
                 <div style={{ 
-                  padding: (activeTab === "posts" || activeTab === "reposts") ? "0 0 30px 0" : (isDesktop ? "16px 12px 30px 12px" : "14px 4px 24px 4px"),
+                  padding: !activeGroup && activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
                   width: "100%",
                   boxSizing: "border-box"
                 }}>
-                  {(activeTab === "posts" || activeTab === "reposts") ? (
+                  {activeGroup && (
+                    <div style={groupHeaderStyle}>
+                      <button type="button" onClick={handleCloseGroup} style={groupBackBtnStyle}>
+                        <ArrowLeft size={20} strokeWidth={2.4} color="#f4f4f5" />
+                        <span>Back to profile</span>
+                      </button>
+                      <span style={groupTitleStyle} title={activeGroup.title || "Collection"}>
+                        {(activeGroup.title || "Collection").slice(0, 32)} ({activeGroup.videos.length} clips)
+                      </span>
+                    </div>
+                  )}
+
+                  {!activeGroup && activeTab === "posts" ? (
                     <div style={{
                       width: "100%"
                     }}>
@@ -1640,7 +2001,7 @@ export default function CreatorProfileModal({
                               window.dispatchEvent(new CustomEvent("openCommentModal", { detail: { video: vData } }));
                             }
                           }}
-                          isAnyModalOpen={isAnyModalOpen}
+                          isAnyModalOpen={isMediaPaused}
                           onCreatorClick={(handle, opts) => {
                             if (opts?.autoSubscribe) {
                               setShowSubscribeModal(true);
@@ -1673,29 +2034,43 @@ export default function CreatorProfileModal({
                     <div style={{
                       display: "grid",
                       gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                      gap: isDesktop ? "6px" : "4px",
+                      gap: isDesktop ? "3px" : "2px",
+                      background: "#121318",
+                      borderRadius: "4px",
                       alignItems: "start",
                       width: "100%"
                     }}>
-                      {displayedVideos.map((v, idx) => (
+                      {activeGridVideos.map((v, idx) => (
                         <VideoCard 
-                          key={`${v.chat_id}:${v.message_id}`}
+                          key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ""}:${v.message_id || v.id || idx}`}
                           video={v}
-                          priority={idx < 2}
+                          priority={idx < (isDesktop ? 8 : 6)}
+                          isAnyModalOpen={isMediaPaused}
                           onOpen={(vData, e) => handleVideoCardClick(vData, e)}
                           showDetails={false}
                         />
                       ))}
+                      {loadingMoreVideos && activeGridVideos.length > 0 && (
+                        [...Array(isDesktop ? 4 : 3)].map((_, i) => (
+                          <div
+                            key={`creator-more-skel-${i}`}
+                            style={{
+                              width: "100%",
+                              aspectRatio: "9 / 16",
+                              borderRadius: "8px",
+                              background: "#18181b",
+                              animation: "pulse 1.5s ease-in-out infinite"
+                            }}
+                          />
+                        ))
+                      )}
                     </div>
                   )}
 
-                  {hasMoreVideos && (
-                    <div ref={loaderSentinelRef} style={{ display: "flex", justifyContent: "center", padding: "24px 0", color: "#d4d4d8", width: "100%" }}>
-                      <Loader2 size={24} className="animate-spin" color="var(--primary-color, #e11d48)" />
-                    </div>
+                  {hasMoreVideos && !activeGroup && (
+                    <div ref={loaderSentinelRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />
                   )}
                 </div>
-              )
             )}
 
     </>
@@ -1711,6 +2086,7 @@ export default function CreatorProfileModal({
         overflow: isDesktop ? "hidden" : undefined,
         overflowY: isDesktop ? "hidden" : "auto",
         overflowX: "clip",
+        WebkitOverflowScrolling: "touch",
         overscrollBehaviorY: "contain"
       }}
     >
@@ -1721,33 +2097,41 @@ export default function CreatorProfileModal({
             <DesktopLeftSidebar
               user={currentUser}
               activeNav="creators"
-              onNavigateHome={() => {
-                onClose();
-                window.location.href = "/";
-              }}
-              onProfileClick={() => {
-                onClose();
-                window.location.href = "/?tab=profile";
-              }}
+              onNavigateHome={() => navigateFromCreatorDesktop("home", "/?tab=home", onClose)}
+              onProfileClick={() => navigateFromCreatorDesktop("profile", "/?tab=profile", onClose)}
               onOpenDiscover={() => {
                 onClose();
                 window.dispatchEvent(new CustomEvent("openDiscoverCreatorsModal"));
               }}
               onPostClick={onClose}
-              onSelectCategory={(catId) => {
-                onClose();
-                window.location.href = `/?tab=explore&category=${catId}`;
-              }}
+              onSelectCategory={(catId) =>
+                navigateFromCreatorDesktop(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`,
+                  onClose
+                )
+              }
               onTabSwitch={(tab) => {
-                onClose();
-                if (tab === "community") window.location.href = "/?tab=explore&sub=community";
-                else window.location.href = "/?tab=explore";
+                if (tab === "community") {
+                  navigateFromCreatorDesktop(
+                    { tab: "explore", exploreTab: "community" },
+                    "/?tab=explore&sub=community",
+                    onClose
+                  );
+                } else {
+                  navigateFromCreatorDesktop(
+                    { tab: "explore", exploreTab: tab || "for_you" },
+                    "/?tab=explore",
+                    onClose
+                  );
+                }
               }}
             />
 
             {/* 2. MIDDLE CREATOR PROFILE COLUMN */}
             <div
               ref={desktopScrollRef}
+              data-desktop-middle-pane="true"
               className="custom-scrollbar"
               style={desktopCenterProfileRailStyle}
               onScroll={handleProfileScroll}
@@ -1814,13 +2198,13 @@ export default function CreatorProfileModal({
                     <button 
                       onClick={handleOpenTipModal} 
                       style={desktopHeaderIconBtnStyle} 
-                      title="Send Tip"
+                      title="Send Gift"
                     >
-                      <Heart size={18} fill="#f91880" color="#f91880" />
+                      <Gift size={20} color="#f3f4f6" />
                     </button>
                   )}
                   <button onClick={handleShare} style={desktopHeaderIconBtnStyle} title="Share Profile">
-                    <Share2 size={18} color="#d4d4d8" />
+                    <AtelierShareGlyph size={20} color="#d4d4d8" />
                   </button>
                 </div>
               </div>
@@ -1828,8 +2212,8 @@ export default function CreatorProfileModal({
               {/* Main Body */}
               {loading ? (
                 <div style={loaderCenterStyle}>
-                  <Loader2 size={32} className="animate-spin" color="#0095f6" />
-                  <span style={{ marginTop: "12px", color: "#8e8e93", fontSize: "14px" }}>Loading profile...</span>
+                  <Loader2 size={28} className="animate-spin" color="#d1d5db" />
+                  <span style={{ marginTop: "12px", color: "var(--atelier-muted, #8a877f)", fontSize: "13.5px" }}>Loading profile...</span>
                 </div>
               ) : error ? (
                 <div style={errorCenterStyle}>
@@ -1875,14 +2259,20 @@ export default function CreatorProfileModal({
                 onClose();
                 window.dispatchEvent(new CustomEvent("openDiscoverCreatorsModal"));
               }}
-              onSelectTopic={(catId) => {
-                onClose();
-                window.location.href = `/?tab=explore&category=${catId}`;
-              }}
-              onSearchSubmit={(q) => {
-                onClose();
-                window.location.href = `/?tab=explore&q=${encodeURIComponent(q)}`;
-              }}
+              onSelectTopic={(catId) =>
+                navigateFromCreatorDesktop(
+                  { tab: "explore", exploreTab: "for_you", category: catId },
+                  `/?tab=explore&category=${catId}`,
+                  onClose
+                )
+              }
+              onSearchSubmit={(q) =>
+                navigateFromCreatorDesktop(
+                  { tab: "explore", searchQuery: q },
+                  `/?tab=explore&q=${encodeURIComponent(q)}`,
+                  onClose
+                )
+              }
             />
           </div>
         </div>
@@ -1939,26 +2329,26 @@ export default function CreatorProfileModal({
                 </div>
               )}
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
               {!creatorData?.is_owner && isMonetizedCreator && creatorData?.allow_tips !== false && (
                 <button 
                   onClick={handleOpenTipModal} 
                   style={navBtnStyle} 
-                  title="Send Tip"
+                  title="Send Gift"
                 >
-                  <Heart size={20} fill="#f91880" color="#f91880" />
+                  <Gift size={24} color="#f3f4f6" />
                 </button>
               )}
               <button onClick={handleShare} style={navBtnStyle} title="Share Profile">
-                <Share2 size={20} color="#d4d4d8" />
+                <AtelierShareGlyph size={24} color="#d4d4d8" />
               </button>
             </div>
           </div>
 
           {loading ? (
             <div style={loaderCenterStyle}>
-              <Loader2 size={32} className="animate-spin" color="#0095f6" />
-              <span style={{ marginTop: "12px", color: "#8e8e93", fontSize: "14px" }}>Loading profile...</span>
+              <Loader2 size={28} className="animate-spin" color="#d1d5db" />
+              <span style={{ marginTop: "12px", color: "var(--atelier-muted, #8a877f)", fontSize: "13.5px" }}>Loading profile...</span>
             </div>
           ) : error ? (
             <div style={errorCenterStyle}>
@@ -1978,13 +2368,14 @@ export default function CreatorProfileModal({
         </>
       )}
 
-      {/* Tip Modal */}
+      {/* Collectible Gift Modal */}
       {showTipModal && (
         <CreatorTipModal 
           creator={creatorData}
+          zIndex={subOverlayZIndex}
           onClose={() => setShowTipModal(false)}
-          onTipSuccess={(amt) => {
-            showToast(`🎉 Successfully sent $${amt.toLocaleString()} tip to @${creatorData?.username}!`, "success");
+          onTipSuccess={(starsAmt) => {
+            showToast(`Sent collectible gift (${formatStars(starsAmt)} Stars) to @${creatorData?.username}.`, "success");
           }}
         />
       )}
@@ -1993,6 +2384,7 @@ export default function CreatorProfileModal({
       {showSubscribeModal && (
         <CreatorSubscribeModal 
           creator={creatorData}
+          zIndex={subOverlayZIndex}
           onClose={() => setShowSubscribeModal(false)}
           onSubscribeSuccess={() => {
             setIsSubscribed(true);
@@ -2041,6 +2433,7 @@ export default function CreatorProfileModal({
           followingCount={followingCount}
           currentUser={currentUser}
           isOwner={isOwner}
+          zIndex={subOverlayZIndex}
           onClose={handleCloseFollowList}
           onTabChange={handleFollowListTabChange}
           onSelectUser={(uname) => {
@@ -2059,158 +2452,6 @@ export default function CreatorProfileModal({
             if (followingDelta) setFollowingCount(prev => Math.max(0, prev + followingDelta));
           }}
         />
-      )}
-
-      {/* 🖼️ FULL PROFILE PICTURE PREVIEW LIGHTBOX */}
-      {showAvatarPreview && (
-        <div
-          onClick={handleCloseAvatarPreview}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            return false;
-          }}
-          onDragStart={(e) => e.preventDefault()}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 1000260,
-            backgroundColor: "rgba(9, 9, 11, 0.56)",
-            backdropFilter: "blur(26px) saturate(135%)",
-            WebkitBackdropFilter: "blur(26px) saturate(135%)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: isDesktop ? "56px" : "44px 36px",
-            boxSizing: "border-box",
-            animation: "avatarLightboxFadeIn 0.22s ease-out forwards",
-            userSelect: "none",
-            WebkitUserSelect: "none",
-            WebkitTouchCallout: "none",
-            touchAction: "manipulation"
-          }}
-        >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleCloseAvatarPreview();
-            }}
-            aria-label="Close profile picture"
-            style={{
-              position: "absolute",
-              top: "max(18px, env(safe-area-inset-top))",
-              right: "18px",
-              width: "40px",
-              height: "40px",
-              borderRadius: "50%",
-              border: "1px solid rgba(255, 255, 255, 0.14)",
-              backgroundColor: "rgba(24, 24, 27, 0.55)",
-              backdropFilter: "blur(10px)",
-              WebkitBackdropFilter: "blur(10px)",
-              color: "#f4f4f5",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "pointer",
-              zIndex: 2,
-              WebkitTapHighlightColor: "transparent"
-            }}
-          >
-            <X size={20} strokeWidth={2.2} />
-          </button>
-
-          {(() => {
-            const previewSrc = avatar;
-            const isSvgSrc = previewImgMeta.isSvg || String(previewSrc || "").startsWith("data:image/svg+xml");
-            const isSmallSquare =
-              previewImgMeta.width > 0 &&
-              previewImgMeta.width < 260 &&
-              previewImgMeta.height < 260;
-
-            return (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  return false;
-                }}
-                onDragStart={(e) => e.preventDefault()}
-                style={{
-                  position: "relative",
-                  display: "inline-flex",
-                  borderRadius: "18px",
-                  overflow: "hidden",
-                  boxShadow: "0 28px 70px rgba(0, 0, 0, 0.85), 0 12px 30px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08)",
-                  backgroundColor: isSvgSrc ? "#18181b" : "transparent",
-                  animation: "avatarLightboxPopIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards",
-                  userSelect: "none",
-                  WebkitUserSelect: "none",
-                  WebkitTouchCallout: "none"
-                }}
-              >
-                <img
-                  src={previewSrc}
-                  alt={creatorData?.display_name || creatorUsername}
-                  draggable={false}
-                  onDragStart={(e) => e.preventDefault()}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    return false;
-                  }}
-                  onLoad={(e) => {
-                    const nw = e.currentTarget.naturalWidth || 0;
-                    const nh = e.currentTarget.naturalHeight || 0;
-                    const currentSrc = e.currentTarget.currentSrc || e.currentTarget.src || "";
-                    setPreviewImgMeta({
-                      width: nw,
-                      height: nh,
-                      isSvg: currentSrc.startsWith("data:image/svg+xml") || nw === 0
-                    });
-                  }}
-                  onError={(e) => handleAvatarError(e, creatorData?.display_name || cleanUname, cleanUname)}
-                  style={{
-                    display: "block",
-                    width: isSvgSrc
-                      ? (isDesktop ? "320px" : "min(70vw, 280px)")
-                      : (isSmallSquare ? (isDesktop ? "300px" : "min(68vw, 260px)") : "auto"),
-                    height: isSvgSrc
-                      ? (isDesktop ? "320px" : "min(70vw, 280px)")
-                      : "auto",
-                    maxWidth: isDesktop ? "min(66vw, 440px)" : "min(76vw, 330px)",
-                    maxHeight: isDesktop ? "66vh" : "60vh",
-                    objectFit: "contain",
-                    pointerEvents: "none",
-                    userSelect: "none",
-                    WebkitUserSelect: "none",
-                    WebkitTouchCallout: "none",
-                    WebkitUserDrag: "none"
-                  }}
-                />
-                {/* Transparent shield blocks direct touch/context-menu save prompts on the image */}
-                <div
-                  aria-hidden="true"
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    return false;
-                  }}
-                  onDragStart={(e) => e.preventDefault()}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    zIndex: 1,
-                    userSelect: "none",
-                    WebkitUserSelect: "none",
-                    WebkitTouchCallout: "none"
-                  }}
-                />
-              </div>
-            );
-          })()}
-        </div>
       )}
 
       <style>{`
@@ -2246,9 +2487,365 @@ export default function CreatorProfileModal({
     </div>
   );
 
-  return typeof document !== "undefined"
-    ? createPortal(profileModalContent, document.body)
-    : profileModalContent;
+  // 🖼️ FULL PROFILE PICTURE PREVIEW LIGHTBOX (Portaled to body so parent transform/scroll never moves it)
+  const avatarLightboxNode = showAvatarPreview ? (() => {
+    const profileHandle = creatorData?.username || creatorUsername;
+    const profileDisplay = creatorData?.display_name || profileHandle;
+    const shareTargets = buildExternalShareTargets({
+      url: `${window.location.origin}/?creator=${encodeURIComponent(profileHandle)}`,
+      title: `${profileDisplay} on ${APP_CONFIG.appNamePrefix}`,
+      text: `Check out @${profileHandle} on ${APP_CONFIG.appNamePrefix}`
+    });
+
+    const handleCopyProfileLink = async () => {
+      const ok = await copyToClipboard(shareTargets.shareUrl, "Profile link copied!");
+      if (ok) {
+        setAvatarShareCopied(true);
+        setTimeout(() => setAvatarShareCopied(false), 2000);
+      }
+    };
+
+    const handleMoreProfileShare = async () => {
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: shareTargets.shareTitle,
+            text: shareTargets.shareText,
+            url: shareTargets.shareUrl
+          });
+          return;
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+        }
+      }
+      openShareSheet({
+        url: shareTargets.shareUrl,
+        title: shareTargets.shareTitle,
+        text: shareTargets.shareText,
+        avatarUrl: creatorData?.avatar_url,
+        subtitle: `@${profileHandle}`,
+        username: profileHandle
+      });
+    };
+
+    const openSocialShare = (targetUrl) => {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    };
+
+    const avatarShareActions = [
+      {
+        key: "copy",
+        label: avatarShareCopied ? "Copied" : "Copy link",
+        bg: avatarShareCopied ? "#f3f4f6" : "#16181e",
+        color: avatarShareCopied ? "#0a0b0d" : "#f4f4f5",
+        icon: avatarShareCopied ? <Check size={20} strokeWidth={2.1} /> : <Link2 size={20} strokeWidth={1.75} />,
+        onClick: handleCopyProfileLink
+      },
+      {
+        key: "whatsapp",
+        label: "WhatsApp",
+        bg: "#16181e",
+        color: "#7cc89c",
+        icon: <FaWhatsapp size={21} />,
+        onClick: () => openSocialShare(shareTargets.whatsappUrl)
+      },
+      {
+        key: "x",
+        label: "X",
+        bg: "#16181e",
+        color: "#f4f4f5",
+        icon: <FaXTwitter size={19} />,
+        onClick: () => openSocialShare(shareTargets.xUrl)
+      },
+      {
+        key: "telegram",
+        label: "Telegram",
+        bg: "#16181e",
+        color: "#9bc4e2",
+        icon: <FaTelegram size={20} />,
+        onClick: () => openSocialShare(shareTargets.telegramUrl)
+      },
+      {
+        key: "more",
+        label: "More",
+        bg: "#16181e",
+        color: "#d1d5db",
+        icon: <MoreHorizontal size={20} strokeWidth={1.75} />,
+        onClick: handleMoreProfileShare
+      }
+    ];
+
+    const previewSrc = avatar;
+    const isSvgSrc = previewImgMeta.isSvg || String(previewSrc || "").startsWith("data:image/svg+xml");
+    const isSmallSquare =
+      previewImgMeta.width > 0 &&
+      previewImgMeta.width < 260 &&
+      previewImgMeta.height < 260;
+
+    return (
+      <div
+        ref={avatarLightboxRef}
+        data-avatar-lightbox="true"
+        onClick={handleCloseAvatarPreview}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          return false;
+        }}
+        onDragStart={(e) => e.preventDefault()}
+        style={{
+          position: "fixed",
+          inset: 0,
+          width: "100%",
+          height: "100dvh",
+          maxHeight: "100dvh",
+          overflow: "hidden",
+          overscrollBehavior: "none",
+          touchAction: "none",
+          zIndex: Math.max(subOverlayZIndex, (Number(zIndex) || 1000040) + 10),
+          backgroundColor: "var(--bg-color, #09090b)",
+          backdropFilter: "none",
+          WebkitBackdropFilter: "none",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: isDesktop
+            ? "28px 40px 32px"
+            : "max(18px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom))",
+          boxSizing: "border-box",
+          animation: "avatarLightboxFadeIn 0.22s ease-out forwards",
+          userSelect: "none",
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none"
+        }}
+      >
+        {/* Top Bar */}
+        <div style={{ width: "100%", display: "flex", justifyContent: "flex-end", alignItems: "center", flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCloseAvatarPreview();
+            }}
+            aria-label="Close profile picture"
+            style={{
+              width: "40px",
+              height: "40px",
+              borderRadius: "50%",
+              border: "none",
+              backgroundColor: "#16181e",
+              color: "#f4f4f5",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              zIndex: 2,
+              WebkitTapHighlightColor: "transparent"
+            }}
+          >
+            <X size={20} strokeWidth={2.2} />
+          </button>
+        </div>
+
+        {/* Centered Profile Photo */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px 0"
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              return false;
+            }}
+            onDragStart={(e) => e.preventDefault()}
+            style={{
+              position: "relative",
+              display: "inline-flex",
+              borderRadius: "4px",
+              overflow: "hidden",
+              border: "none",
+              boxShadow: "none",
+              backgroundColor: isSvgSrc ? "#16181e" : "#09090b",
+              animation: "avatarLightboxPopIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              WebkitTouchCallout: "none"
+            }}
+          >
+            <img
+              src={previewSrc}
+              alt={profileDisplay}
+              draggable={false}
+              onDragStart={(e) => e.preventDefault()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                return false;
+              }}
+              onLoad={(e) => {
+                const nw = e.currentTarget.naturalWidth || 0;
+                const nh = e.currentTarget.naturalHeight || 0;
+                const currentSrc = e.currentTarget.currentSrc || e.currentTarget.src || "";
+                setPreviewImgMeta({
+                  width: nw,
+                  height: nh,
+                  isSvg: currentSrc.startsWith("data:image/svg+xml") || nw === 0
+                });
+              }}
+              onError={(e) => handleAvatarError(e, profileDisplay, cleanUname)}
+              style={{
+                display: "block",
+                width: isSvgSrc
+                  ? (isDesktop ? "300px" : "min(68vw, 260px)")
+                  : (isSmallSquare ? (isDesktop ? "290px" : "min(66vw, 250px)") : "auto"),
+                height: isSvgSrc
+                  ? (isDesktop ? "300px" : "min(68vw, 260px)")
+                  : "auto",
+                maxWidth: isDesktop ? "min(62vw, 420px)" : "min(84vw, 350px)",
+                maxHeight: isDesktop ? "58vh" : "54vh",
+                objectFit: "contain",
+                pointerEvents: "none",
+                userSelect: "none",
+                WebkitUserSelect: "none",
+                WebkitTouchCallout: "none",
+                WebkitUserDrag: "none"
+              }}
+            />
+            {/* Transparent shield blocks direct touch/context-menu save prompts on the image */}
+            <div
+              aria-hidden="true"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                return false;
+              }}
+              onDragStart={(e) => e.preventDefault()}
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 1,
+                userSelect: "none",
+                WebkitUserSelect: "none",
+                WebkitTouchCallout: "none"
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Bottom TikTok-Style Share Profile Bar */}
+        <div
+          data-avatar-share-bar="true"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: "100%",
+            maxWidth: "420px",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "12px",
+            flexShrink: 0,
+            paddingTop: "8px"
+          }}
+        >
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: "600",
+              letterSpacing: "0.02em",
+              color: "#8e929c"
+            }}
+          >
+            Share profile
+          </span>
+          <div
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "space-between",
+              gap: "8px"
+            }}
+          >
+            {avatarShareActions.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={item.onClick}
+                aria-label={item.label}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: "none",
+                  border: "none",
+                  padding: "4px 2px",
+                  cursor: "pointer",
+                  color: "#d4d4d8",
+                  WebkitTapHighlightColor: "transparent"
+                }}
+              >
+                <span
+                  style={{
+                    width: "46px",
+                    height: "46px",
+                    borderRadius: "50%",
+                    backgroundColor: item.bg,
+                    color: item.color,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    transition: "transform 0.15s ease, background-color 0.15s ease"
+                  }}
+                >
+                  {item.icon}
+                </span>
+                <span
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: "500",
+                    color: "#9ca3af",
+                    lineHeight: 1.2,
+                    whiteSpace: "nowrap"
+                  }}
+                >
+                  {item.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  })() : null;
+
+  if (typeof document !== "undefined") {
+    return (
+      <>
+        {createPortal(profileModalContent, document.body)}
+        {avatarLightboxNode && createPortal(avatarLightboxNode, document.body)}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {profileModalContent}
+      {avatarLightboxNode}
+    </>
+  );
 }
 
 // 🖌 Styles (Clean AMOLED Instagram Dark Theme)
@@ -2305,12 +2902,14 @@ const navBtnStyle = {
   background: "none", 
   border: "none", 
   cursor: "pointer", 
-  minWidth: "40px",
-  minHeight: "40px",
-  padding: "6px", 
+  minWidth: "44px",
+  minHeight: "44px",
+  width: "44px",
+  height: "44px",
+  padding: 0, 
   display: "flex", 
-  alignItems: "center",
-  justifyContent: "center",
+  alignItems: "center", 
+  justifyContent: "center", 
   outline: "none",
   touchAction: "manipulation"
 };
@@ -2442,29 +3041,30 @@ const creatorBadgeTagStyle = {
 };
 
 const websiteLinkStyle = {
+  ...PROFILE_LINK_STYLE,
   display: "inline-flex",
   alignItems: "center",
   gap: "5px",
-  color: "#00aff0",
-  textDecoration: "none",
-  fontSize: "13px",
-  fontWeight: "600"
+  fontSize: "13px"
 };
 
 // Mobile Action Buttons
 const mobileActionButtonsRow = {
   display: "flex",
+  width: "100%",
   gap: "8px",
   marginTop: "8px",
   marginBottom: "4px"
 };
 
 const mobileFollowBtn = {
-  flex: 1,
+  flex: "0.85 1 0",
+  minWidth: 0,
   height: "44px",
-  borderRadius: "22px",
-  fontSize: "15px",
-  fontWeight: "700",
+  padding: "0 12px",
+  borderRadius: "9999px",
+  fontSize: "14px",
+  fontWeight: "600",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
@@ -2473,11 +3073,14 @@ const mobileFollowBtn = {
 };
 
 const mobileSubscribeBtn = {
-  flex: 1,
+  flex: "1.1 1 0",
+  minWidth: 0,
   height: "44px",
-  borderRadius: "22px",
-  fontSize: "15px",
-  fontWeight: "700",
+  padding: "0 14px",
+  borderRadius: "9999px",
+  fontSize: "13.5px",
+  fontWeight: "600",
+  whiteSpace: "nowrap",
   border: "none",
   cursor: "pointer",
   display: "flex",
@@ -2488,11 +3091,11 @@ const mobileSubscribeBtn = {
 const mobileSecondaryBtn = {
   height: "44px",
   padding: "0 18px",
-  backgroundColor: "#262626",
-  color: "#d4d4d8",
-  border: "1px solid #363636",
-  borderRadius: "22px",
-  fontSize: "14px",
+  backgroundColor: "#181a20",
+  color: "#f3f4f6",
+  border: "none",
+  borderRadius: "9999px",
+  fontSize: "13.5px",
   fontWeight: "600",
   display: "flex",
   alignItems: "center",
@@ -2503,8 +3106,8 @@ const mobileSecondaryBtn = {
 const mobileIconBtn = {
   height: "44px",
   width: "44px",
-  backgroundColor: "#262626",
-  border: "1px solid #363636",
+  backgroundColor: "#181a20",
+  border: "none",
   borderRadius: "50%",
   display: "flex",
   alignItems: "center",
@@ -2515,39 +3118,45 @@ const mobileIconBtn = {
 
 // Desktop Action Buttons
 const desktopFollowBtn = {
+  flex: "1 1 0",
+  minWidth: 0,
   height: "44px",
-  padding: "0 28px",
-  borderRadius: "22px",
-  fontSize: "15px",
+  padding: "0 20px",
+  borderRadius: "9999px",
+  fontSize: "14px",
   fontWeight: "700",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
+  whiteSpace: "nowrap",
   transition: "all 0.2s ease"
 };
 
 const desktopSubscribeBtn = {
+  flex: "1 1 0",
+  minWidth: 0,
   height: "44px",
-  padding: "0 28px",
-  borderRadius: "22px",
-  fontSize: "15px",
+  padding: "0 20px",
+  borderRadius: "9999px",
+  fontSize: "14px",
   fontWeight: "700",
   border: "none",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
-  justifyContent: "center"
+  justifyContent: "center",
+  whiteSpace: "nowrap"
 };
 
 const desktopSecondaryBtn = {
-  height: "44px",
-  padding: "0 20px",
-  backgroundColor: "#262626",
-  color: "#d4d4d8",
-  border: "1px solid #363636",
-  borderRadius: "22px",
-  fontSize: "14px",
+  height: "42px",
+  padding: "0 18px",
+  backgroundColor: "#181a20",
+  color: "#f3f4f6",
+  border: "none",
+  borderRadius: "9999px",
+  fontSize: "13.5px",
   fontWeight: "600",
   display: "flex",
   alignItems: "center",
@@ -2556,9 +3165,9 @@ const desktopSecondaryBtn = {
 };
 
 const desktopIconBtnStyle = {
-  background: "#262626",
-  border: "1px solid #363636",
-  borderRadius: "22px",
+  background: "#181a20",
+  border: "none",
+  borderRadius: "50%",
   width: "44px",
   height: "44px",
   display: "flex",
@@ -2584,7 +3193,8 @@ const tabBtnStyle = {
   gap: "4px",
   background: "none",
   border: "none",
-  padding: "9px 0",
+  padding: "10px 0",
+  minHeight: "46px",
   cursor: "pointer",
   flex: 1,
   transition: "all 0.15s ease"
@@ -2606,8 +3216,8 @@ const premiumTabContainerStyle = {
 };
 
 const lockedBannerStyle = {
-  backgroundColor: "#16181c",
-  border: "1px solid #262626",
+  backgroundColor: "var(--atelier-surface, #111114)",
+  border: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))",
   borderRadius: "16px",
   padding: "36px 24px",
   display: "flex",
@@ -2619,15 +3229,15 @@ const lockedBannerStyle = {
 };
 
 const unlockNowBtnStyle = {
-  background: "#e11d48",
-  color: "#d4d4d8",
+  background: "#16181e",
+  color: "#e5e7eb",
   border: "none",
-  borderRadius: "8px",
+  borderRadius: "9999px",
   padding: "10px 24px",
-  fontWeight: "700",
-  fontSize: "14px",
-  cursor: "pointer",
-  boxShadow: "0 2px 12px rgba(225, 29, 72, 0.25)"
+  fontWeight: "600",
+  fontSize: "13.5px",
+  letterSpacing: "0.01em",
+  cursor: "pointer"
 };
 
 const loaderCenterStyle = {
@@ -2653,8 +3263,8 @@ const errorBackBtnStyle = {
   marginTop: "16px",
   backgroundColor: "#262626",
   color: "#d4d4d8",
-  border: "1px solid #363636",
-  borderRadius: "8px",
+  border: "none",
+  borderRadius: "9999px",
   padding: "8px 18px",
   cursor: "pointer",
   fontSize: "13px",
@@ -2687,11 +3297,12 @@ const desktopCenterProfileRailStyle = {
   minWidth: 0,
   height: "100vh",
   overflowY: "auto",
-  borderLeft: "1px solid var(--border-color)",
-  borderRight: "1px solid var(--border-color)",
+  borderLeft: "1px solid var(--border-color, #22252c)",
+  borderRight: "1px solid var(--border-color, #22252c)",
   display: "flex",
   flexDirection: "column",
   position: "relative",
+  boxSizing: "border-box",
   background: "var(--bg-color)"
 };
 
@@ -2703,10 +3314,10 @@ const desktopProfileStickyHeaderStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "10px 20px",
-  backgroundColor: "rgba(9, 9, 11, 0.82)",
+  backgroundColor: "rgba(10, 11, 13, 0.88)",
   backdropFilter: "blur(16px)",
   WebkitBackdropFilter: "blur(16px)",
-  borderBottom: "1px solid var(--border-color)",
+  borderBottom: "none",
   minHeight: "53px",
   boxSizing: "border-box"
 };
@@ -2720,13 +3331,13 @@ const desktopProfileHeaderTitleStyle = {
 };
 
 const desktopBackBtnStyle = {
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+  background: "#16181e",
+  border: "none",
   borderRadius: "50%",
-  minWidth: "42px",
-  minHeight: "42px",
-  width: "42px",
-  height: "42px",
+  minWidth: "48px",
+  minHeight: "48px",
+  width: "48px",
+  height: "48px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -2736,15 +3347,50 @@ const desktopBackBtnStyle = {
 };
 
 const desktopHeaderIconBtnStyle = {
-  background: "rgba(255, 255, 255, 0.06)",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
+  background: "#16181e",
+  border: "none",
   borderRadius: "50%",
-  width: "36px",
-  height: "36px",
+  width: "40px",
+  height: "40px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
   transition: "all 0.15s ease"
+};
+
+const groupHeaderStyle = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  padding: "10px 14px",
+  marginBottom: "8px",
+  background: "#111215",
+  borderRadius: "16px",
+  border: "none"
+};
+
+const groupBackBtnStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  background: "none",
+  border: "none",
+  color: "#d4d4d8",
+  fontSize: "13.5px",
+  fontWeight: "600",
+  cursor: "pointer",
+  minHeight: "36px",
+  padding: "0 4px"
+};
+
+const groupTitleStyle = {
+  fontSize: "12.5px",
+  color: "#8e8e8e",
+  fontWeight: "500",
+  maxWidth: "52%",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap"
 };
 

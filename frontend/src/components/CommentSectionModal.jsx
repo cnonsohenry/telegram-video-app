@@ -22,11 +22,12 @@ import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { useScrollLock } from "../utils/scrollLock";
 import { useVisualViewport } from "../hooks/useVisualViewport";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 import {
   CHAT_QUICK_EMOJIS,
   CHAT_STICKERS,
   CHAT_COLORS,
-  CHAT_DOODLE_WALLPAPER,
   compressChatImage,
   preloadChatImage
 } from "../utils/chatTheme";
@@ -126,7 +127,7 @@ function getStoredUser() {
   }
 }
 
-export default function CommentSectionModal({ video, onClose, zIndex }) {
+export default function CommentSectionModal({ video, onClose, zIndex, lockScroll = true }) {
   const [comments, setComments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [newComment, setNewComment] = useState("");
@@ -141,13 +142,21 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
+  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(video), isDesktop);
   const [hasEntered, setHasEntered] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
+  const isClosingRef = useRef(false);
+  const closeTimerRef = useRef(null);
   const listRef = useRef(null);
+  useSmoothWheelScroll(listRef, { enabled: isDesktop });
   const inputRef = useRef(null);
   const localObjectUrlsRef = useRef(new Set());
   const pushedLightboxRef = useRef(false);
   const lightboxImageUrlRef = useRef(null);
   lightboxImageUrlRef.current = lightboxImageUrl;
+  const showMediaPickerRef = useRef(false);
+  showMediaPickerRef.current = showMediaPicker;
+  const handleCloseSheetRef = useRef(null);
 
   const focusComposer = useCallback(() => {
     const el = inputRef.current;
@@ -188,7 +197,13 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     .trim();
 
   // 🟢 Lock background scroll so only the modal scrolls
-  useScrollLock(true);
+  useScrollLock(lockScroll);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
   const viewport = useVisualViewport(!isDesktop);
 
   // Clean up lingering optimistic image object URLs on unmount
@@ -236,10 +251,15 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
       }
     };
     const handleKeyDown = (e) => {
-      if (e.key === "Escape" && lightboxImageUrlRef.current) {
+      if (e.key !== "Escape") return;
+      if (lightboxImageUrlRef.current) {
         e.preventDefault();
         e.stopPropagation();
         closeLightbox();
+      } else if (!showMediaPickerRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCloseSheetRef.current?.();
       }
     };
     window.addEventListener("popstate", handlePopState);
@@ -800,11 +820,25 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
 
-  const handleCloseSheet = () => {
-    if (typeof onClose === "function") {
-      onClose();
+  const handleCloseSheet = (e) => {
+    if (e && typeof e.stopPropagation === "function") {
+      e.stopPropagation();
     }
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    try {
+      if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+        document.activeElement.blur();
+      }
+    } catch (_) {}
+    setIsClosing(true);
+    closeTimerRef.current = setTimeout(() => {
+      if (typeof onClose === "function") {
+        onClose();
+      }
+    }, 170);
   };
+  handleCloseSheetRef.current = handleCloseSheet;
 
   const renderCommentEntry = (item, { isReply = false, rootParentId = item.id, parentUsername = null } = {}) => {
     const isMine = Boolean(
@@ -824,14 +858,15 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     const isSticker = item.media_type === "sticker";
     const isImage = item.media_type === "image" && Boolean(item.media_url);
     const displayText = isReply ? stripParentMention(item.content, parentUsername) : item.content;
-    const mentionStyle = { color: isMine ? "#5eead4" : "#38bdf8", fontWeight: "600" };
-    const bubbleBg = isMine ? CHAT_COLORS.ownBubble : CHAT_COLORS.otherBubble;
-    const bubbleBorder = isMine
-      ? "1px solid rgba(45, 212, 191, 0.16)"
-      : "1px solid rgba(255, 255, 255, 0.06)";
+    const mentionStyle = { color: "#d1d5db", fontWeight: "600" };
 
     const openProfile = () => {
       if (item.username) {
+        try {
+          if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+            document.activeElement.blur();
+          }
+        } catch (_) {}
         window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: item.username }));
       }
     };
@@ -848,7 +883,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
           onClick={openProfile}
         />
         <div style={commentContentWrapper}>
-          {/* Author attribution row above bubble */}
+          {/* Author Line + Timestamp */}
           <div style={commentAuthorRowStyle}>
             <span
               onClick={openProfile}
@@ -859,28 +894,29 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 {
                   ...commentDisplayNameStyle,
                   fontSize: isReply ? "12px" : "12.5px",
-                  color: isMine ? "#99f6e4" : "#d4d4d8",
+                  color: "#f4f4f5",
                   cursor: item.username ? "pointer" : "default"
                 }
               )}
             >
               {item.display_name || item.username}
             </span>
-            {item.is_verified && <TwitterVerifiedBadge size={12} style={{ flexShrink: 0 }} />}
+            {item.is_verified && <TwitterVerifiedBadge size={11.5} style={{ flexShrink: 0 }} />}
             {isCreator && <span style={creatorPillStyle}>Creator</span>}
             {isMine && !isCreator && <span style={youTagStyle}>You</span>}
+            <span style={{ color: "rgba(161, 161, 170, 0.45)", fontSize: "11px" }}>·</span>
+            <span className="nhm-tabular" style={commentDateStyle}>{formatCommentDate(item.created_at)}</span>
           </div>
 
-          {/* WhatsApp-style Bubble / Photo Card / Unboxed Sticker */}
+          {/* Unboxed Comment Text / Clean Media Frame / Compact Sticker */}
           {isSticker ? (
             <div
               style={{
-                fontSize: isReply ? "46px" : "52px",
+                fontSize: isReply ? "34px" : "40px",
                 lineHeight: 1.08,
-                padding: "3px 4px",
+                padding: "2px 0",
                 width: "fit-content",
-                filter: "drop-shadow(0 3px 10px rgba(0, 0, 0, 0.45))",
-                opacity: item._optimistic ? 0.78 : 1
+                opacity: item._optimistic ? 0.75 : 1
               }}
             >
               {displayText}
@@ -889,16 +925,10 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
             <div
               style={{
                 position: "relative",
-                padding: "4px",
-                borderRadius: "4px 16px 16px 16px",
-                backgroundColor: bubbleBg,
-                border: bubbleBorder,
-                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.36)",
                 width: "fit-content",
-                maxWidth: "min(236px, 100%)",
+                maxWidth: "min(196px, 100%)",
                 marginTop: "4px",
-                opacity: item._optimistic && !item._uploading ? 0.78 : 1,
-                overflow: "hidden"
+                opacity: item._optimistic && !item._uploading ? 0.75 : 1
               }}
             >
               <img
@@ -911,38 +941,40 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 style={{
                   display: "block",
                   width: "100%",
-                  maxWidth: "220px",
-                  maxHeight: "280px",
-                  borderRadius: "12px",
+                  maxWidth: "184px",
+                  maxHeight: "220px",
+                  borderRadius: "14px",
+                  border: "none",
                   objectFit: "cover",
                   cursor: "pointer",
-                  backgroundColor: "#111216"
+                  backgroundColor: "#16181e"
                 }}
               />
               {item._uploading && (
                 <div
                   style={{
                     position: "absolute",
-                    bottom: displayText ? "40px" : "12px",
-                    right: "12px",
+                    bottom: displayText ? "34px" : "8px",
+                    right: "8px",
                     display: "flex",
                     alignItems: "center",
                     gap: "5px",
                     padding: "4px 9px",
-                    borderRadius: "999px",
-                    backgroundColor: "rgba(9, 9, 11, 0.84)",
-                    fontSize: "11px",
+                    borderRadius: "9999px",
+                    backgroundColor: "rgba(10, 11, 13, 0.86)",
+                    border: "none",
+                    fontSize: "10.5px",
                     fontWeight: "600",
-                    color: "#e4e4e7",
+                    color: "#e5e7eb",
                     ...desktopBlur(isDesktop, 6)
                   }}
                 >
-                  <Loader2 size={11} className="nhm-spin" color={CHAT_COLORS.tealAccent} />
+                  <Loader2 size={10} className="nhm-spin" color="#e5e7eb" />
                   <span>Sending</span>
                 </div>
               )}
               {displayText && (
-                <div style={{ ...commentBubbleTextStyle, padding: "7px 8px 4px 8px", fontSize: isReply ? "13.5px" : "14px" }}>
+                <div style={{ ...commentBubbleTextStyle, marginTop: "4px", fontSize: isReply ? "13px" : "13.5px" }}>
                   {renderClickableCaption(displayText, undefined, mentionStyle)}
                 </div>
               )}
@@ -950,27 +982,19 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
           ) : (
             <div
               style={{
-                padding: isReply ? "8px 12px" : "9px 13px",
-                borderRadius: "4px 16px 16px 16px",
-                backgroundColor: bubbleBg,
-                border: bubbleBorder,
-                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.34)",
-                width: "fit-content",
-                maxWidth: "100%",
-                marginTop: "4px",
-                opacity: item._optimistic ? 0.8 : 1
+                ...commentBubbleTextStyle,
+                marginTop: "2px",
+                fontSize: isReply ? "13px" : "13.5px",
+                opacity: item._optimistic ? 0.72 : 1
               }}
             >
-              <div style={{ ...commentBubbleTextStyle, fontSize: isReply ? "13.5px" : "14px" }}>
-                {renderClickableCaption(displayText, undefined, mentionStyle)}
-              </div>
+              {renderClickableCaption(displayText, undefined, mentionStyle)}
             </div>
           )}
 
-          {/* Action Row: Timestamp, Reply & Delete on left; Like & Dislike on right */}
+          {/* Sleek Action Row */}
           <div style={commentActionRowStyle}>
             <div style={commentActionLeftStyle}>
-              <span style={commentDateStyle}>{formatCommentDate(item.created_at)}</span>
               <button
                 type="button"
                 onClick={() => handleReplyClick(item, isReply, rootParentId)}
@@ -987,7 +1011,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   aria-label="Delete comment"
                   title="Delete comment"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={16} strokeWidth={1.7} />
                 </button>
               )}
             </div>
@@ -1001,16 +1025,17 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 aria-label={isReply ? "Like reply" : "Like comment"}
               >
                 <Heart
-                  size={isReply ? 17 : 18}
-                  strokeWidth={2}
-                  color={item.user_liked ? "#e11d48" : "#8e8e93"}
-                  fill={item.user_liked ? "#e11d48" : "none"}
+                  size={isReply ? 17.5 : 18.5}
+                  strokeWidth={1.75}
+                  color={item.user_liked ? "#fb7185" : "#71717a"}
+                  fill={item.user_liked ? "#fb7185" : "none"}
                 />
                 {Number(item.likes_count || 0) > 0 && (
                   <span
+                    className="nhm-tabular"
                     style={{
-                      fontSize: isReply ? "11px" : "12px",
-                      color: item.user_liked ? "#e11d48" : "#a1a1aa",
+                      fontSize: "11.5px",
+                      color: item.user_liked ? "#fb7185" : "#71717a",
                       fontWeight: 600
                     }}
                   >
@@ -1027,10 +1052,10 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 aria-label={isReply ? "Dislike reply" : "Dislike comment"}
               >
                 <ThumbsDown
-                  size={isReply ? 16 : 17}
-                  strokeWidth={2}
-                  color={item.user_disliked ? "#e11d48" : "#8e8e93"}
-                  fill={item.user_disliked ? "#e11d48" : "none"}
+                  size={isReply ? 17 : 17.5}
+                  strokeWidth={1.75}
+                  color={item.user_disliked ? "#fb7185" : "#71717a"}
+                  fill={item.user_disliked ? "#fb7185" : "none"}
                 />
               </button>
             </div>
@@ -1040,10 +1065,11 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
     );
   };
 
+  const frozenViewportBoxRef = useRef(null);
   const hasDraftText = Boolean(newComment.trim());
   const commentCountDisplay = isLoading ? (video.comments_count || 0) : comments.length;
   const hasMobileViewportBox = !isDesktop && viewport.height > 120;
-  const mobileBackdropBox = hasMobileViewportBox
+  const liveMobileBackdropBox = hasMobileViewportBox
     ? {
         top: `${viewport.top}px`,
         left: `${viewport.left}px`,
@@ -1053,63 +1079,122 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
         height: `${viewport.height}px`
       }
     : {};
+  if (!isClosing) {
+    frozenViewportBoxRef.current = liveMobileBackdropBox;
+  }
+  const mobileBackdropBox = isClosing && frozenViewportBoxRef.current
+    ? frozenViewportBoxRef.current
+    : liveMobileBackdropBox;
   const isMobileKeyboardOpen = !isDesktop && viewport.keyboardOpen;
+
+  const backdropAnimation = isClosing
+    ? "nhmCommentFadeOut 0.17s ease-out forwards"
+    : hasEntered
+      ? "none"
+      : "nhmCommentFadeIn 0.18s ease-out forwards";
+
+  const sheetAnimation = isClosing
+    ? "nhmCommentSheetDown 0.17s cubic-bezier(0.32, 0.72, 0, 1) forwards"
+    : hasEntered || isMobileKeyboardOpen
+      ? "none"
+      : "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards";
+
+  const isPlayerSideAnchor = Boolean(isDesktop && middlePaneRect?.isPlayerSidePane);
+  const desktopSheetWidth = isDesktop
+    ? (middlePaneRect ? `${middlePaneRect.width}px` : "620px")
+    : undefined;
 
   const modalContent = (
     <>
       <div
+        data-bottom-sheet-overlay="true"
         style={{
           ...commentBackdropStyle,
+          justifyContent: "flex-end",
+          alignItems: isPlayerSideAnchor ? "stretch" : (isDesktop && middlePaneRect ? "flex-start" : "center"),
+          ...(isPlayerSideAnchor
+            ? {
+                top: `${middlePaneRect.top ?? 0}px`,
+                bottom: "auto",
+                left: `${middlePaneRect.left}px`,
+                right: "auto",
+                width: `${middlePaneRect.width}px`,
+                height: typeof middlePaneRect.height === "number" ? `${middlePaneRect.height}px` : "100%",
+                borderRadius: "0 20px 20px 0",
+                backgroundColor: "rgba(9, 10, 14, 0.34)"
+              }
+            : {}),
           ...mobileBackdropBox,
           zIndex: zIndex || 1000050,
-          animation: hasEntered ? "none" : "nhmCommentFadeIn 0.2s ease forwards",
-          ...desktopBlur(isDesktop, 6)
+          animation: backdropAnimation,
+          pointerEvents: "auto"
         }}
-        onAnimationEnd={() => setHasEntered(true)}
         onClick={(e) => {
-          if (e.target === e.currentTarget) handleCloseSheet();
+          e.stopPropagation();
+          if (e.target === e.currentTarget) handleCloseSheet(e);
         }}
       >
-        {/* Chat-themed bottom sheet with static GPU-isolated doodle wallpaper */}
+        {/* Borderless fluid comment sheet */}
         <div
           style={{
             ...commentBottomSheetStyle,
-            height: isDesktop
-              ? "min(78%, 680px)"
-              : isMobileKeyboardOpen
-                ? viewport.height < 420
-                  ? "100%"
-                  : "calc(100% - 8px)"
-                : "min(82%, 680px)",
-            maxHeight: isMobileKeyboardOpen
-              ? viewport.height < 420
-                ? "100%"
-                : "calc(100% - 8px)"
-              : commentBottomSheetStyle.maxHeight,
-            borderRadius: isMobileKeyboardOpen && viewport.height < 400
-              ? "14px 14px 0 0"
-              : commentBottomSheetStyle.borderRadius,
-            willChange: hasEntered || isMobileKeyboardOpen ? "auto" : "transform",
-            animation: hasEntered || isMobileKeyboardOpen
-              ? "none"
-              : "nhmCommentSheetUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+            width: isPlayerSideAnchor ? "100%" : (isDesktop && middlePaneRect ? desktopSheetWidth : "100%"),
+            maxWidth: isPlayerSideAnchor ? "100%" : (isDesktop ? desktopSheetWidth : "560px"),
+            marginLeft: isPlayerSideAnchor ? 0 : (isDesktop && middlePaneRect ? `${middlePaneRect.left}px` : undefined),
+            height: isPlayerSideAnchor
+              ? "calc(100% - 72px)"
+              : isDesktop
+                ? "min(78%, 680px)"
+                : isMobileKeyboardOpen
+                  ? viewport.height < 420
+                    ? "100%"
+                    : "calc(100% - 8px)"
+                  : "min(73%, 660px)",
+            maxHeight: isPlayerSideAnchor
+              ? "calc(100% - 72px)"
+              : isDesktop
+                ? "min(84%, 720px)"
+                : isMobileKeyboardOpen
+                  ? viewport.height < 420
+                    ? "100%"
+                    : "calc(100% - 8px)"
+                  : "min(76%, 700px)",
+            backgroundColor: isPlayerSideAnchor ? "rgba(14, 15, 19, 0.96)" : commentBottomSheetStyle.backgroundColor,
+            border: isDesktop && !isPlayerSideAnchor ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+            borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+            borderBottom: isDesktop ? "none" : undefined,
+            borderRadius: isPlayerSideAnchor
+              ? "18px 18px 0 0"
+              : isDesktop
+                ? "24px 24px 0 0"
+                : isMobileKeyboardOpen && viewport.height < 400
+                  ? "16px 16px 0 0"
+                  : "24px 24px 0 0",
+            boxShadow: isDesktop
+              ? "0 -10px 32px rgba(0, 0, 0, 0.42)"
+              : commentBottomSheetStyle.boxShadow,
+            animation: sheetAnimation,
+            pointerEvents: isClosing ? "none" : "auto"
           }}
-          onAnimationEnd={() => setHasEntered(true)}
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget && !isClosingRef.current) {
+              setHasEntered(true);
+            }
+          }}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Dedicated static GPU wallpaper layer so scroll/typing never invalidates SVG tiles */}
-          <div aria-hidden="true" style={wallpaperLayerStyle} />
-
-          {/* Elevated Header */}
+          {/* Seamless Header */}
           <div
             style={{
               ...commentFrostedHeaderStyle,
-              ...desktopBlur(isDesktop, 20, CHAT_COLORS.headerBg)
+              ...desktopBlur(isDesktop, 20, "rgba(14, 15, 19, 0.9)")
             }}
           >
-            <div style={dragHandleWrapper}>
-              <div style={dragHandlePill} />
-            </div>
+            {!isDesktop && (
+              <div style={dragHandleWrapper}>
+                <div style={dragHandlePill} />
+              </div>
+            )}
 
             {searchPhrase && (
               <div
@@ -1126,14 +1211,17 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   if (textEl) textEl.style.textDecoration = "none";
                 }}
               >
-                <Search size={14} color={CHAT_COLORS.tealAccent} style={{ flexShrink: 0 }} />
+                <Search size={14} strokeWidth={1.85} color="var(--atelier-calm-blue, #78b2e0)" style={{ flexShrink: 0 }} />
                 <span style={searchPhraseLabelStyle}>Search</span>
-                <span style={searchPhraseDotStyle}>•</span>
+                <span style={searchPhraseDotStyle}>·</span>
                 <span className="search-phrase-text" style={searchPhraseTextStyle}>{searchPhrase}</span>
               </div>
             )}
 
-            <div style={commentHeaderWrapperStyle}>
+            <div style={{
+              ...commentHeaderWrapperStyle,
+              padding: isDesktop ? "14px 16px 10px 18px" : "4px 12px 10px 16px"
+            }}>
               <h3 style={commentHeaderTitleStyle}>
                 {commentCountDisplay} {commentCountDisplay === 1 ? "Comment" : "Comments"}
               </h3>
@@ -1143,21 +1231,21 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 style={closeBottomSheetBtnStyle}
                 aria-label="Close comments"
               >
-                <X size={18} color="#d4d4d8" />
+                <X size={18} strokeWidth={2} color="#e5e7eb" />
               </button>
             </div>
           </div>
 
-          {/* Comment List over Doodle Wallpaper */}
+          {/* Comment List */}
           <div style={commentsListStyle} className="custom-scrollbar" ref={listRef}>
             {isLoading ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: "18px", padding: "8px 0" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "14px", padding: "6px 0" }}>
                 {[1, 2, 3].map((i) => (
-                  <div key={i} style={{ display: "flex", gap: "12px", alignItems: "flex-start", opacity: 0.65 }}>
-                    <div style={{ width: "36px", height: "36px", borderRadius: "50%", backgroundColor: "#202126", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
-                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <div style={{ width: "92px", height: "11px", borderRadius: "4px", backgroundColor: "#202126", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
-                      <div style={{ width: "70%", height: "38px", borderRadius: "4px 16px 16px 16px", backgroundColor: "#202126", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
+                  <div key={i} style={{ display: "flex", gap: "10px", alignItems: "flex-start", opacity: 0.55 }}>
+                    <div style={{ width: "30px", height: "30px", borderRadius: "50%", backgroundColor: "#16181e", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "6px" }}>
+                      <div style={{ width: "86px", height: "10px", borderRadius: "9999px", backgroundColor: "#16181e", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
+                      <div style={{ width: "68%", height: "14px", borderRadius: "9999px", backgroundColor: "#16181e", animation: "nhmCommentSkeletonPulse 1.5s infinite" }} />
                     </div>
                   </div>
                 ))}
@@ -1165,12 +1253,19 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
             ) : structuredComments.length === 0 ? (
               <div style={emptyCommentsStateStyle}>
                 <div style={emptyCommentsPillStyle}>
-                  No comments yet. Drop a note, sticker, or photo!
+                  No remarks yet — share a thought or reaction below.
                 </div>
               </div>
             ) : (
-              structuredComments.map((p) => (
-                <div key={p.id} style={commentItemContainerStyle}>
+              structuredComments.map((p, idx) => (
+                <div
+                  key={p.id}
+                  style={
+                    idx === structuredComments.length - 1
+                      ? { ...commentItemContainerStyle, borderBottom: "none", paddingBottom: "2px" }
+                      : commentItemContainerStyle
+                  }
+                >
                   {renderCommentEntry(p, { isReply: false, rootParentId: p.id })}
 
                   {p.replies && p.replies.length > 0 && (
@@ -1187,7 +1282,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                                 <span>
                                   {`View ${p.replies.length} ${p.replies.length === 1 ? "reply" : "replies"}`}
                                 </span>
-                                <ChevronDown size={13} color="#a1a1aa" />
+                                <ChevronDown size={15} color="#a1a1aa" />
                               </button>
                             </div>
                           )}
@@ -1214,7 +1309,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                                   style={repliesToggleBtnStyle}
                                 >
                                   <span>Hide replies</span>
-                                  <ChevronUp size={13} color="#a1a1aa" />
+                                  <ChevronUp size={15} color="#a1a1aa" />
                                 </button>
                               </div>
                             </div>
@@ -1253,7 +1348,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   style={cancelReplyBtnStyle}
                   aria-label="Cancel reply"
                 >
-                  <X size={14} color="#a1a1aa" />
+                  <X size={17} color="#a1a1aa" />
                 </button>
               </div>
             )}
@@ -1263,7 +1358,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
               <div
                 style={{
                   ...stickerTrayCardStyle,
-                  ...desktopBlur(isDesktop, 16, CHAT_COLORS.trayBg)
+                  ...desktopBlur(isDesktop, 16, "#14161c")
                 }}
               >
                 <div style={stickerTrayHeaderStyle}>
@@ -1274,7 +1369,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                     style={stickerTrayCloseBtnStyle}
                     aria-label="Close stickers"
                   >
-                    <X size={15} />
+                    <X size={18} />
                   </button>
                 </div>
 
@@ -1309,12 +1404,16 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
               </div>
             )}
 
-            {/* Fat Composer Pill + Matched Send Circle */}
-            <div style={composerCapsuleRowStyle}>
+            {/* Pill Composer + Send Circle */}
+            <div style={{
+              ...composerCapsuleRowStyle,
+              ...(isPlayerSideAnchor ? { padding: "0 10px", gap: "6px" } : {})
+            }}>
               <div
                 style={{
                   ...composerCapsuleStyle,
-                  ...desktopBlur(isDesktop, 14, CHAT_COLORS.composerBg)
+                  ...(isPlayerSideAnchor ? { minHeight: "46px", padding: "3px 6px", gap: "2px" } : {}),
+                  ...desktopBlur(isDesktop, 14, "#16181e")
                 }}
               >
                 <button
@@ -1323,10 +1422,11 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   aria-label="Stickers and emojis"
                   style={{
                     ...composerIconBtnStyle,
-                    color: showStickerTray ? CHAT_COLORS.tealAccent : "#a1a1aa"
+                    ...(isPlayerSideAnchor ? { width: "36px", height: "36px" } : {}),
+                    color: showStickerTray ? "#f3f4f6" : "#8e929c"
                   }}
                 >
-                  <Smile size={21} strokeWidth={2} />
+                  <Smile size={isPlayerSideAnchor ? 20 : 22} strokeWidth={1.75} />
                 </button>
 
                 <textarea
@@ -1344,7 +1444,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   onChange={(e) => {
                     setNewComment(e.target.value);
                     e.target.style.height = "auto";
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 110)}px`;
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
@@ -1355,9 +1455,12 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   placeholder={
                     replyingTo
                       ? `Reply to ${replyingTo.displayName || replyingTo.username}...`
-                      : "Add a comment..."
+                      : "Write a remark..."
                   }
-                  style={composerTextareaStyle}
+                  style={{
+                    ...composerTextareaStyle,
+                    ...(isPlayerSideAnchor ? { fontSize: "14.5px", padding: "10px 4px", minHeight: "40px" } : {})
+                  }}
                 />
 
                 <button
@@ -1373,14 +1476,15 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                   title="Add picture"
                   style={{
                     ...composerIconBtnStyle,
-                    color: uploadingMedia ? CHAT_COLORS.tealAccent : "#a1a1aa",
+                    ...(isPlayerSideAnchor ? { width: "36px", height: "36px" } : {}),
+                    color: uploadingMedia ? "#f3f4f6" : "#8e929c",
                     cursor: uploadingMedia ? "wait" : "pointer"
                   }}
                 >
                   {uploadingMedia ? (
-                    <Loader2 size={20} className="nhm-spin" color={CHAT_COLORS.tealAccent} />
+                    <Loader2 size={20} className="nhm-spin" color="#f3f4f6" />
                   ) : (
-                    <ImagePlus size={20} strokeWidth={2} />
+                    <ImagePlus size={isPlayerSideAnchor ? 20 : 22} strokeWidth={1.75} />
                   )}
                 </button>
               </div>
@@ -1390,17 +1494,12 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 disabled={isPosting || uploadingMedia || !hasDraftText}
                 onMouseDown={(e) => e.preventDefault()}
                 style={{
-                  width: "50px",
-                  height: "50px",
+                  width: isPlayerSideAnchor ? "44px" : "50px",
+                  height: isPlayerSideAnchor ? "44px" : "50px",
                   borderRadius: "50%",
-                  border: hasDraftText ? "none" : "1px solid rgba(255, 255, 255, 0.08)",
-                  backgroundColor: hasDraftText
-                    ? CHAT_COLORS.lightActionBg
-                    : isDesktop
-                      ? CHAT_COLORS.composerBg
-                      : "#202126",
-                  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.42)",
-                  color: hasDraftText ? CHAT_COLORS.lightActionInk : "#71717a",
+                  border: "none",
+                  backgroundColor: hasDraftText ? "#f3f4f6" : "#16181e",
+                  color: hasDraftText ? "#0a0b0d" : "#71717a",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -1411,7 +1510,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
                 }}
                 aria-label="Send comment"
               >
-                {isPosting ? <Loader2 size={19} className="nhm-spin" /> : <Send size={19} />}
+                {isPosting ? <Loader2 size={isPlayerSideAnchor ? 18 : 20} className="nhm-spin" /> : <Send size={isPlayerSideAnchor ? 18 : 20} strokeWidth={1.85} />}
               </button>
             </div>
           </form>
@@ -1433,7 +1532,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
           style={{
             position: "fixed",
             inset: 0,
-            zIndex: (zIndex || 1000050) + 20,
+            zIndex: Math.max((zIndex || 1000220) + 2, 2000050),
             backgroundColor: "rgba(0, 0, 0, 0.94)",
             display: "flex",
             alignItems: "center",
@@ -1450,8 +1549,8 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
               position: "absolute",
               top: "18px",
               right: "18px",
-              width: "40px",
-              height: "40px",
+              width: "46px",
+              height: "46px",
               borderRadius: "50%",
               backgroundColor: "rgba(39, 39, 42, 0.88)",
               border: "none",
@@ -1462,7 +1561,7 @@ export default function CommentSectionModal({ video, onClose, zIndex }) {
               cursor: "pointer"
             }}
           >
-            <X size={20} />
+            <X size={24} />
           </button>
           <img
             src={lightboxImageUrl}
@@ -1495,52 +1594,41 @@ const commentBackdropStyle = {
   width: "100%",
   height: "100%",
   zIndex: 1000050,
-  backgroundColor: "rgba(0, 0, 0, 0.78)",
+  backgroundColor: "rgba(0, 0, 0, 0.32)",
   display: "flex",
   flexDirection: "column",
   justifyContent: "flex-end",
   alignItems: "center",
   overflow: "hidden",
   overscrollBehavior: "contain",
-  touchAction: "none"
+  touchAction: "none",
+  transform: "translateZ(0)"
 };
 
 const commentBottomSheetStyle = {
   position: "relative",
   isolation: "isolate",
-  contain: "layout paint",
+  contain: "layout style",
   width: "100%",
-  maxWidth: "600px",
-  maxHeight: "calc(100% - 20px)",
-  backgroundColor: CHAT_COLORS.canvas,
-  borderTop: "1px solid rgba(255, 255, 255, 0.09)",
-  borderLeft: "1px solid rgba(255, 255, 255, 0.06)",
-  borderRight: "1px solid rgba(255, 255, 255, 0.06)",
+  maxWidth: "560px",
+  maxHeight: "min(76%, 700px)",
+  backgroundColor: "#0e0f13",
   borderRadius: "24px 24px 0 0",
   display: "flex",
   flexDirection: "column",
+  boxSizing: "border-box",
   overflow: "hidden",
+  transform: "translate3d(0, 0, 0)",
   backfaceVisibility: "hidden",
   WebkitBackfaceVisibility: "hidden",
-  boxShadow: "0 -12px 44px rgba(0, 0, 0, 0.88)"
-};
-
-const wallpaperLayerStyle = {
-  position: "absolute",
-  inset: 0,
-  zIndex: 0,
-  pointerEvents: "none",
-  backgroundImage: CHAT_DOODLE_WALLPAPER,
-  backgroundSize: "380px 380px",
-  backgroundRepeat: "repeat",
-  transform: "translateZ(0)"
+  boxShadow: "0 -6px 24px rgba(0, 0, 0, 0.28)"
 };
 
 const commentFrostedHeaderStyle = {
   position: "relative",
   zIndex: 2,
-  backgroundColor: "rgba(22, 24, 29, 0.97)",
-  borderBottom: CHAT_COLORS.headerBorder,
+  backgroundColor: "rgba(14, 15, 19, 0.96)",
+  borderBottom: "none",
   flexShrink: 0
 };
 
@@ -1548,46 +1636,48 @@ const dragHandleWrapper = {
   width: "100%",
   display: "flex",
   justifyContent: "center",
-  paddingTop: "9px",
-  paddingBottom: "4px",
+  paddingTop: "8px",
+  paddingBottom: "2px",
   flexShrink: 0
 };
 
 const dragHandlePill = {
   width: "36px",
-  height: "4px",
-  borderRadius: "2px",
-  backgroundColor: "rgba(255, 255, 255, 0.22)"
+  height: "3.5px",
+  borderRadius: "9999px",
+  backgroundColor: "rgba(255, 255, 255, 0.18)"
 };
 
 const commentHeaderWrapperStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "6px 18px 12px 20px",
+  padding: "3px 14px 8px 16px",
   flexShrink: 0
 };
 
 const commentHeaderTitleStyle = {
   margin: 0,
-  fontSize: "15.5px",
+  fontFamily: "inherit",
+  fontSize: "16px",
   fontWeight: 700,
   color: "#f4f4f5",
-  letterSpacing: "-0.1px"
+  letterSpacing: "-0.02em"
 };
 
 const closeBottomSheetBtnStyle = {
-  width: "34px",
-  height: "34px",
+  width: "40px",
+  height: "40px",
   borderRadius: "50%",
-  backgroundColor: "#27272a",
+  backgroundColor: "#16181e",
   border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
   transition: "opacity 0.15s ease",
-  flexShrink: 0
+  flexShrink: 0,
+  touchAction: "manipulation"
 };
 
 const commentsListStyle = {
@@ -1597,10 +1687,10 @@ const commentsListStyle = {
   flex: 1,
   minHeight: 0,
   overflowY: "auto",
-  padding: "14px 16px 12px 16px",
+  padding: "6px 16px 12px 16px",
   display: "flex",
   flexDirection: "column",
-  gap: "16px",
+  gap: "12px",
   willChange: "scroll-position",
   overscrollBehavior: "contain",
   overscrollBehaviorY: "contain",
@@ -1613,16 +1703,15 @@ const emptyCommentsStateStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "24px 12px"
+  padding: "16px 12px"
 };
 
 const emptyCommentsPillStyle = {
   padding: "10px 16px",
-  borderRadius: "14px",
-  backgroundColor: "rgba(24, 24, 27, 0.85)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
-  color: "#a1a1aa",
-  fontSize: "13.5px",
+  borderRadius: "9999px",
+  backgroundColor: "#14161b",
+  color: "#8e929c",
+  fontSize: "13px",
   textAlign: "center"
 };
 
@@ -1633,14 +1722,15 @@ const commentItemStyle = {
 };
 
 const commentAvatarStyle = {
-  width: "36px",
-  height: "36px",
+  width: "30px",
+  height: "30px",
   borderRadius: "50%",
   objectFit: "cover",
   flexShrink: 0,
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  backgroundColor: "#202126",
-  cursor: "pointer"
+  border: "none",
+  backgroundColor: "#16181e",
+  cursor: "pointer",
+  marginTop: "1px"
 };
 
 const commentContentWrapper = {
@@ -1653,38 +1743,38 @@ const commentContentWrapper = {
 const commentAuthorRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "5px",
+  gap: "6px",
   flexWrap: "wrap",
   lineHeight: 1.2
 };
 
 const commentDisplayNameStyle = {
   fontSize: "12.5px",
-  fontWeight: "700",
-  color: "#d4d4d8",
-  letterSpacing: "-0.1px"
+  fontWeight: "600",
+  color: "#f4f4f5",
+  letterSpacing: "-0.01em"
 };
 
 const creatorPillStyle = {
-  fontSize: "10px",
+  fontSize: "9.5px",
   fontWeight: "700",
-  color: CHAT_COLORS.tealAccent,
-  backgroundColor: "rgba(20, 184, 166, 0.16)",
-  border: "1px solid rgba(45, 212, 191, 0.28)",
-  padding: "1px 6px",
-  borderRadius: "999px",
+  color: "#d1d5db",
+  backgroundColor: "#1a1d24",
+  border: "none",
+  padding: "1.5px 7px",
+  borderRadius: "9999px",
   letterSpacing: "0.02em"
 };
 
 const youTagStyle = {
-  fontSize: "10.5px",
+  fontSize: "10px",
   fontWeight: "600",
-  color: CHAT_COLORS.tealAccent
+  color: "#9ca3af"
 };
 
 const commentBubbleTextStyle = {
-  fontSize: "14px",
-  color: "#f4f4f5",
+  fontSize: "13.5px",
+  color: "#e4e4e7",
   margin: 0,
   lineHeight: "1.42",
   whiteSpace: "pre-wrap",
@@ -1696,11 +1786,15 @@ const commentDeleteBtnStyle = {
   border: "none",
   color: "#71717a",
   cursor: "pointer",
-  padding: "2px 4px",
+  minWidth: "34px",
+  minHeight: "32px",
+  padding: "4px 6px",
+  borderRadius: "9999px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  opacity: 0.85
+  opacity: 0.78,
+  WebkitTapHighlightColor: "transparent"
 };
 
 const composerBottomWrapperStyle = {
@@ -1708,19 +1802,21 @@ const composerBottomWrapperStyle = {
   zIndex: 2,
   display: "flex",
   flexDirection: "column",
-  padding: "6px 0 max(12px, env(safe-area-inset-bottom)) 0",
-  background:
-    "linear-gradient(180deg, rgba(11, 12, 16, 0) 0%, rgba(11, 12, 16, 0.84) 28%, rgba(11, 12, 16, 0.96) 100%)",
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "8px 0 max(12px, env(safe-area-inset-bottom)) 0",
+  backgroundColor: "#0e0f13",
+  borderTop: "none",
   flexShrink: 0
 };
 
 const stickerTrayCardStyle = {
   margin: "0 12px 8px 12px",
   padding: "12px",
-  borderRadius: "20px",
-  backgroundColor: "#1b1c22",
-  border: "1px solid rgba(255, 255, 255, 0.09)",
-  boxShadow: "0 10px 32px rgba(0, 0, 0, 0.65)"
+  borderRadius: "24px",
+  backgroundColor: "#14161c",
+  border: "1px solid rgba(255, 255, 255, 0.07)",
+  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.26)"
 };
 
 const stickerTrayHeaderStyle = {
@@ -1728,39 +1824,46 @@ const stickerTrayHeaderStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   marginBottom: "8px",
-  padding: "0 2px"
+  padding: "0 4px"
 };
 
 const stickerTrayTitleStyle = {
-  fontSize: "12px",
-  fontWeight: "700",
-  color: "#a1a1aa",
-  letterSpacing: "0.04em"
+  fontSize: "11px",
+  fontWeight: "600",
+  color: "#8e929c",
+  letterSpacing: "0.08em"
 };
 
 const stickerTrayCloseBtnStyle = {
   background: "none",
   border: "none",
-  color: "#71717a",
+  color: "#8e929c",
   cursor: "pointer",
-  padding: "2px"
+  width: "34px",
+  height: "34px",
+  borderRadius: "50%",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 0
 };
 
 const quickEmojiRowStyle = {
   display: "flex",
   justifyContent: "space-between",
-  gap: "4px",
+  gap: "6px",
   paddingBottom: "10px",
-  marginBottom: "10px",
-  borderBottom: "1px solid rgba(255, 255, 255, 0.08)"
+  marginBottom: "8px",
+  borderBottom: "none"
 };
 
 const quickEmojiBtnStyle = {
   flex: 1,
-  height: "34px",
-  borderRadius: "10px",
+  minWidth: 0,
+  height: "36px",
+  borderRadius: "9999px",
   border: "none",
-  backgroundColor: "rgba(255, 255, 255, 0.05)",
+  backgroundColor: "#1b1e26",
   fontSize: "19px",
   cursor: "pointer",
   display: "flex",
@@ -1778,9 +1881,9 @@ const stickerGridStyle = {
 
 const stickerBtnStyle = {
   height: "52px",
-  borderRadius: "14px",
+  borderRadius: "16px",
   border: "none",
-  backgroundColor: "rgba(255, 255, 255, 0.04)",
+  backgroundColor: "#1b1e26",
   fontSize: "30px",
   cursor: "pointer",
   display: "flex",
@@ -1789,7 +1892,10 @@ const stickerBtnStyle = {
 };
 
 const composerCapsuleRowStyle = {
-  padding: "2px 12px 0 12px",
+  width: "100%",
+  minWidth: 0,
+  boxSizing: "border-box",
+  padding: "0 12px",
   display: "flex",
   alignItems: "flex-end",
   gap: "8px"
@@ -1797,16 +1903,18 @@ const composerCapsuleRowStyle = {
 
 const composerCapsuleStyle = {
   flex: 1,
+  minWidth: 0,
+  maxWidth: "100%",
   minHeight: "52px",
-  borderRadius: "26px",
-  backgroundColor: "#202126",
-  border: "1px solid rgba(255, 255, 255, 0.09)",
-  boxShadow: "0 4px 18px rgba(0, 0, 0, 0.42)",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "flex-end",
-  padding: "4px 6px",
-  gap: "2px",
-  boxSizing: "border-box"
+  padding: "4px 8px",
+  gap: "4px",
+  boxSizing: "border-box",
+  overflow: "hidden"
 };
 
 const composerIconBtnStyle = {
@@ -1825,12 +1933,15 @@ const composerIconBtnStyle = {
 
 const composerTextareaStyle = {
   flex: 1,
-  minHeight: "42px",
-  maxHeight: "110px",
+  minWidth: 0,
+  width: "100%",
+  maxWidth: "100%",
+  minHeight: "44px",
+  maxHeight: "128px",
   backgroundColor: "transparent",
   color: "#f4f4f5",
   border: "none",
-  padding: "10px 4px",
+  padding: "10px 6px",
   fontSize: "15.5px",
   outline: "none",
   resize: "none",
@@ -1843,24 +1954,26 @@ const replyingBannerStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  margin: "0 14px 8px 14px",
-  padding: "7px 12px",
-  borderRadius: "14px",
-  backgroundColor: "#202126",
-  border: "1px solid rgba(45, 212, 191, 0.25)",
-  borderLeft: `3px solid ${CHAT_COLORS.tealPill}`
+  margin: "0 12px 8px 12px",
+  padding: "6px 10px 6px 14px",
+  borderRadius: "9999px",
+  backgroundColor: "#16181e",
+  border: "none"
 };
 
 const replyingBannerTextStyle = {
-  fontSize: "12.5px",
-  color: "#a1a1aa"
+  fontSize: "12px",
+  color: "#9ca3af"
 };
 
 const cancelReplyBtnStyle = {
   background: "none",
   border: "none",
   cursor: "pointer",
-  padding: "2px",
+  width: "32px",
+  height: "32px",
+  borderRadius: "50%",
+  padding: 0,
   display: "flex",
   alignItems: "center",
   justifyContent: "center"
@@ -1870,91 +1983,94 @@ const commentActionRowStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  marginTop: "8px",
+  marginTop: "2px",
   width: "100%"
 };
 
 const commentActionLeftStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "14px"
+  gap: "12px"
 };
 
 const commentActionRightStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "4px"
+  gap: "2px"
 };
 
 const commentDateStyle = { 
-  fontSize: "12px", 
-  color: "#71767b", 
+  fontSize: "11px", 
+  color: "#71717a", 
   fontWeight: "400" 
 };
 
 const commentReplyBtnStyle = {
   background: "none",
   border: "none",
-  padding: 0,
+  minHeight: "32px",
+  padding: "4px 6px 4px 0",
   fontSize: "12px",
   fontWeight: "600",
-  color: "#a1a1aa",
+  color: "#8e929c",
   cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
   transition: "color 0.15s ease"
 };
 
 const commentLikeBtnStyle = {
   background: "none",
   border: "none",
-  minWidth: "40px",
-  minHeight: "38px",
-  padding: "4px 8px",
+  minWidth: "38px",
+  minHeight: "34px",
+  padding: "4px 7px",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
   gap: "5px",
   cursor: "pointer",
-  color: "#71767b",
-  borderRadius: "18px",
+  color: "#71717a",
+  borderRadius: "9999px",
   WebkitTapHighlightColor: "transparent"
 };
 
 const commentDislikeBtnStyle = {
   background: "none",
   border: "none",
-  minWidth: "38px",
-  minHeight: "38px",
-  padding: "4px 8px",
+  minWidth: "36px",
+  minHeight: "34px",
+  padding: "4px 6px",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  color: "#71767b",
-  borderRadius: "18px",
+  color: "#71717a",
+  borderRadius: "9999px",
   WebkitTapHighlightColor: "transparent"
 };
 
 const replyLikeBtnStyle = {
   ...commentLikeBtnStyle,
-  minWidth: "36px",
-  minHeight: "34px",
+  minWidth: "34px",
+  minHeight: "32px",
   padding: "3px 6px"
 };
 
 const replyDislikeBtnStyle = {
   ...commentDislikeBtnStyle,
-  minWidth: "34px",
-  minHeight: "34px",
-  padding: "3px 6px"
+  minWidth: "32px",
+  minHeight: "32px",
+  padding: "3px 5px"
 };
 
-// ─── TIKTOK SEARCH PHRASE STYLES (UNBOXED) ───────────────────────────────────
+// ─── SEARCH PHRASE STYLES (UNBOXED) ──────────────────────────────────────────
 
 const searchPhraseRowStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  margin: "4px 20px 2px 20px",
+  margin: "2px 16px 2px 16px",
   padding: "2px 0",
   background: "none",
   backgroundColor: "transparent",
@@ -1965,96 +2081,101 @@ const searchPhraseRowStyle = {
 };
 
 const searchPhraseLabelStyle = {
-  fontSize: "13px",
-  color: "#a1a1aa",
+  fontSize: "12px",
+  color: "rgba(120, 178, 224, 0.72)",
   fontWeight: "500"
 };
 
 const searchPhraseDotStyle = {
-  fontSize: "13px",
-  color: "#71767b"
+  fontSize: "12px",
+  color: "rgba(120, 178, 224, 0.45)"
 };
 
 const searchPhraseTextStyle = {
-  fontSize: "13.5px",
-  fontWeight: "700",
-  color: CHAT_COLORS.tealAccent,
-  letterSpacing: "-0.2px",
+  fontSize: "12.5px",
+  fontWeight: "600",
+  color: "var(--atelier-calm-blue, #78b2e0)",
+  letterSpacing: "-0.01em",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   transition: "text-decoration 0.15s ease"
 };
 
-// ─── TIKTOK STACKED REPLIES & REPLY HIDE STYLES ─────────────────────────────────
+// ─── STACKED REPLIES & THREAD STYLES ─────────────────────────────────────────
 
 const commentItemContainerStyle = {
   display: "flex",
-  flexDirection: "column"
+  flexDirection: "column",
+  paddingBottom: "6px",
+  borderBottom: "none"
 };
 
 const repliesWrapperStyle = {
-  marginTop: "6px",
-  marginLeft: "46px"
+  marginTop: "4px",
+  marginLeft: "40px"
 };
 
 const repliesToggleRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "8px",
-  marginTop: "4px"
+  gap: "7px",
+  marginTop: "2px"
 };
 
 const repliesLineDecorator = {
-  width: "24px",
+  width: "18px",
   height: "1px",
-  backgroundColor: "rgba(255, 255, 255, 0.22)"
+  backgroundColor: "rgba(255, 255, 255, 0.14)"
 };
 
 const repliesToggleBtnStyle = {
   background: "none",
   border: "none",
-  padding: 0,
-  fontSize: "12.5px",
+  minHeight: "28px",
+  padding: "2px 6px",
+  borderRadius: "9999px",
+  fontSize: "11.5px",
   fontWeight: "600",
-  color: "#a1a1aa",
+  color: "#8e929c",
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
-  gap: "4px",
+  gap: "5px",
   transition: "color 0.15s ease"
 };
 
 const repliesThreadContainerStyle = {
   display: "flex",
   flexDirection: "column",
-  gap: "12px",
-  marginTop: "10px",
-  paddingLeft: "12px",
-  marginLeft: "4px",
-  borderLeft: "1.5px solid rgba(255, 255, 255, 0.14)"
+  gap: "10px",
+  marginTop: "6px",
+  paddingLeft: "10px",
+  marginLeft: "2px",
+  borderLeft: "1px solid rgba(255, 255, 255, 0.1)"
 };
 
 const replyItemStyle = {
   display: "flex",
-  gap: "9px",
+  gap: "8px",
   alignItems: "flex-start"
 };
 
 const replyAvatarStyle = {
-  width: "28px",
-  height: "28px",
+  width: "22px",
+  height: "22px",
   borderRadius: "50%",
   objectFit: "cover",
   flexShrink: 0,
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  backgroundColor: "#202126",
-  cursor: "pointer"
+  border: "none",
+  backgroundColor: "#16181e",
+  cursor: "pointer",
+  marginTop: "1px"
 };
 
 const repliesBottomHideRowStyle = {
   display: "flex",
   alignItems: "center",
-  gap: "8px",
-  paddingTop: "4px"
+  gap: "7px",
+  paddingTop: "2px"
 };

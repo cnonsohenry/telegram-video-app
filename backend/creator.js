@@ -7,18 +7,30 @@ import fs from "fs";
 import path from "path";
 import multer from "multer";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { exec } from "child_process";
 import { promisify } from "util";
 import pool from "./db.js";
 
 const execPromise = promisify(exec);
 import { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { 
+  r2,
+  R2_BUCKET_NAME,
   uploadVideoToR2, 
   uploadImageToR2,
   generatePresignedUploadUrls, 
+  generateStoryPresignedUploadUrls,
   deleteMediaFromR2, 
-  verifyR2ObjectExists, 
+  deleteR2ObjectByUrlOrKey,
+  verifyR2ObjectExists,
+  ensureVideoThumbnailInR2,
+  normalizeVideoCodecForWebInR2,
+  inspectImageSignature,
+  extractKycFilename,
+  toKycProxyUrl,
   ALLOWED_VIDEO_EXTENSIONS, 
   ALLOWED_IMAGE_EXTENSIONS,
   ALLOWED_VIDEO_MIMES, 
@@ -31,9 +43,150 @@ import { purgeAvatarCache } from "./avatarCache.js";
 import { queueBackgroundPrewatermark } from "./watermark.js";
 import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
 import { resolveViewerIdentity, getUserAffinityProfile, invalidateForYouCacheForViewer, attachWatchStateToVideos } from "./personalization.js";
-import crmService from "./services/crmService.js";
+import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
+import { STARS_PER_USD } from "./stars.js";
 
 const router = express.Router();
+
+let invalidateActiveStoriesCache = () => {};
+export function setStoriesCacheInvalidator(fn) {
+  if (typeof fn === "function") invalidateActiveStoriesCache = fn;
+}
+
+function mapStoryRow(s, { canAccessVideo = true, includeViewState = false, requiresAuth = false, requiresEmailVerification = false } = {}) {
+  const mediaType = s.media_type === "image" ? "image" : "video";
+  const mapped = {
+    id: s.id,
+    creator_id: s.creator_id,
+    username: s.username,
+    ...(s.display_name ? { display_name: s.display_name } : {}),
+    ...(s.avatar_url ? { avatar_url: s.avatar_url } : {}),
+    video_url: canAccessVideo ? s.video_url : null,
+    thumbnail_url: s.thumbnail_url || (mediaType === "image" && canAccessVideo ? s.video_url : null),
+    media_type: mediaType,
+    caption: s.caption || "",
+    duration: Number(s.duration || (mediaType === "image" ? 6.0 : 10.0)),
+    sound_title: s.sound_title || "Original Sound",
+    created_at: s.created_at,
+    expires_at: s.expires_at,
+    is_active: Boolean(s.is_active && (!s.expires_at || new Date(s.expires_at).getTime() > Date.now())),
+    requires_auth: Boolean(requiresAuth)
+  };
+  if (requiresEmailVerification) mapped.requires_email_verification = true;
+  if (includeViewState) mapped.has_viewed = canAccessVideo ? Boolean(s.has_viewed) : false;
+  if (s.views_count !== undefined) mapped.views_count = Number(s.views_count || 0);
+  if (s.is_archived !== undefined) mapped.is_archived = Boolean(s.is_archived);
+  return mapped;
+}
+
+async function resolveStoryCreatorAndQuota(userId) {
+  const userRes = await pool.query(
+    `SELECT id, username, display_name, avatar_url, is_creator, role, is_verified, is_managed,
+            COALESCE(email_verified, FALSE) AS email_verified,
+            COALESCE(is_banned, FALSE) AS is_banned, ban_reason
+     FROM app_users WHERE id = $1`,
+    [userId]
+  );
+  if (userRes.rows.length === 0) {
+    const err = new Error("User account not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+  const creator = userRes.rows[0];
+  if (creator.is_banned) {
+    const err = new Error(creator.ban_reason || "Your account has been suspended.");
+    err.statusCode = 403;
+    throw err;
+  }
+  const isCreatorAllowed = Boolean(
+    creator.role === "admin" ||
+    creator.is_managed ||
+    creator.is_creator ||
+    creator.role === "creator"
+  );
+  if (!isCreatorAllowed) {
+    const err = new Error("Verified Creator status is required to publish 24h Stories & Highlights.");
+    err.statusCode = 403;
+    err.requires_creator = true;
+    throw err;
+  }
+
+  if (creator.role !== "admin") {
+    const [latestRes, dailyRes] = await Promise.all([
+      pool.query(
+        `SELECT created_at FROM creator_stories WHERE creator_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM creator_stories WHERE creator_id = $1 AND created_at > NOW() - INTERVAL '24 hours'`,
+        [userId]
+      )
+    ]);
+    if (latestRes.rows.length > 0) {
+      const elapsedSec = (Date.now() - new Date(latestRes.rows[0].created_at).getTime()) / 1000;
+      if (elapsedSec < 15) {
+        const waitSec = Math.ceil(15 - elapsedSec);
+        const err = new Error(`Please wait ${waitSec}s before publishing another story.`);
+        err.statusCode = 429;
+        throw err;
+      }
+    }
+    const dailyCount = Number(dailyRes.rows[0]?.cnt || 0);
+    const dailyCap = creator.is_managed ? 50 : 25;
+    if (dailyCount >= dailyCap) {
+      const err = new Error(`Daily story limit reached (${dailyCount}/${dailyCap} stories in 24h).`);
+      err.statusCode = 429;
+      throw err;
+    }
+  }
+
+  return creator;
+}
+
+const kycUserKeyGenerator = (req) =>
+  req.user?.id ? `user:${req.user.id}` : ipKeyGenerator(req.ip || "0.0.0.0");
+
+const imageUploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  keyGenerator: kycUserKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many image upload attempts. Please wait a few minutes." }
+});
+
+const kycSubmitLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  keyGenerator: kycUserKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many KYC verification attempts. Please try again later." }
+});
+
+function normalizeIdNumber(raw) {
+  return String(raw || "").trim().replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 100);
+}
+
+/**
+ * Shared guard ensuring only verified creators (Email + Identity KYC verified, or admin/managed)
+ * with an active VIP price > 0 can publish VIP Exclusive content.
+ */
+function assertVipPublishAllowed(creator) {
+  const isVerifiedCreator =
+    creator.role === "admin" ||
+    (creator.is_creator && (creator.is_managed || (creator.kyc_status === "verified" && Boolean(creator.is_verified))));
+  if (!isVerifiedCreator) {
+    const err = new Error("Only verified Creators (Email + Identity KYC approved) can publish VIP Exclusive monetized videos.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (Number(creator.subscription_price || 0) <= 0) {
+    const err = new Error("Please set your monthly VIP subscription price in Creator Studio before publishing VIP Exclusive content.");
+    err.statusCode = 400;
+    throw err;
+  }
+}
 
 /**
  * Enforces upload abuse protection:
@@ -260,41 +413,70 @@ async function attachAlbumSiblingsToCreatorVideos(mappedVideos, meta) {
    0A. UPLOAD IMAGE TO R2 (Avatars, Banners, KYC Documents)
    POST /api/creator/upload-image
 ======================================================= */
-router.post("/upload-image", authenticateToken, upload.single("image"), async (req, res) => {
+router.post("/upload-image", authenticateToken, imageUploadLimiter, upload.single("image"), async (req, res) => {
   const imageFile = req.file;
   const rawFolder = String(req.body.folder || "avatars").toLowerCase().trim();
   const allowedFolders = ["avatars", "banners", "kyc"];
   const folder = allowedFolders.includes(rawFolder) ? rawFolder : "avatars";
 
+  const cleanupTemp = () => {
+    if (imageFile?.path && fs.existsSync(imageFile.path)) {
+      try { fs.unlinkSync(imageFile.path); } catch (_) {}
+    }
+  };
+
   if (!imageFile) {
     return res.status(400).json({ error: "Please select an image file to upload." });
   }
 
-  // 🛑 KYC UPLOAD GUARD: Require verified email before accepting identity document uploads
-  if (folder === "kyc") {
-    const userRes = await pool.query("SELECT email_verified FROM app_users WHERE id = $1", [req.user.id]);
-    if (!userRes.rows[0]?.email_verified) {
-      if (fs.existsSync(imageFile.path)) fs.unlinkSync(imageFile.path);
-      return res.status(403).json({ error: "Please verify your email address before uploading Identity KYC documents." });
-    }
-  }
-
   try {
-    const ext = path.extname(imageFile.originalname || "").toLowerCase().replace(".", "");
-    if (!ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
-      if (fs.existsSync(imageFile.path)) fs.unlinkSync(imageFile.path);
+    // 🛑 KYC UPLOAD GUARD: Require verified email before accepting identity document uploads
+    if (folder === "kyc") {
+      const userRes = await pool.query("SELECT email_verified FROM app_users WHERE id = $1", [req.user.id]);
+      if (!userRes.rows[0]?.email_verified) {
+        cleanupTemp();
+        return res.status(403).json({ error: "Please verify your email address before uploading Identity KYC documents." });
+      }
+    }
+
+    const claimedExt = path.extname(imageFile.originalname || "").toLowerCase().replace(".", "");
+    if (claimedExt && !ALLOWED_IMAGE_EXTENSIONS.includes(claimedExt)) {
+      cleanupTemp();
       return res.status(400).json({
-        error: `Unsupported image format: .${ext || "unknown"}. Allowed: JPG, PNG, WEBP.`
+        error: `Unsupported image format: .${claimedExt}. Allowed: JPG, PNG, WEBP.`
       });
     }
 
     if (imageFile.size > 15 * 1024 * 1024) {
-      if (fs.existsSync(imageFile.path)) fs.unlinkSync(imageFile.path);
+      cleanupTemp();
       return res.status(400).json({ error: "Image file size must be under 15MB." });
     }
 
+    // Validate binary magic bytes so spoofed non-image files cannot bypass extension checks
+    const headerBuf = Buffer.alloc(16);
+    const fd = fs.openSync(imageFile.path, "r");
+    try {
+      fs.readSync(fd, headerBuf, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!inspectImageSignature(headerBuf).valid) {
+      cleanupTemp();
+      return res.status(400).json({ error: "Uploaded file is not a valid JPG, PNG, or WEBP image." });
+    }
+
     const r2Res = await uploadImageToR2(imageFile.path, folder, imageFile.originalname);
-    if (fs.existsSync(imageFile.path)) fs.unlinkSync(imageFile.path);
+    cleanupTemp();
+
+    // Bind KYC upload ownership + SHA-256 hash in PostgreSQL
+    if (folder === "kyc") {
+      await pool.query(
+        `INSERT INTO kyc_uploaded_files (user_id, filename, r2_key, sha256_hash, mime_type, size_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (filename) DO NOTHING`,
+        [req.user.id, r2Res.filename, r2Res.r2Key, r2Res.sha256Hash, r2Res.mimeType, r2Res.sizeBytes]
+      );
+    }
 
     // 🟢 AUTO-PERSIST AVATAR: Immediately persist profile photo to app_users.avatar_url
     let updatedUser = null;
@@ -319,13 +501,12 @@ router.post("/upload-image", authenticateToken, upload.single("image"), async (r
       success: true,
       url: r2Res.url,
       r2Key: r2Res.r2Key,
+      filename: r2Res.filename,
       user: updatedUser
     });
   } catch (err) {
     console.error("[IMAGE UPLOAD ERROR]", err);
-    if (imageFile && fs.existsSync(imageFile.path)) {
-      try { fs.unlinkSync(imageFile.path); } catch (e) {}
-    }
+    cleanupTemp();
     return res.status(500).json({ error: err.message || "Failed to upload image" });
   }
 });
@@ -347,24 +528,49 @@ router.get("/kyc/status", authenticateToken, async (req, res) => {
     if (userRes.rows.length === 0) return res.status(404).json({ error: "User not found" });
 
     const kycReqRes = await pool.query(
-      `SELECT id, full_name, date_of_birth, country, document_type, document_number,
-              id_front_url, id_back_url, selfie_url, status, rejection_reason, submitted_at, reviewed_at
+      `SELECT id,
+              full_legal_name,
+              full_legal_name AS full_name,
+              date_of_birth,
+              country,
+              id_type,
+              id_type AS document_type,
+              id_number,
+              id_number AS document_number,
+              id_front_url,
+              id_back_url,
+              selfie_url,
+              status,
+              rejection_reason,
+              created_at,
+              created_at AS submitted_at,
+              updated_at,
+              reviewed_at
        FROM creator_kyc_requests
        WHERE user_id = $1
-       ORDER BY submitted_at DESC LIMIT 1`,
+       ORDER BY created_at DESC LIMIT 1`,
       [userId]
     );
 
     const u = userRes.rows[0];
+    const reqRow = kycReqRes.rows[0]
+      ? {
+          ...kycReqRes.rows[0],
+          id_front_url: toKycProxyUrl(kycReqRes.rows[0].id_front_url),
+          id_back_url: toKycProxyUrl(kycReqRes.rows[0].id_back_url),
+          selfie_url: toKycProxyUrl(kycReqRes.rows[0].selfie_url)
+        }
+      : null;
+
     return res.json({
       email: u.email,
       email_verified: Boolean(u.email_verified),
       kyc_status: u.kyc_status || "unverified",
-      kyc_rejection_reason: u.kyc_rejection_reason || null,
+      kyc_rejection_reason: u.kyc_rejection_reason || reqRow?.rejection_reason || null,
       kyc_verified_at: u.kyc_verified_at || null,
       is_creator: Boolean(u.is_creator),
       is_verified: Boolean(u.is_verified),
-      request: kycReqRes.rows[0] || null
+      request: reqRow
     });
   } catch (err) {
     console.error("[KYC STATUS ERROR]", err);
@@ -373,10 +579,129 @@ router.get("/kyc/status", authenticateToken, async (req, res) => {
 });
 
 /* =======================================================
+   0B-2. PRIVATE AUTHENTICATED KYC DOCUMENT PREVIEW PROXY
+   GET /api/creator/kyc/media/:filename
+======================================================= */
+router.get("/kyc/media/:filename", authenticateToken, async (req, res) => {
+  try {
+    const filename = path.basename(String(req.params.filename || "")).trim();
+    if (!filename || !/^[a-f0-9]+\.(jpg|jpeg|png|webp)$/i.test(filename)) {
+      return res.status(400).json({ error: "Invalid KYC media filename" });
+    }
+
+    const isAdmin = req.user?.role === "admin";
+    if (!isAdmin) {
+      const [uploadOwnRes, reqOwnRes] = await Promise.all([
+        pool.query(
+          `SELECT 1 FROM kyc_uploaded_files WHERE user_id = $1 AND filename = $2 LIMIT 1`,
+          [req.user.id, filename]
+        ),
+        pool.query(
+          `SELECT 1 FROM creator_kyc_requests
+           WHERE user_id = $1
+             AND (id_front_url LIKE $2 OR id_back_url LIKE $2 OR selfie_url LIKE $2)
+           LIMIT 1`,
+          [req.user.id, `%${filename}`]
+        )
+      ]);
+      if (uploadOwnRes.rows.length === 0 && reqOwnRes.rows.length === 0) {
+        return res.status(403).json({ error: "Access denied" });
+      }
+    }
+
+    const getObj = await r2.send(
+      new GetObjectCommand({
+        Bucket: R2_BUCKET_NAME,
+        Key: `kyc/${filename}`
+      })
+    );
+    const chunks = [];
+    for await (const chunk of getObj.Body) chunks.push(chunk);
+    res.set({
+      "Content-Type": getObj.ContentType || "image/jpeg",
+      "Cache-Control": "private, no-store"
+    });
+    return res.send(Buffer.concat(chunks));
+  } catch (err) {
+    console.error("[KYC MEDIA PROXY ERROR]", err.message);
+    return res.status(404).json({ error: "KYC document preview not found" });
+  }
+});
+
+/**
+ * Resolves a submitted KYC image filename to the caller's owned upload record and SHA-256 hash.
+ * Supports newly uploaded files (`kyc_uploaded_files`) or unchanged files on the caller's own previous KYC request.
+ */
+async function resolveOwnedKycMedia(userId, rawUrl) {
+  const filename = extractKycFilename(rawUrl);
+  if (!filename) return null;
+
+  const uploadRes = await pool.query(
+    `SELECT filename, r2_key, sha256_hash
+     FROM kyc_uploaded_files
+     WHERE user_id = $1 AND filename = $2
+     LIMIT 1`,
+    [userId, filename]
+  );
+  if (uploadRes.rows.length > 0) {
+    return {
+      filename,
+      r2Key: uploadRes.rows[0].r2_key,
+      sha256Hash: uploadRes.rows[0].sha256_hash,
+      proxyUrl: `/api/creator/kyc/media/${filename}`
+    };
+  }
+
+  // Fallback for unchanged files on a user's own previous (e.g. rejected) KYC submission
+  const prevRes = await pool.query(
+    `SELECT id_front_url, id_back_url, selfie_url, id_front_hash, id_back_hash, selfie_hash
+     FROM creator_kyc_requests
+     WHERE user_id = $1
+       AND (id_front_url LIKE $2 OR id_back_url LIKE $2 OR selfie_url LIKE $2)
+     LIMIT 1`,
+    [userId, `%${filename}`]
+  );
+  if (prevRes.rows.length === 0) return null;
+
+  const prev = prevRes.rows[0];
+  let storedHash = null;
+  if (prev.id_front_url?.endsWith(filename)) storedHash = prev.id_front_hash;
+  else if (prev.id_back_url?.endsWith(filename)) storedHash = prev.id_back_hash;
+  else if (prev.selfie_url?.endsWith(filename)) storedHash = prev.selfie_hash;
+
+  const r2Key = `kyc/${filename}`;
+  if (!storedHash) {
+    try {
+      const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: r2Key }));
+      const chunks = [];
+      for await (const c of obj.Body) chunks.push(c);
+      const buf = Buffer.concat(chunks);
+      storedHash = crypto.createHash("sha256").update(buf).digest("hex");
+    } catch (_) {
+      return null;
+    }
+  }
+
+  await pool.query(
+    `INSERT INTO kyc_uploaded_files (user_id, filename, r2_key, sha256_hash, mime_type, size_bytes)
+     VALUES ($1, $2, $3, $4, 'image/jpeg', 0)
+     ON CONFLICT (filename) DO NOTHING`,
+    [userId, filename, r2Key, storedHash]
+  );
+
+  return {
+    filename,
+    r2Key,
+    sha256Hash: storedHash,
+    proxyUrl: `/api/creator/kyc/media/${filename}`
+  };
+}
+
+/* =======================================================
    0C. SUBMIT IDENTITY KYC FOR CREATOR MONETIZATION
    POST /api/creator/kyc/submit
 ======================================================= */
-router.post("/kyc/submit", authenticateToken, async (req, res) => {
+router.post("/kyc/submit", authenticateToken, kycSubmitLimiter, async (req, res) => {
   const userId = req.user.id;
   const {
     full_name,
@@ -391,7 +716,8 @@ router.post("/kyc/submit", authenticateToken, async (req, res) => {
 
   try {
     const userRes = await pool.query(
-      `SELECT id, username, email, COALESCE(email_verified, FALSE) as email_verified,
+      `SELECT id, username, email, display_name, role, is_managed, is_verified,
+              COALESCE(email_verified, FALSE) as email_verified,
               COALESCE(kyc_status, 'unverified') as kyc_status
        FROM app_users WHERE id = $1`,
       [userId]
@@ -410,10 +736,16 @@ router.post("/kyc/submit", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Identity KYC is already verified for this account." });
     }
 
-    // Prevent duplicate submissions within 5 minutes
+    if (user.kyc_status === "pending") {
+      return res.status(409).json({
+        error: "Your KYC verification is currently under review. We will notify you once reviewed."
+      });
+    }
+
+    // Prevent duplicate non-rejected submissions within 5 minutes
     const recentSub = await pool.query(
-      `SELECT id FROM creator_kyc_requests 
-       WHERE user_id = $1 AND submitted_at > NOW() - INTERVAL '5 minutes'`,
+      `SELECT id FROM creator_kyc_requests
+       WHERE user_id = $1 AND status != 'rejected' AND updated_at > NOW() - INTERVAL '5 minutes'`,
       [userId]
     );
     if (recentSub.rows.length > 0) {
@@ -437,6 +769,9 @@ router.post("/kyc/submit", authenticateToken, async (req, res) => {
     if (ageYears < 18) {
       return res.status(400).json({ error: "You must be at least 18 years old to verify as a Creator." });
     }
+    if (ageYears > 115) {
+      return res.status(400).json({ error: "Please enter a valid date of birth." });
+    }
 
     const allowedDocs = ["national_id", "passport", "drivers_license", "voters_card"];
     const cleanDocType = String(document_type || "national_id").toLowerCase().trim();
@@ -444,54 +779,112 @@ router.post("/kyc/submit", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Invalid ID document type selected." });
     }
 
-    const cleanDocNumber = String(document_number || "").trim().slice(0, 100);
-    if (cleanDocNumber.length < 4) {
-      return res.status(400).json({ error: "Please enter a valid government ID document number." });
+    const rawDocNumber = String(document_number || "").trim().slice(0, 100);
+    if (rawDocNumber && rawDocNumber.length < 4) {
+      return res.status(400).json({ error: "ID document number must be at least 4 characters (or leave it blank)." });
+    }
+    const cleanDocNumber = rawDocNumber || null;
+    const normalizedDocNumber = cleanDocNumber ? normalizeIdNumber(cleanDocNumber) : null;
+
+    if (normalizedDocNumber && normalizedDocNumber.length >= 4) {
+      const dupIdRes = await pool.query(
+        `SELECT id FROM creator_kyc_requests
+         WHERE user_id != $1
+           AND status IN ('pending', 'verified')
+           AND id_type = $2
+           AND id_number_normalized = $3
+         LIMIT 1`,
+        [userId, cleanDocType, normalizedDocNumber]
+      );
+      if (dupIdRes.rows.length > 0) {
+        return res.status(409).json({ error: "This government ID number is already linked to another account." });
+      }
     }
 
-    // 🛡️ SECURITY: Require authentic KYC files uploaded to our verified storage
-    const isValidKycMediaUrl = (u) => {
-      if (typeof u !== "string" || !u.trim()) return false;
-      const cleanUrl = u.trim();
-      try {
-        if (cleanUrl.startsWith("/kyc/")) return true;
-        const parsed = new URL(cleanUrl);
-        const allowedHosts = [
-          "videos.naijahomemade.com",
-          "bucket.naijahomemade.com",
-          "naijahomemade.com"
-        ];
-        if (R2_PUBLIC_DOMAIN) {
-          try {
-            allowedHosts.push(new URL(R2_PUBLIC_DOMAIN).hostname);
-          } catch (e) {}
-        }
-        const isAllowedHost = allowedHosts.includes(parsed.hostname) || parsed.hostname.endsWith(".r2.cloudflarestorage.com");
-        return isAllowedHost && parsed.pathname.includes("/kyc/");
-      } catch (e) {
-        return false;
-      }
-    };
+    // 🛡️ SECURITY: Verify caller uploaded & owns every KYC file and that files exist in R2
+    const [frontMedia, selfieMedia, backMedia] = await Promise.all([
+      resolveOwnedKycMedia(userId, id_front_url),
+      resolveOwnedKycMedia(userId, selfie_url),
+      id_back_url ? resolveOwnedKycMedia(userId, id_back_url) : Promise.resolve(null)
+    ]);
 
-    if (!isValidKycMediaUrl(id_front_url)) {
+    if (!frontMedia) {
       return res.status(400).json({ error: "Please upload a valid front photo of your government ID." });
     }
-    if (!isValidKycMediaUrl(selfie_url)) {
+    if (!selfieMedia) {
       return res.status(400).json({ error: "Please upload a valid verification selfie photo." });
+    }
+    if (id_back_url && !backMedia) {
+      return res.status(400).json({ error: "Invalid document back photo provided." });
+    }
+
+    if (frontMedia.sha256Hash === selfieMedia.sha256Hash) {
+      return res.status(400).json({ error: "Your verification selfie must be a separate photo from your government ID." });
+    }
+    if (backMedia && (backMedia.sha256Hash === frontMedia.sha256Hash || backMedia.sha256Hash === selfieMedia.sha256Hash)) {
+      return res.status(400).json({ error: "Back of ID must be a separate photo from the front ID and selfie." });
+    }
+
+    const mediaToVerify = [frontMedia.r2Key, selfieMedia.r2Key, ...(backMedia ? [backMedia.r2Key] : [])];
+    const r2Checks = await Promise.all(mediaToVerify.map((k) => verifyR2ObjectExists(k)));
+    if (r2Checks.some((c) => !c.exists || c.contentLength < 100)) {
+      return res.status(400).json({ error: "One or more verification photos could not be verified in secure storage. Please re-upload." });
+    }
+
+    // Prevent cross-account reuse of the same KYC document or selfie images
+    const submittedHashes = [frontMedia.sha256Hash, selfieMedia.sha256Hash, ...(backMedia ? [backMedia.sha256Hash] : [])];
+    const dupPhotoRes = await pool.query(
+      `SELECT id FROM creator_kyc_requests
+       WHERE user_id != $1
+         AND status IN ('pending', 'verified')
+         AND (
+           id_front_hash = ANY($2::varchar[])
+           OR selfie_hash = ANY($2::varchar[])
+           OR id_back_hash = ANY($2::varchar[])
+         )
+       LIMIT 1`,
+      [userId, submittedHashes]
+    );
+    if (dupPhotoRes.rows.length > 0) {
+      return res.status(409).json({ error: "These verification photos cannot be reused across multiple accounts." });
     }
 
     const cleanCountry = String(country || "Nigeria").trim().slice(0, 100);
-    const cleanBackUrl = id_back_url ? (isValidKycMediaUrl(id_back_url) ? id_back_url.trim().slice(0, 500) : null) : null;
-    if (id_back_url && !cleanBackUrl) {
-      return res.status(400).json({ error: "Invalid document back photo URL provided." });
-    }
 
     const kycInsert = await pool.query(
       `INSERT INTO creator_kyc_requests (
-         user_id, full_name, date_of_birth, country, document_type, document_number,
-         id_front_url, id_back_url, selfie_url, status, submitted_at, reviewed_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'verified', NOW(), NOW())
-       RETURNING *`,
+         user_id, full_legal_name, date_of_birth, country, id_type, id_number,
+         id_number_normalized, id_front_url, id_back_url, selfie_url,
+         id_front_hash, id_back_hash, selfie_hash,
+         status, rejection_reason, reviewed_by, reviewed_at, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', NULL, NULL, NULL, NOW(), NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         full_legal_name = EXCLUDED.full_legal_name,
+         date_of_birth = EXCLUDED.date_of_birth,
+         country = EXCLUDED.country,
+         id_type = EXCLUDED.id_type,
+         id_number = EXCLUDED.id_number,
+         id_number_normalized = EXCLUDED.id_number_normalized,
+         id_front_url = EXCLUDED.id_front_url,
+         id_back_url = EXCLUDED.id_back_url,
+         selfie_url = EXCLUDED.selfie_url,
+         id_front_hash = EXCLUDED.id_front_hash,
+         id_back_hash = EXCLUDED.id_back_hash,
+         selfie_hash = EXCLUDED.selfie_hash,
+         status = 'pending',
+         rejection_reason = NULL,
+         reviewed_by = NULL,
+         reviewed_at = NULL,
+         updated_at = NOW()
+       RETURNING id, user_id,
+                 full_legal_name, full_legal_name AS full_name,
+                 date_of_birth, country,
+                 id_type, id_type AS document_type,
+                 id_number, id_number AS document_number,
+                 id_front_url, id_back_url, selfie_url,
+                 status, rejection_reason,
+                 created_at, created_at AS submitted_at,
+                 updated_at, reviewed_at`,
       [
         userId,
         cleanName,
@@ -499,43 +892,38 @@ router.post("/kyc/submit", authenticateToken, async (req, res) => {
         cleanCountry,
         cleanDocType,
         cleanDocNumber,
-        id_front_url.slice(0, 500),
-        cleanBackUrl,
-        selfie_url.slice(0, 500)
+        normalizedDocNumber,
+        frontMedia.proxyUrl,
+        backMedia ? backMedia.proxyUrl : null,
+        selfieMedia.proxyUrl,
+        frontMedia.sha256Hash,
+        backMedia ? backMedia.sha256Hash : null,
+        selfieMedia.sha256Hash
       ]
     );
 
     const updatedUserRes = await pool.query(
       `UPDATE app_users
-       SET kyc_status = 'verified',
-           kyc_verified_at = NOW(),
+       SET kyc_status = 'pending',
            kyc_rejection_reason = NULL,
-           is_verified = TRUE
+           kyc_verified_at = CASE WHEN role = 'admin' OR is_managed = TRUE THEN kyc_verified_at ELSE NULL END,
+           is_verified = CASE WHEN role = 'admin' OR is_managed = TRUE THEN is_verified ELSE FALSE END
        WHERE id = $1
        RETURNING id, email, username, avatar_url, role, settings, is_premium,
                  is_creator, display_name, creator_bio, banner_url, creator_category,
                  subscription_price, social_links, is_verified, location, website,
-                 email_verified, kyc_status, kyc_verified_at`,
+                 COALESCE(stars_balance, 0)::int as stars_balance,
+                 COALESCE(earned_stars, 0)::int as earned_stars,
+                 email_verified, kyc_status, kyc_rejection_reason, kyc_verified_at`,
       [userId]
     );
 
-    console.log(`[CREATOR KYC] User @${user.username} (ID ${userId}) completed Identity KYC verification!`);
-
-    // 🟢 CRM Integration: Record KYC Screening & update Creator Contact
-    crmService.recordKycSubmission({
-      username: user.username,
-      email: user.email,
-      displayName: user.display_name,
-      id_type: cleanDocType,
-      user_id: userId
-    });
-    if (updatedUserRes.rows[0]) {
-      crmService.syncContact(updatedUserRes.rows[0]);
-    }
+    console.log(`[CREATOR KYC] User @${user.username} (ID ${userId}) submitted Identity KYC for review.`);
 
     return res.json({
       success: true,
-      message: "Identity KYC verified! You can now activate Creator monetization and set your subscription price.",
+      status: "pending",
+      message: "Identity documents submitted! Our moderation team is reviewing your KYC verification.",
       kyc: kycInsert.rows[0],
       user: updatedUserRes.rows[0]
     });
@@ -613,7 +1001,7 @@ router.post("/upgrade", authenticateToken, async (req, res) => {
       });
     }
 
-    if (!isExempt && existing.kyc_status !== "verified" && !existing.is_verified) {
+    if (!isExempt && (existing.kyc_status !== "verified" || !existing.is_verified)) {
       return res.status(403).json({
         error: "Identity KYC verification is required to upgrade to Creator and monetize your profile.",
         requires_kyc: true
@@ -652,6 +1040,8 @@ router.post("/upgrade", authenticateToken, async (req, res) => {
       RETURNING id, email, username, avatar_url, role, settings, is_premium,
                 is_creator, display_name, creator_bio, banner_url, creator_category, 
                 subscription_price, social_links, is_verified, location, website,
+                COALESCE(stars_balance, 0)::int as stars_balance,
+                COALESCE(earned_stars, 0)::int as earned_stars,
                 email_verified, kyc_status, kyc_verified_at;
     `;
 
@@ -710,7 +1100,7 @@ const handleUpdateProfile = async (req, res) => {
     // 🛑 Enforce Email + KYC verification if attempting to set a non-zero subscription price
     if (cleanPrice !== null && cleanPrice > 0) {
       const isExempt = existing.role === "admin" || existing.is_managed === true;
-      if (!isExempt && (!existing.email_verified || (existing.kyc_status !== "verified" && !existing.is_verified))) {
+      if (!isExempt && (!existing.email_verified || existing.kyc_status !== "verified" || !existing.is_verified)) {
         return res.status(403).json({
           error: "You must verify your email and complete Identity KYC before setting a subscription price to monetize.",
           requires_kyc: true
@@ -740,6 +1130,8 @@ const handleUpdateProfile = async (req, res) => {
       RETURNING id, email, username, avatar_url, role, settings, is_premium,
                 is_creator, display_name, creator_bio, banner_url, creator_category, 
                 subscription_price, social_links, is_verified, location, website,
+                COALESCE(stars_balance, 0)::int as stars_balance,
+                COALESCE(earned_stars, 0)::int as earned_stars,
                 email_verified, kyc_status, kyc_verified_at;
     `;
 
@@ -779,7 +1171,10 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
   try {
     const userRes = await pool.query(
       `SELECT id, username, email, display_name, avatar_url, banner_url,
-              creator_bio, creator_category, subscription_price, is_verified, is_creator, created_at
+              creator_bio, creator_category, subscription_price, is_verified, is_creator,
+              COALESCE(stars_balance, 0)::int as stars_balance,
+              COALESCE(earned_stars, 0)::int as earned_stars,
+              created_at
        FROM app_users WHERE id = $1`,
       [userId]
     );
@@ -792,7 +1187,9 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
 
     // 1. Active subscribers count & list
     const subscribersRes = await pool.query(
-      `SELECT cs.id, cs.subscriber_id, cs.amount_paid, cs.status, cs.expires_at, cs.created_at,
+      `SELECT cs.id, cs.subscriber_id, cs.amount_paid,
+              COALESCE(NULLIF(cs.stars_paid, 0), ROUND(COALESCE(cs.amount_paid, 0) * ${STARS_PER_USD}))::int as stars_paid,
+              cs.status, cs.expires_at, cs.created_at,
               u.username as subscriber_username, u.display_name as subscriber_display_name, u.avatar_url as subscriber_avatar
        FROM creator_subscriptions cs
        JOIN app_users u ON cs.subscriber_id = u.id
@@ -809,18 +1206,28 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
     );
     const activeSubscribers = Number(subCountRes.rows[0]?.count || 0);
 
-    // 2. Subscription Revenue USD
+    // 2. Subscription Revenue (USD + Stars)
     const subRevRes = await pool.query(
-      `SELECT COALESCE(SUM(expected_amount), 0) as total_usd, COUNT(*) as tx_count
+      `SELECT COALESCE(SUM(expected_amount), 0) as total_usd,
+              COALESCE(SUM(COALESCE((metadata->>'stars')::numeric, ROUND(expected_amount * ${STARS_PER_USD}))), 0) as total_stars,
+              COUNT(*) as tx_count
        FROM transactions
        WHERE creator_id = $1 AND transaction_type = 'creator_sub' AND status = 'APPROVED'`,
       [userId]
     );
     const subscriptionRevenueUsd = Number(subRevRes.rows[0]?.total_usd || 0);
+    const subscriptionRevenueStars = Math.round(Number(subRevRes.rows[0]?.total_stars || 0));
 
-    // 3. Tips received (list + sum)
+    // 3. Collectible Gifts received (list + sum)
     const tipsRes = await pool.query(
-      `SELECT ct.id, ct.amount, ct.message, ct.created_at,
+      `SELECT ct.id, ct.amount,
+              COALESCE(NULLIF(ct.stars_amount, 0), ROUND(COALESCE(ct.amount, 0) * ${STARS_PER_USD}))::int as stars_amount,
+              COALESCE(NULLIF(ct.usd_value, 0), ROUND(COALESCE(ct.stars_amount, 0) / ${STARS_PER_USD}.0, 2)) as usd_value,
+              COALESCE(NULLIF(ct.gift_id, ''), 'rose') as gift_id,
+              COALESCE(NULLIF(ct.gift_name, ''), 'Star Gift') as gift_name,
+              COALESCE(NULLIF(ct.gift_emoji, ''), '🎁') as gift_emoji,
+              COALESCE(NULLIF(ct.quantity, 0), 1)::int as quantity,
+              ct.message, ct.created_at,
               u.username as sender_username, u.display_name as sender_display_name, u.avatar_url as sender_avatar
        FROM creator_tips ct
        LEFT JOIN app_users u ON ct.sender_id = u.id
@@ -831,11 +1238,12 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
     );
 
     const tipsTotalRes = await pool.query(
-      `SELECT COALESCE(SUM(amount), 0) as total_ngn, COUNT(*) as count 
+      `SELECT COALESCE(SUM(COALESCE(NULLIF(stars_amount, 0), ROUND(COALESCE(amount, 0) * ${STARS_PER_USD}))), 0) as total_stars,
+              COUNT(*) as count 
        FROM creator_tips WHERE creator_id = $1`,
       [userId]
     );
-    const tipsTotalNgn = Number(tipsTotalRes.rows[0]?.total_ngn || 0);
+    const tipsTotalStars = Math.round(Number(tipsTotalRes.rows[0]?.total_stars || 0));
     const tipsCount = Number(tipsTotalRes.rows[0]?.count || 0);
 
     // 4. Video Stats
@@ -880,15 +1288,23 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
       stats: {
         active_subscribers: activeSubscribers,
         subscription_revenue_usd: subscriptionRevenueUsd,
-        tips_total_ngn: tipsTotalNgn,
+        subscription_revenue_stars: subscriptionRevenueStars,
+        tips_total_ngn: tipsTotalStars,
+        tips_total_stars: tipsTotalStars,
+        gifts_total_stars: tipsTotalStars,
         tips_count: tipsCount,
+        gifts_count: tipsCount,
         posts_count: postsCount,
         total_views: totalViews,
         total_likes: totalLikes,
-        estimated_mrr_ngn: activeSubscribers * Number(creator.subscription_price || 0)
+        estimated_mrr_ngn: activeSubscribers * Number(creator.subscription_price || 0),
+        estimated_mrr_stars: activeSubscribers * Number(creator.subscription_price || 0),
+        stars_balance: Number(creator.stars_balance || 0),
+        earned_stars: Number(creator.earned_stars || 0)
       },
       subscribers: subscribersRes.rows,
       tips: tipsRes.rows,
+      gifts: tipsRes.rows,
       top_videos: mappedTopVideos
     });
   } catch (err) {
@@ -978,19 +1394,7 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
 
     // 🛑 GUARD: Require verified Creator status + subscription price for VIP Exclusive content
     if (isVip) {
-      const isVerifiedCreator = creator.role === "admin" || (creator.is_creator && (creator.kyc_status === "verified" || creator.is_verified));
-      if (!isVerifiedCreator) {
-        if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
-        return res.status(403).json({
-          error: "Only verified Creators (Email + Identity KYC verified) can publish VIP Exclusive monetized videos."
-        });
-      }
-      if (Number(creator.subscription_price || 0) <= 0) {
-        if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
-        return res.status(400).json({
-          error: "Please set your monthly VIP subscription price in Creator Studio before publishing VIP Exclusive content."
-        });
-      }
+      assertVipPublishAllowed(creator);
     }
 
     const allowedPublicCategories = ["community", "hotties", "amateur", "amateurs", "knacks", "baddies", "college", "trends", "shots", "general"];
@@ -1045,6 +1449,14 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
 
     const newVideo = insertRes.rows[0];
     queueBackgroundPrewatermark(newVideo);
+    normalizeVideoCodecForWebInR2({
+      db: pool,
+      videoId: newVideo.id,
+      r2VideoKey: cleanR2Key,
+      thumbKey: resolvedThumbKey,
+    }).catch((normErr) => {
+      console.warn(`[CODEC NORMALIZE] Non-fatal warning for ${cleanInternalId}:`, normErr.message);
+    });
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
     const videoUrl = r2Result.staticUrl;
@@ -1134,17 +1546,7 @@ router.post("/presigned-url", authenticateToken, async (req, res) => {
 
     // Require verified Creator status + subscription price for VIP Exclusive content
     if (isVip) {
-      const isVerifiedCreator = creator.role === "admin" || (creator.is_creator && (creator.kyc_status === "verified" || creator.is_verified));
-      if (!isVerifiedCreator) {
-        return res.status(403).json({
-          error: "Only verified Creators (Email + Identity KYC verified) can publish VIP Exclusive monetized videos."
-        });
-      }
-      if (Number(creator.subscription_price || 0) <= 0) {
-        return res.status(400).json({
-          error: "Please set your monthly VIP subscription price in Creator Studio before publishing VIP Exclusive content."
-        });
-      }
+      assertVipPublishAllowed(creator);
     }
 
     const safeCategory = isVip ? "premium" : "community";
@@ -1172,9 +1574,22 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     return res.status(400).json({ error: "Missing required upload parameters (internalId, r2Key)." });
   }
 
+  const cleanInternalId = String(internalId).trim();
+  const cleanR2Key = String(r2Key).trim();
+  if (!/^(community|premium)_\d+_\d{4}$/.test(cleanInternalId)) {
+    return res.status(400).json({ error: "Invalid internal upload ID format." });
+  }
+  if (!/^(community|premium)\/(community|premium)_\d+_\d{4}\.[a-z0-9]+$/i.test(cleanR2Key)) {
+    return res.status(400).json({ error: "Invalid cloud storage key format." });
+  }
+  if (path.basename(cleanR2Key, path.extname(cleanR2Key)) !== cleanInternalId) {
+    return res.status(400).json({ error: "Upload key does not match upload session ID." });
+  }
+
   try {
     const userRes = await pool.query(
       `SELECT id, username, display_name, is_creator, role, is_verified, is_managed, subscription_price,
+              COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status,
               COALESCE(is_banned, FALSE) as is_banned, ban_reason
        FROM app_users WHERE id = $1`,
       [userId]
@@ -1186,18 +1601,45 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
 
     const creator = userRes.rows[0];
 
-    if (creator.is_banned) {
-      return res.status(403).json({ error: creator.ban_reason || "Your account has been suspended from publishing content." });
-    }
+    // Enforce account status, cooldown & 24h upload quota
+    await checkCreatorUploadQuota(userId, creator);
 
     // 1. Verify that r2Key extension is allowed
-    const r2Ext = path.extname(r2Key).toLowerCase().replace(".", "");
+    const r2Ext = path.extname(cleanR2Key).toLowerCase().replace(".", "");
     if (!ALLOWED_VIDEO_EXTENSIONS.includes(r2Ext)) {
       return res.status(400).json({ error: "Invalid video file extension in cloud key." });
     }
 
+    const isManagedCreator = Boolean(creator.is_managed);
+    const clientDuration = Number(req.body.duration || 0);
+    let isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium" || cleanR2Key.startsWith("premium/");
+
+    // 🛑 Rule: For managed creators, any posted video above 90sec should default to premium, and clips <= 90s must NOT be VIP
+    if (isManagedCreator) {
+      if (clientDuration > 90) {
+        isVip = true;
+        console.log(`💎 [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s > 90s for managed creator @${creator.username}. Defaulted to 'premium'.`);
+      } else if (clientDuration > 0 && clientDuration <= 90) {
+        isVip = false;
+        console.log(`⏱️ [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s <= 90s for managed creator @${creator.username}. Demoted to public.`);
+      }
+    }
+
+    if (isVip) {
+      assertVipPublishAllowed(creator);
+      if (!isManagedCreator && !cleanR2Key.startsWith("premium/")) {
+        return res.status(403).json({ error: "VIP video must be uploaded using a VIP presigned URL." });
+      }
+    }
+
+    // Reject duplicate completion calls reusing an already-registered message_id / key
+    const existingVid = await pool.query("SELECT 1 FROM videos WHERE message_id = $1 LIMIT 1", [cleanInternalId]);
+    if (existingVid.rows.length > 0) {
+      return res.status(409).json({ error: "This upload has already been registered." });
+    }
+
     // 2. Verify that uploaded video object actually exists in Cloudflare R2 and has valid size
-    const r2Check = await verifyR2ObjectExists(r2Key);
+    const r2Check = await verifyR2ObjectExists(cleanR2Key);
     if (!r2Check.exists) {
       return res.status(400).json({ 
         error: "Uploaded video file could not be verified in cloud storage. Please try uploading again." 
@@ -1208,6 +1650,13 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     }
     if (r2Check.contentLength > 500 * 1024 * 1024) {
       return res.status(400).json({ error: "Uploaded video file exceeds the maximum allowed 500MB limit." });
+    }
+
+    const resolvedThumbKey = `thumbs/internal_${cleanInternalId}.jpg`;
+    try {
+      await ensureVideoThumbnailInR2(cleanR2Key, resolvedThumbKey);
+    } catch (thumbErr) {
+      console.warn("[CREATOR COMPLETE] Server thumbnail check warning:", thumbErr.message);
     }
 
     // Ensure creator exists in users table
@@ -1223,27 +1672,13 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
       console.warn("[CREATOR COMPLETE] Could not sync to users table:", uErr.message);
     }
 
-    const isManagedCreator = Boolean(creator.is_managed);
-    const clientDuration = Number(req.body.duration || 0);
-    let isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium";
-
-    // 🛑 Rule: For managed creators, any posted video above 90sec should default to premium, and clips <= 90s must NOT be VIP
-    if (isManagedCreator) {
-      if (clientDuration > 90) {
-        isVip = true;
-        console.log(`💎 [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s > 90s for managed creator @${creator.username}. Defaulted to 'premium'.`);
-      } else if (clientDuration > 0 && clientDuration <= 90) {
-        isVip = false;
-        console.log(`⏱️ [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s <= 90s for managed creator @${creator.username}. Demoted to public.`);
-      }
-    }
     const safeCategory = isVip ? "premium" : "community";
     let sanitizedCaption = caption ? sanitizeAiCaption(String(caption).trim()).slice(0, 1000) : "";
     if (isAiRefusal(sanitizedCaption)) {
       console.warn(`[CREATOR UPLOAD] ⚠️ Filtered AI refusal caption: '${sanitizedCaption}'. Replacing with fallback.`);
       sanitizedCaption = "Exclusive creator drop 🔥 Catch the full view now 👀";
     }
-    const savedCloudflareId = `r2:${r2Key}`;
+    const savedCloudflareId = `r2:${cleanR2Key}`;
 
     // Insert video record into database (flagged as is_community = TRUE for web creators)
     const insertRes = await pool.query(
@@ -1254,7 +1689,7 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
        RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
       [
         "internal",
-        internalId,
+        cleanInternalId,
         "none",
         creator.id,
         safeCategory,
@@ -1266,9 +1701,17 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
 
     const newVideo = insertRes.rows[0];
     queueBackgroundPrewatermark(newVideo);
+    normalizeVideoCodecForWebInR2({
+      db: pool,
+      videoId: newVideo.id,
+      r2VideoKey: cleanR2Key,
+      thumbKey: resolvedThumbKey,
+    }).catch((normErr) => {
+      console.warn(`[CODEC NORMALIZE] Non-fatal warning for ${cleanInternalId}:`, normErr.message);
+    });
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
-    const videoUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
+    const videoUrl = `${R2_PUBLIC_DOMAIN}/${cleanR2Key}`;
 
     notifyFollowersOfNewDrop(pool, {
       creatorId: creator.id,
@@ -1306,7 +1749,7 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error("[CREATOR COMPLETE ERROR]", err);
-    return res.status(500).json({ error: err.message || "Failed to complete video registration" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to complete video registration" });
   }
 });
 
@@ -1354,6 +1797,568 @@ router.delete(["/videos/:identifier", "/video/:identifier"], authenticateToken, 
   }
 });
 
+/**
+ * Query creator profile videos for a single tab (`posts`, `reposts`, `reels`, `premium`).
+ * - `posts` / default: only the creator's own uploaded posts/albums (never mixed with reposts).
+ * - `reposts`: only posts reposted by the creator.
+ * - `reels`: all individual video clips (including items inside albums), ungrouped.
+ * - `premium`: grouped VIP archive items (`category = 'premium'`).
+ */
+async function queryCreatorTabVideos({
+  tab = "",
+  creatorId = 0,
+  creatorUsername = "",
+  username = "",
+  creatorTgId = null,
+  canQueryReposts = false,
+  legacyCondition = "",
+  limit = 12,
+  offset = 0,
+  includeCount = false
+}) {
+  const cleanTab = String(tab || "").toLowerCase().trim();
+  const numericCreatorId = Number(creatorId || 0);
+  const ownWhereClause = `
+    (
+         LOWER(COALESCE(u.username, '')) = LOWER($1)
+      OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
+      OR LOWER(COALESCE(u.username, '')) = LOWER($2)
+      OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
+      OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
+      OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
+      ${legacyCondition}
+    )
+    AND (v.status = 'ready' OR v.status IS NULL)
+    AND (v.status != 'flagged' AND v.status != 'deleted')
+    AND (v.flags_count < 5 OR v.flags_count IS NULL)
+  `;
+
+  if (cleanTab === "reposts") {
+    if (!canQueryReposts) {
+      return { rows: [], total: 0, skipAlbumAttach: true };
+    }
+    const [vRes, cRes] = await Promise.all([
+      pool.query(
+        `WITH RankedReposts AS (
+          SELECT v.*,
+            TRUE AS is_repost_entry,
+            r.created_at AS reposted_at,
+            r.created_at AS sort_at,
+            COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
+            COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
+            COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
+            COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
+            COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
+            ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
+            1::BIGINT AS group_count
+          FROM reposts r
+          JOIN videos v ON v.message_id = r.message_id
+          LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
+          LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
+          LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
+          WHERE r.user_id = $1::BIGINT
+            AND LOWER(COALESCE(v.category, '')) != 'premium'
+            AND (v.status = 'ready' OR v.status IS NULL)
+            AND (v.status != 'flagged' AND v.status != 'deleted')
+            AND (v.flags_count < 5 OR v.flags_count IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
+            AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
+        )
+        SELECT * FROM RankedReposts WHERE rn = 1 ORDER BY sort_at DESC, id DESC LIMIT $2 OFFSET $3`,
+        [numericCreatorId, limit, offset]
+      ).catch(() => ({ rows: [] })),
+      includeCount
+        ? pool.query(
+            `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
+             FROM reposts r
+             JOIN videos v ON v.message_id = r.message_id
+             WHERE r.user_id = $1::BIGINT
+               AND LOWER(COALESCE(v.category, '')) != 'premium'
+               AND (v.status = 'ready' OR v.status IS NULL)
+               AND (v.status != 'flagged' AND v.status != 'deleted')
+               AND (v.flags_count < 5 OR v.flags_count IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
+               AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)`,
+            [numericCreatorId]
+          ).catch(() => ({ rows: [{ count: 0 }] }))
+        : Promise.resolve(null)
+    ]);
+    return {
+      rows: vRes.rows || [],
+      total: cRes ? Number(cRes.rows[0]?.count || 0) : null,
+      skipAlbumAttach: false
+    };
+  }
+
+  if (cleanTab === "reels") {
+    const [vRes, cRes] = await Promise.all([
+      pool.query(
+        `SELECT v.*,
+          COALESCE(u.username, u.full_name, $1) AS uploader_name,
+          FALSE AS is_repost_entry,
+          1::BIGINT AS group_count
+        FROM videos v
+        LEFT JOIN users u ON v.uploader_id = u.user_id
+        WHERE ${ownWhereClause}
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $5 OFFSET $6`,
+        [creatorUsername, username, numericCreatorId, creatorTgId, limit, offset]
+      ),
+      includeCount
+        ? pool.query(
+            `SELECT COUNT(*)
+             FROM videos v
+             LEFT JOIN users u ON v.uploader_id = u.user_id
+             WHERE ${ownWhereClause}`,
+            [creatorUsername, username, numericCreatorId, creatorTgId]
+          )
+        : Promise.resolve(null)
+    ]);
+    return {
+      rows: vRes.rows || [],
+      total: cRes ? Number(cRes.rows[0]?.count || 0) : null,
+      skipAlbumAttach: true
+    };
+  }
+
+  const categoryFilter = cleanTab === "premium" ? "AND LOWER(v.category) = 'premium'" : "";
+  const [vRes, cRes] = await Promise.all([
+    pool.query(
+      `WITH GroupedVideos AS (
+        SELECT v.*,
+          COALESCE(u.username, u.full_name, $1) AS uploader_name,
+          FALSE AS is_repost_entry,
+          ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC, v.id ASC) AS rn,
+          COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) AS group_count
+        FROM videos v
+        LEFT JOIN users u ON v.uploader_id = u.user_id
+        WHERE ${ownWhereClause}
+          ${categoryFilter}
+      )
+      SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6`,
+      [creatorUsername, username, numericCreatorId, creatorTgId, limit, offset]
+    ),
+    includeCount
+      ? pool.query(
+          `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END)
+           FROM videos v
+           LEFT JOIN users u ON v.uploader_id = u.user_id
+           WHERE ${ownWhereClause}
+             ${categoryFilter}`,
+          [creatorUsername, username, numericCreatorId, creatorTgId]
+        )
+      : Promise.resolve(null)
+  ]);
+  return {
+    rows: vRes.rows || [],
+    total: cRes ? Number(cRes.rows[0]?.count || 0) : null,
+    skipAlbumAttach: false
+  };
+}
+
+/* =======================================================
+   2E. WEB CREATOR 24H STORIES (UPLOAD, PUBLISH, MANAGE, VIEWERS, DELETE)
+======================================================= */
+router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, async (req, res) => {
+  try {
+    const creator = await resolveStoryCreatorAndQuota(req.user.id);
+    const { filename, filetype, media_type } = req.body || {};
+
+    const cleanMime = String(filetype || "").toLowerCase().trim();
+    const ext = path.extname(filename || "").toLowerCase().replace(".", "");
+    const inferredType =
+      media_type === "image" || cleanMime.startsWith("image/") || ALLOWED_IMAGE_EXTENSIONS.includes(ext)
+        ? "image"
+        : "video";
+
+    if (inferredType === "image") {
+      if (!ext || !ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
+        return res.status(400).json({
+          error: `Invalid image format. Allowed: ${ALLOWED_IMAGE_EXTENSIONS.join(", ").toUpperCase()}`
+        });
+      }
+      if (cleanMime && !cleanMime.startsWith("image/")) {
+        return res.status(400).json({ error: "Invalid image MIME type." });
+      }
+    } else {
+      if (!ext || !ALLOWED_VIDEO_EXTENSIONS.includes(ext)) {
+        return res.status(400).json({
+          error: `Invalid video format. Allowed: ${ALLOWED_VIDEO_EXTENSIONS.join(", ").toUpperCase()}`
+        });
+      }
+      if (cleanMime && !ALLOWED_VIDEO_MIMES.includes(cleanMime) && !cleanMime.startsWith("video/")) {
+        return res.status(400).json({ error: "Invalid video MIME type." });
+      }
+    }
+
+    const presigned = await generateStoryPresignedUploadUrls({
+      username: creator.username,
+      originalName: filename || (inferredType === "image" ? "story.jpg" : "story.mp4"),
+      mediaType: inferredType,
+      mimeType: cleanMime
+    });
+
+    return res.json({ success: true, ...presigned });
+  } catch (err) {
+    console.error("[STORY PRESIGNED ERROR]", err);
+    return res.status(err.statusCode || 500).json({
+      error: err.message || "Failed to initialize story upload",
+      ...(err.requires_creator ? { requires_creator: true } : {})
+    });
+  }
+});
+
+router.post("/stories", authenticateToken, requireEmailVerified, async (req, res) => {
+  try {
+    const creator = await resolveStoryCreatorAndQuota(req.user.id);
+    const {
+      internalId,
+      r2Key,
+      thumbKey,
+      media_type,
+      duration,
+      sound_title,
+      caption,
+      highlight_id,
+      new_highlight_title
+    } = req.body || {};
+
+    if (!internalId || !r2Key) {
+      return res.status(400).json({ error: "Missing story upload parameters." });
+    }
+
+    const cleanInternalId = String(internalId).trim();
+    const cleanR2Key = String(r2Key).trim().replace(/^\/+/, "");
+    const safeUsername = String(creator.username || "").trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
+
+    if (!/^story_\d+_\d{4}$/.test(cleanInternalId)) {
+      return res.status(400).json({ error: "Invalid story upload ID." });
+    }
+    if (!cleanR2Key.startsWith(`stories/${safeUsername}/`)) {
+      return res.status(403).json({ error: "Story storage path does not match your creator account." });
+    }
+    if (path.basename(cleanR2Key, path.extname(cleanR2Key)) !== cleanInternalId) {
+      return res.status(400).json({ error: "Story key mismatch." });
+    }
+
+    const r2Ext = path.extname(cleanR2Key).toLowerCase().replace(".", "");
+    const normalizedMediaType = media_type === "image" || ALLOWED_IMAGE_EXTENSIONS.includes(r2Ext) ? "image" : "video";
+    if (normalizedMediaType === "image" && !ALLOWED_IMAGE_EXTENSIONS.includes(r2Ext)) {
+      return res.status(400).json({ error: "Unsupported story image extension." });
+    }
+    if (normalizedMediaType === "video" && !ALLOWED_VIDEO_EXTENSIONS.includes(r2Ext)) {
+      return res.status(400).json({ error: "Unsupported story video extension." });
+    }
+
+    const r2Check = await verifyR2ObjectExists(cleanR2Key);
+    if (!r2Check.exists) {
+      return res.status(400).json({ error: "Uploaded story file could not be verified in cloud storage." });
+    }
+    const minBytes = normalizedMediaType === "image" ? 512 : 1024;
+    const maxBytes = normalizedMediaType === "image" ? 15 * 1024 * 1024 : 100 * 1024 * 1024;
+    if (r2Check.contentLength < minBytes) {
+      return res.status(400).json({ error: "Uploaded story file is empty or corrupted." });
+    }
+    if (r2Check.contentLength > maxBytes) {
+      return res.status(400).json({
+        error: normalizedMediaType === "image"
+          ? "Story image exceeds 15MB limit."
+          : "Story video exceeds 100MB limit."
+      });
+    }
+
+    const finalMediaUrl = `${R2_PUBLIC_DOMAIN}/${cleanR2Key}`;
+    const existingDup = await pool.query(
+      `SELECT id FROM creator_stories WHERE video_url = $1 LIMIT 1`,
+      [finalMediaUrl]
+    );
+    if (existingDup.rows.length > 0) {
+      return res.status(409).json({ error: "This story has already been published." });
+    }
+
+    let finalThumbUrl = normalizedMediaType === "image" ? finalMediaUrl : null;
+    if (normalizedMediaType === "video" && thumbKey) {
+      const cleanThumbKey = String(thumbKey).trim().replace(/^\/+/, "");
+      if (cleanThumbKey === `thumbs/story_${cleanInternalId}.jpg`) {
+        const thumbCheck = await verifyR2ObjectExists(cleanThumbKey);
+        if (thumbCheck.exists && thumbCheck.contentLength > 0) {
+          finalThumbUrl = `${R2_PUBLIC_DOMAIN}/${cleanThumbKey}`;
+        }
+      }
+    }
+
+    const rawDuration = Number(duration || 0);
+    const safeDuration = normalizedMediaType === "image"
+      ? (rawDuration >= 3 && rawDuration <= 15 ? Math.round(rawDuration * 10) / 10 : 6.0)
+      : (rawDuration >= 1 && rawDuration <= 90 ? Math.round(rawDuration * 10) / 10 : 15.0);
+
+    let safeCaption = caption ? sanitizeAiCaption(String(caption).trim()).slice(0, 220) : "";
+    if (isAiRefusal(safeCaption)) safeCaption = "";
+
+    let safeSoundTitle = sound_title ? sanitizeAiCaption(String(sound_title).trim()).slice(0, 80) : "";
+    if (!safeSoundTitle || isAiRefusal(safeSoundTitle)) {
+      safeSoundTitle = normalizedMediaType === "image" ? "Photo Story" : "Original Sound";
+    }
+
+    await pool.query(
+      `UPDATE creator_stories SET is_active = FALSE, is_archived = TRUE WHERE LOWER(username) = LOWER($1) AND expires_at <= NOW()`,
+      [creator.username]
+    );
+
+    const insertRes = await pool.query(
+      `INSERT INTO creator_stories (
+         creator_id, username, video_url, thumbnail_url, media_type, caption, duration, sound_title, expires_at, is_active, is_archived
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + INTERVAL '24 hours', TRUE, TRUE)
+       RETURNING *`,
+      [
+        creator.id,
+        creator.username,
+        finalMediaUrl,
+        finalThumbUrl,
+        normalizedMediaType,
+        safeCaption,
+        safeDuration,
+        safeSoundTitle
+      ]
+    );
+
+    const createdStory = mapStoryRow({
+      ...insertRes.rows[0],
+      display_name: creator.display_name || creator.username,
+      avatar_url: creator.avatar_url
+    });
+
+    let updatedHighlight = null;
+    if (highlight_id && !isNaN(Number(highlight_id))) {
+      const hlRes = await pool.query(
+        `SELECT * FROM creator_story_highlights WHERE id = $1 AND LOWER(username) = LOWER($2) AND is_active = TRUE`,
+        [Number(highlight_id), creator.username]
+      );
+      if (hlRes.rows.length > 0) {
+        const hl = hlRes.rows[0];
+        const nextIds = [...(hl.story_ids || [])];
+        if (!nextIds.includes(createdStory.id)) nextIds.push(createdStory.id);
+        const upRes = await pool.query(
+          `UPDATE creator_story_highlights
+           SET story_ids = $1, cover_url = COALESCE(NULLIF(cover_url, ''), $2), updated_at = NOW()
+           WHERE id = $3
+           RETURNING *`,
+          [nextIds, finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png", hl.id]
+        );
+        const hlStoriesRes = await pool.query(
+          `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
+           FROM creator_stories WHERE id = ANY($1::INT[]) ORDER BY created_at ASC`,
+          [upRes.rows[0].story_ids]
+        );
+        const hlStories = hlStoriesRes.rows.map((st) => mapStoryRow(st));
+        updatedHighlight = { ...upRes.rows[0], stories: hlStories, story_count: hlStories.length };
+      }
+    } else if (new_highlight_title && String(new_highlight_title).trim()) {
+      const cleanHlTitle = String(new_highlight_title).trim().slice(0, 100);
+      const cover = finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png";
+      const newHlRes = await pool.query(
+        `INSERT INTO creator_story_highlights (
+           creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, TRUE, NOW(), NOW())
+         RETURNING *`,
+        [creator.id, creator.username, cleanHlTitle, cover, [createdStory.id]]
+      );
+      updatedHighlight = { ...newHlRes.rows[0], stories: [createdStory], story_count: 1 };
+    }
+
+    invalidateActiveStoriesCache();
+
+    return res.status(201).json({
+      success: true,
+      story: createdStory,
+      highlight: updatedHighlight
+    });
+  } catch (err) {
+    console.error("[CREATE WEB STORY ERROR]", err);
+    return res.status(err.statusCode || 500).json({
+      error: err.message || "Failed to publish story",
+      ...(err.requires_creator ? { requires_creator: true } : {})
+    });
+  }
+});
+
+router.get("/stories/manage", authenticateToken, async (req, res) => {
+  try {
+    const userRes = await pool.query(
+      `SELECT id, username, display_name, avatar_url, role FROM app_users WHERE id = $1`,
+      [req.user.id]
+    );
+    if (userRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
+    const me = userRes.rows[0];
+
+    const [activeRes, archivedCountRes, hlRes] = await Promise.all([
+      pool.query(
+        `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url,
+                COALESCE(s.media_type, 'video') AS media_type, s.caption, s.duration, s.sound_title,
+                s.created_at, s.expires_at, s.is_active,
+                COUNT(DISTINCT CASE WHEN v.user_id <> $1 THEN v.user_id END)::int AS views_count
+         FROM creator_stories s
+         LEFT JOIN creator_story_views v ON v.story_id = s.id
+         WHERE (s.creator_id = $1 OR LOWER(s.username) = LOWER($2))
+           AND s.is_active = TRUE AND s.expires_at > NOW()
+         GROUP BY s.id
+         ORDER BY s.created_at DESC`,
+        [me.id, me.username]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM creator_stories WHERE creator_id = $1 OR LOWER(username) = LOWER($2)`,
+        [me.id, me.username]
+      ),
+      pool.query(
+        `SELECT id, creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
+         FROM creator_story_highlights
+         WHERE LOWER(username) = LOWER($1) AND is_active = TRUE
+         ORDER BY updated_at DESC, id DESC`,
+        [me.username]
+      )
+    ]);
+
+    const activeStories = activeRes.rows.map((s) => mapStoryRow({
+      ...s,
+      display_name: me.display_name || me.username,
+      avatar_url: me.avatar_url
+    }));
+
+    const hlRows = hlRes.rows || [];
+    let highlights = [];
+    if (hlRows.length > 0) {
+      const allIds = [...new Set(hlRows.flatMap((h) => h.story_ids || []))];
+      const stMap = new Map();
+      if (allIds.length > 0) {
+        const sRes = await pool.query(
+          `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
+           FROM creator_stories WHERE id = ANY($1::INT[])`,
+          [allIds]
+        );
+        sRes.rows.forEach((st) => stMap.set(st.id, mapStoryRow(st)));
+      }
+      highlights = hlRows
+        .map((h) => {
+          const stList = (h.story_ids || []).map((sid) => stMap.get(sid)).filter(Boolean);
+          return {
+            ...h,
+            cover_url: h.cover_url || stList[0]?.thumbnail_url || me.avatar_url || "/assets/default-avatar.png",
+            stories: stList,
+            story_count: stList.length
+          };
+        })
+        .filter((h) => h.story_count > 0);
+    }
+
+    return res.json({
+      active_stories: activeStories,
+      archived_count: Number(archivedCountRes.rows[0]?.cnt || 0),
+      highlights
+    });
+  } catch (err) {
+    console.error("[MANAGE STORIES ERROR]", err);
+    return res.status(500).json({ error: "Failed to load your stories and highlights" });
+  }
+});
+
+router.get("/stories/:storyId/viewers", authenticateToken, async (req, res) => {
+  const storyId = Number(req.params.storyId);
+  if (!storyId || isNaN(storyId)) return res.status(400).json({ error: "Invalid story ID" });
+
+  try {
+    const [storyRes, meRes] = await Promise.all([
+      pool.query(`SELECT id, creator_id, username FROM creator_stories WHERE id = $1`, [storyId]),
+      pool.query(`SELECT id, username, role FROM app_users WHERE id = $1`, [req.user.id])
+    ]);
+    if (storyRes.rows.length === 0) return res.status(404).json({ error: "Story not found" });
+    if (meRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
+
+    const story = storyRes.rows[0];
+    const me = meRes.rows[0];
+    const isOwner =
+      me.role === "admin" ||
+      (story.creator_id && Number(story.creator_id) === Number(me.id)) ||
+      String(story.username || "").toLowerCase() === String(me.username || "").toLowerCase();
+    if (!isOwner) {
+      return res.status(403).json({ error: "Only the story creator can view viewers" });
+    }
+
+    const viewersRes = await pool.query(
+      `SELECT u.id, u.username, u.display_name, u.avatar_url, u.is_verified, v.viewed_at
+       FROM creator_story_views v
+       JOIN app_users u ON u.id = v.user_id
+       WHERE v.story_id = $1
+         AND ($2::BIGINT IS NULL OR v.user_id <> $2::BIGINT)
+       ORDER BY v.viewed_at DESC
+       LIMIT 100`,
+      [storyId, story.creator_id || me.id]
+    );
+
+    return res.json({
+      story_id: storyId,
+      views_count: viewersRes.rows.length,
+      viewers: viewersRes.rows
+    });
+  } catch (err) {
+    console.error("[STORY VIEWERS ERROR]", err);
+    return res.status(500).json({ error: "Failed to fetch story viewers" });
+  }
+});
+
+router.delete("/stories/:storyId", authenticateToken, async (req, res) => {
+  const storyId = Number(req.params.storyId);
+  if (!storyId || isNaN(storyId)) return res.status(400).json({ error: "Invalid story ID" });
+
+  try {
+    const [storyRes, meRes] = await Promise.all([
+      pool.query(`SELECT id, creator_id, username, video_url, thumbnail_url FROM creator_stories WHERE id = $1`, [storyId]),
+      pool.query(`SELECT id, username, role FROM app_users WHERE id = $1`, [req.user.id])
+    ]);
+    if (storyRes.rows.length === 0) {
+      return res.json({ success: true, deleted_id: storyId });
+    }
+    if (meRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
+
+    const story = storyRes.rows[0];
+    const me = meRes.rows[0];
+    const isOwner =
+      me.role === "admin" ||
+      (story.creator_id && Number(story.creator_id) === Number(me.id)) ||
+      String(story.username || "").toLowerCase() === String(me.username || "").toLowerCase();
+    if (!isOwner) {
+      return res.status(403).json({ error: "You are not authorized to delete this story" });
+    }
+
+    // Remove story ID from any highlight reels and clean empty reels
+    await pool.query(
+      `UPDATE creator_story_highlights
+       SET story_ids = array_remove(story_ids, $1::INT),
+           updated_at = NOW()
+       WHERE $1::INT = ANY(story_ids)`,
+      [storyId]
+    );
+    await pool.query(
+      `UPDATE creator_story_highlights
+       SET is_active = FALSE
+       WHERE COALESCE(array_length(story_ids, 1), 0) = 0 AND is_active = TRUE`
+    );
+
+    await pool.query(`DELETE FROM creator_stories WHERE id = $1`, [storyId]);
+
+    if (story.video_url) deleteR2ObjectByUrlOrKey(story.video_url).catch(() => {});
+    if (story.thumbnail_url && story.thumbnail_url !== story.video_url) {
+      deleteR2ObjectByUrlOrKey(story.thumbnail_url).catch(() => {});
+    }
+
+    invalidateActiveStoriesCache();
+
+    return res.json({ success: true, deleted_id: storyId });
+  } catch (err) {
+    console.error("[DELETE STORY ERROR]", err);
+    return res.status(500).json({ error: "Failed to delete story" });
+  }
+});
+
 /* =======================================================
    3. GET PUBLIC USER / CREATOR PROFILE
    GET /api/creator/:username
@@ -1367,7 +2372,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
     const isNumericTarget = /^-?\d+$/.test(String(username).trim());
     let creatorQuery = await pool.query(
       `SELECT id, username, avatar_url, role, is_premium, settings,
-              is_creator, is_managed, telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
+              is_creator, is_managed, COALESCE(is_userbot, FALSE) AS is_userbot, telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
               subscription_price, social_links, is_verified, location, website, created_at,
               COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status
        FROM app_users 
@@ -1399,7 +2404,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
         const displayName = tgUser.full_name || tgUser.username || username;
 
         try {
-          const randPrice = Math.floor(Math.random() * (35 - 15 + 1)) + 15;
+          const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
           const insertRes = await pool.query(
             `INSERT INTO app_users (
                username, display_name, email, is_creator, is_managed, 
@@ -1417,7 +2423,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
           );
           creator = insertRes.rows[0];
         } catch (uErr) {
-          const randPrice = Math.floor(Math.random() * (35 - 15 + 1)) + 15;
+          const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
           creator = {
             id: tgUser.user_id,
             username: safeUname,
@@ -1455,7 +2462,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
           const safeUname = uCheck.rows.length > 0 ? `${cleanUname}_${String(rawId).slice(-4)}` : cleanUname;
 
           try {
-            const randPrice = Math.floor(Math.random() * (35 - 15 + 1)) + 15;
+            const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
             const insertRes = await pool.query(
               `INSERT INTO app_users (
                  username, display_name, email, is_creator, is_managed, 
@@ -1473,7 +2481,8 @@ router.get("/:username", optionalAuth, async (req, res) => {
             );
             creator = insertRes.rows[0];
           } catch (vErr) {
-            const randPrice = Math.floor(Math.random() * (35 - 15 + 1)) + 15;
+            const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
             creator = {
               id: row.uploader_id || 0,
               username: username,
@@ -1505,7 +2514,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
     }
 
     // 🟢 AUTO-SYNC TELEGRAM CREATOR: Automatically grab profile pic and bio from Telegram channel/profile
-    if (creator && (creator.is_managed || creator.telegram_user_id)) {
+    if (creator && !creator.is_userbot && (creator.is_managed || creator.telegram_user_id)) {
       const isPlaceholderBio = !creator.creator_bio || 
         creator.creator_bio.startsWith("Official creator channel") || 
         creator.creator_bio.startsWith("Official Telegram channel") || 
@@ -1529,14 +2538,14 @@ router.get("/:username", optionalAuth, async (req, res) => {
     const isOfficialCreator = 
       String(creator.id) === "458" ||
       String(creator.username || "").toLowerCase() === "naijaxxx" ||
-      String(username || "").toLowerCase() === "naijaxxx" ||
+      String(username || "").toLowerCase() === "naijaxxx";
+
+    const isOfficialFreeAccount =
+      String(creator.id) === "10512" ||
       String(creator.username || "").toLowerCase() === "naijahomemade" ||
       String(username || "").toLowerCase() === "naijahomemade";
 
-    const isNaijaXxx = 
-      String(creator.id) === "458" ||
-      String(creator.username || "").toLowerCase() === "naijaxxx" ||
-      String(username || "").toLowerCase() === "naijaxxx";
+    const isNaijaXxx = isOfficialCreator;
 
     const legacyCondition = isNaijaXxx 
       ? "OR (LOWER(v.category) = 'premium' AND (v.uploader_id = 458 OR v.uploader_id = -1004344719694 OR v.uploader_id IS NULL OR v.uploader_id = 0 OR (v.chat_id != 'internal' AND (v.cloudflare_id IS NULL OR NOT v.cloudflare_id LIKE 'r2:%'))))"
@@ -1549,137 +2558,18 @@ router.get("/:username", optionalAuth, async (req, res) => {
     const currentUserId = req.user?.id || null;
     const creatorHandleLowerTarget = creator.username || username;
 
-    const buildVideosPromise = () => {
-      if (tab === "reposts") {
-        if (!canQueryReposts) return Promise.resolve({ rows: [] });
-        return pool.query(
-          `WITH RankedReposts AS (
-            SELECT v.*,
-              TRUE AS is_repost_entry,
-              r.created_at AS reposted_at,
-              r.created_at AS sort_at,
-              COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-              COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-              COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-              COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-              COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-              1::BIGINT AS group_count
-            FROM reposts r
-            JOIN videos v ON v.message_id = r.message_id
-            LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-            LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-            LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-            WHERE r.user_id = $1::BIGINT
-              AND LOWER(COALESCE(v.category, '')) != 'premium'
-              AND (v.status = 'ready' OR v.status IS NULL)
-              AND (v.status != 'flagged' AND v.status != 'deleted')
-              AND (v.flags_count < 5 OR v.flags_count IS NULL)
-              AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-              AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-          )
-          SELECT * FROM RankedReposts WHERE rn = 1 ORDER BY sort_at DESC LIMIT 12`,
-          [creatorIdNum]
-        ).catch(() => ({ rows: [] }));
-      }
-      if ((tab === "" || tab === "posts" || tab === "all") && canQueryReposts) {
-        return pool.query(
-          `WITH OwnGrouped AS (
-            SELECT v.*,
-              COALESCE(u.username, u.full_name, $1) AS uploader_name,
-              FALSE AS is_repost_entry,
-              NULL::TIMESTAMP AS reposted_at,
-              v.created_at AS sort_at,
-              NULL::TEXT AS orig_uploader_handle,
-              NULL::TEXT AS orig_uploader_name,
-              NULL::TEXT AS orig_avatar_url,
-              NULL::BOOLEAN AS orig_is_verified,
-              NULL::NUMERIC AS orig_sub_price,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) AS rn,
-              COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) AS group_count
-            FROM videos v
-            LEFT JOIN users u ON v.uploader_id = u.user_id
-            WHERE (
-                 LOWER(COALESCE(u.username, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-              OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-              OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-              ${legacyCondition}
-            )
-            AND (v.status = 'ready' OR v.status IS NULL)
-            AND (v.status != 'flagged' AND v.status != 'deleted')
-            AND (v.flags_count < 5 OR v.flags_count IS NULL)
-          ),
-          RepostGrouped AS (
-            SELECT v.*,
-              COALESCE(orig_au_id.username, orig_u.username, 'creator') AS uploader_name,
-              TRUE AS is_repost_entry,
-              r.created_at AS reposted_at,
-              r.created_at AS sort_at,
-              COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-              COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-              COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-              COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-              COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-              1::BIGINT AS group_count
-            FROM reposts r
-            JOIN videos v ON v.message_id = r.message_id
-            LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-            LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-            LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-            WHERE r.user_id = $3::BIGINT
-              AND LOWER(COALESCE(v.category, '')) != 'premium'
-              AND (v.status = 'ready' OR v.status IS NULL)
-              AND (v.status != 'flagged' AND v.status != 'deleted')
-              AND (v.flags_count < 5 OR v.flags_count IS NULL)
-              AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-              AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-          ),
-          Combined AS (
-            SELECT * FROM OwnGrouped WHERE rn = 1
-            UNION ALL
-            SELECT * FROM RepostGrouped WHERE rn = 1
-          )
-          SELECT * FROM Combined ORDER BY sort_at DESC LIMIT 12`,
-          [creator.username, username, creatorIdNum, creator.telegram_user_id || null]
-        );
-      }
-      let tabFilter = "";
-      if (tab === "premium") {
-        tabFilter = "AND LOWER(v.category) = 'premium'";
-      } else if (tab === "reels") {
-        tabFilter = "AND (v.media_group_id IS NULL OR v.media_group_id = 'none')";
-      }
-      return pool.query(
-        `WITH GroupedVideos AS (
-          SELECT v.*,
-            COALESCE(u.username, u.full_name, $1) as uploader_name,
-            FALSE AS is_repost_entry,
-            ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
-            COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
-          FROM videos v
-          LEFT JOIN users u ON v.uploader_id = u.user_id
-          WHERE (
-               LOWER(COALESCE(u.username, '')) = LOWER($1) 
-            OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-            OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-            OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-            OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-            OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-            ${legacyCondition}
-          )
-          AND (v.status = 'ready' OR v.status IS NULL)
-          AND (v.status != 'flagged' AND v.status != 'deleted')
-          AND (v.flags_count < 5 OR v.flags_count IS NULL)
-          ${tabFilter}
-        )
-        SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT 12`,
-        [creator.username, username, creatorIdNum, creator.telegram_user_id || null]
-      );
-    };
+    const buildVideosPromise = () => queryCreatorTabVideos({
+      tab,
+      creatorId: creatorIdNum,
+      creatorUsername: creator.username,
+      username,
+      creatorTgId: creator.telegram_user_id || null,
+      canQueryReposts,
+      legacyCondition,
+      limit: 12,
+      offset: 0,
+      includeCount: false
+    });
 
     // Execute independent creator profile queries concurrently in one parallel batch
     const [
@@ -1745,7 +2635,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
         : Promise.resolve({ rows: [] }),
       buildVideosPromise(),
       pool.query(
-        `SELECT s.id, s.creator_id, s.username, s.thumbnail_url, s.duration, s.sound_title, s.created_at, s.expires_at
+        `SELECT s.id, s.creator_id, s.username, s.thumbnail_url, COALESCE(s.media_type, 'video') AS media_type, s.caption, s.duration, s.sound_title, s.created_at, s.expires_at, s.is_active
                 ${currentUserId ? ", s.video_url, CASE WHEN v.id IS NOT NULL THEN TRUE ELSE FALSE END as has_viewed" : ", NULL as video_url, FALSE as has_viewed, TRUE as requires_auth"}
          FROM creator_stories s
          ${currentUserId ? "LEFT JOIN creator_story_views v ON (v.story_id = s.id AND v.user_id = $2)" : ""}
@@ -1812,7 +2702,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
     const canViewFollowList = Boolean(isOwner || reqUserRole === "admin" || !hideFollowList);
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
-    const creatorSubPrice = Number(creator.subscription_price || 0);
+    const creatorSubPrice = isOfficialFreeAccount ? 0 : Number(creator.subscription_price || 0);
     const creatorAvatarUrl = (String(creator.id) === "458" || String(creator.username || "").toLowerCase() === "naijaxxx")
       ? "/api/avatar?user_id=-1004344719694&v=canonical_v1"
       : (creator.avatar_url || null);
@@ -1823,13 +2713,15 @@ router.get("/:username", optionalAuth, async (req, res) => {
       creatorAvatarUrl,
       creatorSubPrice,
       creatorIsVerified: Boolean(creator.is_verified),
-      apiBaseUrl
+      apiBaseUrl,
+      ...(tab === "reels" ? { isGroupOverride: false, groupCountOverride: 1 } : {})
     };
 
     const needFollowCheck = Boolean(req.user && creator.id && Number(creator.id) !== 0 && !isOwner);
     const needSubCheck = Boolean(needFollowCheck && !isSubscribed);
     const hlRows = hlRes.rows || [];
     const allStoryIds = hlRows.length > 0 ? [...new Set(hlRows.flatMap(h => h.story_ids || []))] : [];
+    const mappedRawVideos = (videosRes.rows || []).map(v => mapCreatorVideoRow(v, videoMeta));
 
     // Run secondary hydration queries concurrently
     const [
@@ -1850,21 +2742,20 @@ router.get("/:username", optionalAuth, async (req, res) => {
             [req.user.id, creator.id, creator.telegram_user_id || null]
           ).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] }),
-      attachAlbumSiblingsToCreatorVideos(
-        videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
-        videoMeta
-      ),
+      (tab === "reels" || videosRes.skipAlbumAttach)
+        ? Promise.resolve(mappedRawVideos)
+        : attachAlbumSiblingsToCreatorVideos(mappedRawVideos, videoMeta),
       hlRows.length > 0
         ? (allStoryIds.length > 0
             ? pool.query(
-                `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+                `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
                  FROM creator_stories
                  WHERE id = ANY($1::INT[])`,
                 [allStoryIds]
               ).catch(() => ({ rows: [] }))
             : Promise.resolve({ rows: [] }))
         : pool.query(
-            `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+            `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
              FROM creator_stories
              WHERE LOWER(username) = LOWER($1) AND (is_archived = TRUE OR expires_at <= NOW())
              ORDER BY created_at DESC LIMIT 30`,
@@ -1884,20 +2775,14 @@ router.get("/:username", optionalAuth, async (req, res) => {
     let activeStories = [];
     let hasViewedStory = false;
     if (storyRes.rows.length > 0) {
-      activeStories = storyRes.rows.map(s => ({
-        id: s.id,
-        creator_id: s.creator_id,
-        username: s.username,
-        video_url: canAccessVideo ? s.video_url : null,
-        thumbnail_url: s.thumbnail_url,
-        duration: Number(s.duration || 10.0),
-        sound_title: s.sound_title || "Trending TikTok Sound",
-        created_at: s.created_at,
-        expires_at: s.expires_at,
-        requires_auth: !currentUserId,
-        requires_email_verification: Boolean(currentUserId && !isVerifiedViewer),
-        has_viewed: canAccessVideo ? Boolean(s.has_viewed) : false
-      }));
+      activeStories = storyRes.rows.map((s) =>
+        mapStoryRow(s, {
+          canAccessVideo,
+          includeViewState: true,
+          requiresAuth: !currentUserId,
+          requiresEmailVerification: Boolean(currentUserId && !isVerifiedViewer)
+        })
+      );
       const hasViewedAll = currentUserId ? activeStories.every(s => s.has_viewed) : false;
       activeStory = activeStories.find(s => !s.has_viewed) || activeStories[0];
       hasViewedStory = hasViewedAll;
@@ -1906,19 +2791,11 @@ router.get("/:username", optionalAuth, async (req, res) => {
     let highlights = [];
     if (hlRows.length > 0) {
       const storiesMap = new Map();
-      highlightStoriesRes.rows.forEach(st => {
-        storiesMap.set(st.id, {
-          id: st.id,
-          creator_id: st.creator_id,
-          username: st.username,
-          video_url: currentUserId ? st.video_url : null,
-          thumbnail_url: st.thumbnail_url,
-          duration: Number(st.duration || 10.0),
-          sound_title: st.sound_title || "Trending TikTok Sound",
-          created_at: st.created_at,
-          expires_at: st.expires_at,
-          requires_auth: !currentUserId
-        });
+      highlightStoriesRes.rows.forEach((st) => {
+        storiesMap.set(
+          st.id,
+          mapStoryRow(st, { canAccessVideo: Boolean(currentUserId), requiresAuth: !currentUserId })
+        );
       });
 
       highlights = hlRows.map(h => {
@@ -1938,18 +2815,9 @@ router.get("/:username", optionalAuth, async (req, res) => {
         };
       }).filter(h => h.story_count > 0);
     } else if (highlightStoriesRes.rows.length > 0) {
-      const archStories = highlightStoriesRes.rows.map(st => ({
-        id: st.id,
-        creator_id: st.creator_id,
-        username: st.username,
-        video_url: currentUserId ? st.video_url : null,
-        thumbnail_url: st.thumbnail_url,
-        duration: Number(st.duration || 10.0),
-        sound_title: st.sound_title || "Trending TikTok Sound",
-        created_at: st.created_at,
-        expires_at: st.expires_at,
-        requires_auth: !currentUserId
-      }));
+      const archStories = highlightStoriesRes.rows.map((st) =>
+        mapStoryRow(st, { canAccessVideo: Boolean(currentUserId), requiresAuth: !currentUserId })
+      );
 
       highlights = [{
         id: `auto_${creator.username || username}_1`,
@@ -1968,6 +2836,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
     res.json({
       creator: {
         ...creator,
+        subscription_price: creatorSubPrice,
         is_private_profile: isPrivateProfile,
         hide_follow_list: hideFollowList,
         can_view_follow_list: canViewFollowList,
@@ -2261,7 +3130,8 @@ router.get("/:username/story", optionalAuth, async (req, res) => {
 
   try {
     const storyRes = await pool.query(
-      `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url, s.duration, s.sound_title, s.created_at, s.expires_at,
+      `SELECT s.id, s.creator_id, s.username, s.video_url, s.thumbnail_url,
+              COALESCE(s.media_type, 'video') AS media_type, s.caption, s.duration, s.sound_title, s.created_at, s.expires_at, s.is_active,
               COALESCE(u.display_name, s.username) as display_name,
               COALESCE(u.avatar_url, '/assets/default-avatar.png') as avatar_url,
               CASE WHEN v.id IS NOT NULL THEN TRUE ELSE FALSE END as has_viewed
@@ -2279,20 +3149,7 @@ router.get("/:username/story", optionalAuth, async (req, res) => {
       return res.json({ has_active_story: false, stories: [] });
     }
 
-    const stories = storyRes.rows.map(s => ({
-      id: s.id,
-      creator_id: s.creator_id,
-      username: s.username,
-      display_name: s.display_name,
-      avatar_url: s.avatar_url,
-      video_url: s.video_url,
-      thumbnail_url: s.thumbnail_url,
-      duration: Number(s.duration || 10.0),
-      sound_title: s.sound_title || "Trending TikTok Sound",
-      created_at: s.created_at,
-      expires_at: s.expires_at,
-      has_viewed: Boolean(s.has_viewed)
-    }));
+    const stories = storyRes.rows.map((s) => mapStoryRow(s, { canAccessVideo: true, includeViewState: true }));
 
     const hasViewedAll = stories.every(s => s.has_viewed);
     const firstUnviewed = stories.find(s => !s.has_viewed) || stories[0];
@@ -2380,24 +3237,16 @@ router.get("/:username/highlights", optionalAuth, async (req, res) => {
       let storiesMap = new Map();
       if (allStoryIds.length > 0) {
         const sRes = await pool.query(
-          `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+          `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
            FROM creator_stories
            WHERE id = ANY($1::INT[])`,
           [allStoryIds]
         );
-        sRes.rows.forEach(st => {
-          storiesMap.set(st.id, {
-            id: st.id,
-            creator_id: st.creator_id,
-            username: st.username,
-            video_url: currentUserId ? st.video_url : null,
-            thumbnail_url: st.thumbnail_url,
-            duration: Number(st.duration || 10.0),
-            sound_title: st.sound_title || "Trending TikTok Sound",
-            created_at: st.created_at,
-            expires_at: st.expires_at,
-            requires_auth: !currentUserId
-          });
+        sRes.rows.forEach((st) => {
+          storiesMap.set(
+            st.id,
+            mapStoryRow(st, { canAccessVideo: Boolean(currentUserId), requiresAuth: !currentUserId })
+          );
         });
       }
 
@@ -2420,7 +3269,7 @@ router.get("/:username/highlights", optionalAuth, async (req, res) => {
     } else {
       // Fallback: Check if creator has archived stories
       const archRes = await pool.query(
-        `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at
+        `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
          FROM creator_stories
          WHERE LOWER(username) = LOWER($1) AND (is_archived = TRUE OR expires_at <= NOW())
          ORDER BY created_at DESC LIMIT 30`,
@@ -2428,18 +3277,9 @@ router.get("/:username/highlights", optionalAuth, async (req, res) => {
       );
 
       if (archRes.rows.length > 0) {
-        const archStories = archRes.rows.map(st => ({
-          id: st.id,
-          creator_id: st.creator_id,
-          username: st.username,
-          video_url: currentUserId ? st.video_url : null,
-          thumbnail_url: st.thumbnail_url,
-          duration: Number(st.duration || 10.0),
-          sound_title: st.sound_title || "Trending TikTok Sound",
-          created_at: st.created_at,
-          expires_at: st.expires_at,
-          requires_auth: !currentUserId
-        }));
+        const archStories = archRes.rows.map((st) =>
+          mapStoryRow(st, { canAccessVideo: Boolean(currentUserId), requiresAuth: !currentUserId })
+        );
 
         highlights = [{
           id: `auto_${username}_1`,
@@ -2541,25 +3381,14 @@ router.get("/:username/stories/archive", authenticateOwnerOrApiKey, async (req, 
       : `WHERE LOWER(username) = LOWER($1) AND (is_archived = TRUE OR expires_at <= NOW())`;
 
     const archRes = await pool.query(
-      `SELECT id, creator_id, username, video_url, thumbnail_url, duration, sound_title, created_at, expires_at, is_active, is_archived
+      `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active, is_archived
        FROM creator_stories
        ${whereClause}
        ORDER BY created_at DESC`,
       [username]
     );
 
-    const archive = archRes.rows.map(s => ({
-      id: s.id,
-      creator_id: s.creator_id,
-      username: s.username,
-      video_url: s.video_url,
-      thumbnail_url: s.thumbnail_url,
-      duration: Number(s.duration || 10.0),
-      sound_title: s.sound_title || "Trending TikTok Sound",
-      created_at: s.created_at,
-      expires_at: s.expires_at,
-      is_archived: Boolean(s.is_archived)
-    }));
+    const archive = archRes.rows.map((s) => mapStoryRow(s));
 
     return res.json({ archive });
   } catch (err) {
@@ -2611,7 +3440,7 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
     const intStoryIds = story_ids.map(Number).filter(n => !isNaN(n) && n > 0);
 
     const sRes = await pool.query(
-      `SELECT id, thumbnail_url, video_url, duration, sound_title, created_at, expires_at 
+      `SELECT id, creator_id, username, thumbnail_url, video_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
        FROM creator_stories 
        WHERE id = ANY($1::INT[]) AND LOWER(username) = LOWER($2)
        ORDER BY created_at ASC`,
@@ -2622,14 +3451,18 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
       return res.status(400).json({ error: "None of the selected stories were found for this creator" });
     }
 
-    const firstCover = cover_url || sRes.rows[0].thumbnail_url || "/assets/default-avatar.png";
+    const validSet = new Set(sRes.rows.map((r) => r.id));
+    const orderedValidIds = intStoryIds.filter((sid, idx) => validSet.has(sid) && intStoryIds.indexOf(sid) === idx);
+    const storyById = new Map(sRes.rows.map((r) => [r.id, mapStoryRow(r)]));
+    const orderedStories = orderedValidIds.map((sid) => storyById.get(sid)).filter(Boolean);
+    const firstCover = cover_url || orderedStories[0]?.thumbnail_url || "/assets/default-avatar.png";
 
     const insertRes = await pool.query(
       `INSERT INTO creator_story_highlights (
          creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
        ) VALUES ($1, $2, $3, $4, $5, TRUE, NOW(), NOW())
        RETURNING *`,
-      [userId, username, cleanTitle, firstCover, intStoryIds]
+      [userId, username, cleanTitle, firstCover, orderedValidIds]
     );
 
     const newHl = insertRes.rows[0];
@@ -2637,11 +3470,8 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
       success: true,
       highlight: {
         ...newHl,
-        stories: sRes.rows.map(s => ({
-          ...s,
-          duration: Number(s.duration || 10.0)
-        })),
-        story_count: sRes.rows.length
+        stories: orderedStories,
+        story_count: orderedStories.length
       }
     });
   } catch (err) {
@@ -2729,6 +3559,10 @@ router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req,
     const newTitle = title !== undefined && String(title).trim() ? String(title).trim().slice(0, 100) : currentHl.title;
     const newCover = cover_url || currentHl.cover_url;
 
+    if (updatedStoryIds.length === 0) {
+      return res.status(400).json({ error: "A highlight must keep at least one story (or delete the highlight)." });
+    }
+
     // UPDATE with updated_at = NOW() -> Automatically pushes to front!
     const updateRes = await pool.query(
       `UPDATE creator_story_highlights
@@ -2743,13 +3577,13 @@ router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req,
     let stories = [];
     if (updated.story_ids && updated.story_ids.length > 0) {
       const sRes = await pool.query(
-        `SELECT id, thumbnail_url, video_url, duration, sound_title, created_at, expires_at
+        `SELECT id, creator_id, username, thumbnail_url, video_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
          FROM creator_stories
-         WHERE id = ANY($1::INT[]) AND LOWER(username) = LOWER($2)
-         ORDER BY created_at ASC`,
+         WHERE id = ANY($1::INT[]) AND LOWER(username) = LOWER($2)`,
         [updated.story_ids, username]
       );
-      stories = sRes.rows.map(s => ({ ...s, duration: Number(s.duration || 10.0) }));
+      const stById = new Map(sRes.rows.map((s) => [s.id, mapStoryRow(s)]));
+      stories = updated.story_ids.map((sid) => stById.get(sid)).filter(Boolean);
     }
 
     return res.json({
@@ -2839,237 +3673,46 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
       creatorTgId = tgRes.rows[0]?.user_id;
       if (tgRes.rows[0]?.username) creatorUsername = tgRes.rows[0].username;
       creatorDisplayName = tgRes.rows[0]?.full_name || tgRes.rows[0]?.username || username;
-      creatorSubPrice = 15;
+      creatorSubPrice = 15 * STARS_PER_USD;
     }
 
     const isOfficialCreator = 
       String(creatorId) === "458" ||
       String(creatorUsername || "").toLowerCase() === "naijaxxx" ||
-      String(username || "").toLowerCase() === "naijaxxx" ||
+      String(username || "").toLowerCase() === "naijaxxx";
+
+    const isOfficialFreeAccount =
+      String(creatorId) === "10512" ||
       String(creatorUsername || "").toLowerCase() === "naijahomemade" ||
       String(username || "").toLowerCase() === "naijahomemade";
 
-    const isNaijaXxx = 
-      String(creatorId) === "458" ||
-      String(creatorUsername || "").toLowerCase() === "naijaxxx" ||
-      String(username || "").toLowerCase() === "naijaxxx";
+    if (isOfficialFreeAccount) {
+      creatorSubPrice = 0;
+    }
+
+    const isNaijaXxx = isOfficialCreator;
 
     const legacyCondition = isNaijaXxx 
       ? "OR (LOWER(v.category) = 'premium' AND (v.uploader_id = 458 OR v.uploader_id = -1004344719694 OR v.uploader_id IS NULL OR v.uploader_id = 0 OR (v.chat_id != 'internal' AND (v.cloudflare_id IS NULL OR NOT v.cloudflare_id LIKE 'r2:%'))))"
       : "";
 
     const canQueryReposts = Boolean(creatorId && Number(creatorId) > 0 && !isTelegramOnlyCreator);
-    let videosRes;
-    let totalVideos = 0;
-
-    if (tab === "reposts") {
-      if (canQueryReposts) {
-        const [vRes, cRes] = await Promise.all([
-          pool.query(
-            `WITH RankedReposts AS (
-              SELECT v.*,
-                TRUE AS is_repost_entry,
-                r.created_at AS reposted_at,
-                r.created_at AS sort_at,
-                COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-                COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-                COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-                COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-                COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-                ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-                1::BIGINT AS group_count
-              FROM reposts r
-              JOIN videos v ON v.message_id = r.message_id
-              LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-              LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-              LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-              WHERE r.user_id = $1::BIGINT
-                AND LOWER(COALESCE(v.category, '')) != 'premium'
-                AND (v.status = 'ready' OR v.status IS NULL)
-                AND (v.status != 'flagged' AND v.status != 'deleted')
-                AND (v.flags_count < 5 OR v.flags_count IS NULL)
-                AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-                AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-            )
-            SELECT * FROM RankedReposts WHERE rn = 1 ORDER BY sort_at DESC LIMIT $2 OFFSET $3`,
-            [Number(creatorId), limit, offset]
-          ),
-          pool.query(
-            `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
-             FROM reposts r
-             JOIN videos v ON v.message_id = r.message_id
-             WHERE r.user_id = $1::BIGINT
-               AND LOWER(COALESCE(v.category, '')) != 'premium'
-               AND (v.status = 'ready' OR v.status IS NULL)
-               AND (v.status != 'flagged' AND v.status != 'deleted')
-               AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
-            [Number(creatorId)]
-          )
-        ]);
-        videosRes = vRes;
-        totalVideos = Number(cRes.rows[0]?.count || 0);
-      } else {
-        videosRes = { rows: [] };
-        totalVideos = 0;
-      }
-    } else if ((tab === "" || tab === "posts" || tab === "all") && canQueryReposts) {
-      const [vRes, ownCountRes, repostCountRes] = await Promise.all([
-        pool.query(
-          `WITH OwnGrouped AS (
-            SELECT v.*,
-              COALESCE(u.username, u.full_name, $1) AS uploader_name,
-              FALSE AS is_repost_entry,
-              NULL::TIMESTAMP AS reposted_at,
-              v.created_at AS sort_at,
-              NULL::TEXT AS orig_uploader_handle,
-              NULL::TEXT AS orig_uploader_name,
-              NULL::TEXT AS orig_avatar_url,
-              NULL::BOOLEAN AS orig_is_verified,
-              NULL::NUMERIC AS orig_sub_price,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) AS rn,
-              COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) AS group_count
-            FROM videos v
-            LEFT JOIN users u ON v.uploader_id = u.user_id
-            WHERE (
-                 LOWER(COALESCE(u.username, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-              OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-              OR ($6::BIGINT IS NOT NULL AND v.uploader_id = $6::BIGINT)
-              ${legacyCondition}
-            )
-            AND (v.status = 'ready' OR v.status IS NULL)
-            AND (v.status != 'flagged' AND v.status != 'deleted')
-            AND (v.flags_count < 5 OR v.flags_count IS NULL)
-          ),
-          RepostGrouped AS (
-            SELECT v.*,
-              COALESCE(orig_au_id.username, orig_u.username, 'creator') AS uploader_name,
-              TRUE AS is_repost_entry,
-              r.created_at AS reposted_at,
-              r.created_at AS sort_at,
-              COALESCE(orig_au_id.username, orig_au_tg.username, orig_u.username, 'creator') AS orig_uploader_handle,
-              COALESCE(orig_au_id.display_name, orig_au_tg.display_name, orig_au_id.username, orig_au_tg.username, orig_u.full_name, orig_u.username, 'Creator') AS orig_uploader_name,
-              COALESCE(orig_au_id.avatar_url, orig_au_tg.avatar_url, '') AS orig_avatar_url,
-              COALESCE(orig_au_id.is_verified, orig_au_tg.is_verified, TRUE) AS orig_is_verified,
-              COALESCE(orig_au_id.subscription_price, orig_au_tg.subscription_price, 0) AS orig_sub_price,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY r.created_at DESC) AS rn,
-              1::BIGINT AS group_count
-            FROM reposts r
-            JOIN videos v ON v.message_id = r.message_id
-            LEFT JOIN app_users orig_au_id ON orig_au_id.id::bigint = v.uploader_id
-            LEFT JOIN app_users orig_au_tg ON orig_au_id.id IS NULL AND orig_au_tg.telegram_user_id = v.uploader_id
-            LEFT JOIN users orig_u ON v.uploader_id = orig_u.user_id
-            WHERE r.user_id = $3::BIGINT
-              AND LOWER(COALESCE(v.category, '')) != 'premium'
-              AND (v.status = 'ready' OR v.status IS NULL)
-              AND (v.status != 'flagged' AND v.status != 'deleted')
-              AND (v.flags_count < 5 OR v.flags_count IS NULL)
-              AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id)
-              AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)
-          ),
-          Combined AS (
-            SELECT * FROM OwnGrouped WHERE rn = 1
-            UNION ALL
-            SELECT * FROM RepostGrouped WHERE rn = 1
-          )
-          SELECT * FROM Combined ORDER BY sort_at DESC LIMIT $4 OFFSET $5`,
-          [username, creatorUsername, Number(creatorId || 0), limit, offset, creatorTgId]
-        ),
-        pool.query(
-          `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
-           FROM videos v
-           LEFT JOIN users u ON v.uploader_id = u.user_id
-           WHERE (
-                LOWER(COALESCE(u.username, '')) = LOWER($1)
-             OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-             OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-             OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-             OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-             OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-             ${legacyCondition}
-           )
-           AND (v.status = 'ready' OR v.status IS NULL)
-           AND (v.status != 'flagged' AND v.status != 'deleted')
-           AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
-          [username, creatorUsername, Number(creatorId || 0), creatorTgId]
-        ),
-        pool.query(
-          `SELECT COUNT(DISTINCT CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END)
-           FROM reposts r
-           JOIN videos v ON v.message_id = r.message_id
-           WHERE r.user_id = $1::BIGINT
-             AND LOWER(COALESCE(v.category, '')) != 'premium'
-             AND (v.status = 'ready' OR v.status IS NULL)
-             AND (v.status != 'flagged' AND v.status != 'deleted')
-             AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
-          [Number(creatorId)]
-        ).catch(() => ({ rows: [{ count: 0 }] }))
-      ]);
-      videosRes = vRes;
-      totalVideos = Number(ownCountRes.rows[0]?.count || 0) + Number(repostCountRes.rows[0]?.count || 0);
-    } else {
-      let tabFilter = "";
-      let tabFilterCount = "";
-      if (tab === "premium") {
-        tabFilter = "AND LOWER(v.category) = 'premium'";
-        tabFilterCount = "AND LOWER(v.category) = 'premium'";
-      } else if (tab === "reels") {
-        tabFilter = "AND (v.media_group_id IS NULL OR v.media_group_id = 'none')";
-        tabFilterCount = "AND (media_group_id IS NULL OR media_group_id = 'none')";
-      }
-
-      const [vRes, countRes] = await Promise.all([
-        pool.query(
-          `WITH GroupedVideos AS (
-            SELECT v.*,
-              COALESCE(u.username, u.full_name, $1) as uploader_name,
-              FALSE AS is_repost_entry,
-              ROW_NUMBER() OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END ORDER BY v.created_at ASC) as rn,
-              COUNT(*) OVER(PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END) as group_count
-            FROM videos v
-            LEFT JOIN users u ON v.uploader_id = u.user_id
-            WHERE (
-                 LOWER(COALESCE(u.username, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-              OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-              OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-              OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-              OR ($6::BIGINT IS NOT NULL AND v.uploader_id = $6::BIGINT)
-              ${legacyCondition}
-            )
-            AND (v.status = 'ready' OR v.status IS NULL)
-            AND (v.status != 'flagged' AND v.status != 'deleted')
-            AND (v.flags_count < 5 OR v.flags_count IS NULL)
-            ${tabFilter}
-          )
-          SELECT * FROM GroupedVideos WHERE rn = 1 ORDER BY created_at DESC LIMIT $4 OFFSET $5`,
-          [username, creatorUsername, Number(creatorId || 0), limit, offset, creatorTgId]
-        ),
-        pool.query(
-          `SELECT COUNT(DISTINCT CASE WHEN media_group_id IS NOT NULL AND media_group_id != 'none' THEN media_group_id ELSE message_id END)
-           FROM videos v
-           LEFT JOIN users u ON v.uploader_id = u.user_id
-           WHERE (
-                LOWER(COALESCE(u.username, '')) = LOWER($1)
-             OR LOWER(COALESCE(u.full_name, '')) = LOWER($1)
-             OR LOWER(COALESCE(u.username, '')) = LOWER($2)
-             OR LOWER(COALESCE(u.full_name, '')) = LOWER($2)
-             OR ($3::BIGINT > 0 AND v.uploader_id = $3::BIGINT)
-             OR ($4::BIGINT IS NOT NULL AND v.uploader_id = $4::BIGINT)
-             ${legacyCondition}
-           )
-           AND (v.status = 'ready' OR v.status IS NULL)
-           AND (v.status != 'flagged' AND v.status != 'deleted')
-           AND (v.flags_count < 5 OR v.flags_count IS NULL)
-           ${tabFilterCount}`,
-          [username, creatorUsername, Number(creatorId || 0), creatorTgId]
-        )
-      ]);
-      videosRes = vRes;
-      totalVideos = Number(countRes.rows[0]?.count || 0);
-    }
+    const {
+      rows: tabRows,
+      total: totalVideos,
+      skipAlbumAttach
+    } = await queryCreatorTabVideos({
+      tab,
+      creatorId,
+      creatorUsername,
+      username,
+      creatorTgId,
+      canQueryReposts,
+      legacyCondition,
+      limit,
+      offset,
+      includeCount: true
+    });
 
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const creatorAvatarUrl = isNaijaXxx
@@ -3082,12 +3725,13 @@ router.get("/:username/videos", optionalAuth, async (req, res) => {
       creatorAvatarUrl,
       creatorSubPrice: creatorSubPrice,
       creatorIsVerified: creatorIsVerified,
-      apiBaseUrl
+      apiBaseUrl,
+      ...(tab === "reels" ? { isGroupOverride: false, groupCountOverride: 1 } : {})
     };
-    const albumAttached = await attachAlbumSiblingsToCreatorVideos(
-      videosRes.rows.map(v => mapCreatorVideoRow(v, videoMeta)),
-      videoMeta
-    );
+    const mappedTabRows = tabRows.map(v => mapCreatorVideoRow(v, videoMeta));
+    const albumAttached = (tab === "reels" || skipAlbumAttach)
+      ? mappedTabRows
+      : await attachAlbumSiblingsToCreatorVideos(mappedTabRows, videoMeta);
     const mappedVideos = req.user?.id
       ? await attachWatchStateToVideos(pool, { userId: req.user.id }, albumAttached)
       : albumAttached;
@@ -3601,6 +4245,16 @@ router.post("/:username/follow", authenticateOwnerOrApiKey, async (req, res) => 
 
     invalidateForYouCacheForViewer({ userId: followerId });
 
+    recordServerBehaviorEvent(pool, {
+      req,
+      userId: followerId,
+      eventType: isFollowing ? "follow" : "unfollow",
+      targetType: "creator",
+      targetId: String(creatorId),
+      source: req.isApiKey ? "userbot" : "server",
+      metadata: { creator_username: creatorRes.rows[0]?.username || username }
+    });
+
     res.json({
       success: true,
       following: isFollowing,
@@ -3680,9 +4334,10 @@ router.post("/:username/subscribe", authenticateToken, async (req, res) => {
     } else {
       if (subscriptionPrice > 0) {
         return res.status(402).json({ 
-          error: "Paid VIP subscription requires crypto checkout.",
+          error: "Paid creator VIP requires Stars checkout (/api/stars/spend/creator-sub).",
           requires_payment: true,
-          price: subscriptionPrice
+          price: subscriptionPrice,
+          price_stars: subscriptionPrice
         });
       }
       // Free subscribe
@@ -3726,6 +4381,19 @@ router.post("/:username/subscribe", authenticateToken, async (req, res) => {
 
     invalidateForYouCacheForViewer({ userId: subscriberId });
 
+    if (isSubscribed) {
+      recordServerBehaviorEvent(pool, {
+        req,
+        userId: subscriberId,
+        eventType: "subscription_created",
+        targetType: "creator",
+        targetId: String(creatorId),
+        category: "free",
+        valueNum: 0,
+        metadata: { creator_username: username }
+      });
+    }
+
     res.json({
       success: true,
       subscribed: isSubscribed,
@@ -3743,7 +4411,7 @@ router.post("/:username/subscribe", authenticateToken, async (req, res) => {
 ======================================================= */
 router.post("/:username/tip", authenticateToken, async (req, res) => {
   return res.status(400).json({
-    error: "Direct unpaid tips are disabled. All creator tips must be initiated via secure crypto payment checkout (/api/crypto/create)."
+    error: "Creator Gifts use Stars checkout. Please send a Gift via /api/stars/spend/gift."
   });
 });
 
@@ -3772,6 +4440,7 @@ async function buildGlobalFeaturedCreatorsPool() {
        OR u.email = 'support@naijahomemade.com'
        OR (u.is_managed = TRUE AND (u.telegram_user_id > 10000000 OR u.telegram_user_id < 0))
      )
+     AND COALESCE(u.is_userbot, FALSE) = FALSE
      AND (u.email NOT LIKE '%@gmail.com' AND u.email NOT LIKE '%@yahoo.com' AND u.email NOT LIKE '%@hotmail.com')
      ORDER BY RANDOM()
      LIMIT $1`;
@@ -3879,7 +4548,7 @@ async function buildGlobalFeaturedCreatorsPool() {
     const unameLower = String(c.username || "").toLowerCase();
     return {
       ...c,
-      creator_bio: c.creator_bio ? String(c.creator_bio).slice(0, 180) : "",
+      creator_bio: c.creator_bio ? String(c.creator_bio).slice(0, 260) : "",
       followers_count: followersCount,
       is_following: false,
       has_active_story: activeStoryUsernames.has(unameLower),
@@ -4058,6 +4727,7 @@ router.get("/featured/list", optionalAuth, async (req, res) => {
          OR u.email = 'support@naijahomemade.com'
          OR (u.is_managed = TRUE AND (u.telegram_user_id > 10000000 OR u.telegram_user_id < 0))
        )
+       AND COALESCE(u.is_userbot, FALSE) = FALSE
        AND (u.email NOT LIKE '%@gmail.com' AND u.email NOT LIKE '%@yahoo.com' AND u.email NOT LIKE '%@hotmail.com')
        AND (
          LOWER(u.username) LIKE $2

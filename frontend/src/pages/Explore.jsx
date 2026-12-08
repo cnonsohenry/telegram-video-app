@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { 
-  Heart, MessageCircle, Share2, Eye, Play, Loader2, Bookmark, 
+  Heart, MessageCircle, Eye, Play, Loader2, Bookmark, 
   Sparkles, Lock, ChevronLeft, ChevronRight, X, ArrowRight, Users, Film, Plus,
   Home, Compass, Flame, TrendingUp, User, Search, MoreHorizontal, MoreVertical, Grid3X3, ArrowLeft, RefreshCw, Flag
 } from "lucide-react";
@@ -17,7 +17,8 @@ import { promptLogin, showToast } from "../utils/toast";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
-import { isBackgroundScrollLocked } from "../utils/scrollLock";
+import { isBackgroundScrollLocked, useRestoreScrollAfterOverlay } from "../utils/scrollLock";
+import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 
 import FeedPost from "../components/FeedPost";
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
@@ -28,6 +29,8 @@ import ActiveStoriesBar from "../components/ActiveStoriesBar";
 import { InstagramSuggestedCreators, prefetchFeaturedCreators } from "../components/DiscoverCreatorsSection";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
+import { trackEvent } from "../utils/behaviorTracker";
+import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 
 // 🌟 UNIFIED CREATOR SEARCH CARD
 const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowing, isLoadingFollow }) => {
@@ -68,8 +71,8 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
           <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}>
             <span style={getCreatorDisplayNameStyle(uname, creator.display_name || uname, { 
               fontWeight: "700", 
-              fontSize: "14.5px", 
-              color: "var(--text-primary, #ffffff)", 
+              fontSize: "15px", 
+              color: "#f3f4f6", 
               whiteSpace: "nowrap", 
               overflow: "hidden", 
               textOverflow: "ellipsis",
@@ -156,13 +159,13 @@ const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowin
             height: "32px",
             minWidth: "82px",
             padding: "0 16px",
-            borderRadius: "16px",
+            borderRadius: "9999px",
             fontSize: "12.5px",
             fontWeight: "700",
             cursor: "pointer",
             transition: "all 0.15s ease",
-            border: isFollowing ? "1px solid rgba(255, 255, 255, 0.12)" : "none",
-            background: isFollowing ? "rgba(255, 255, 255, 0.08)" : "#e4e4e7",
+            border: "none",
+            background: isFollowing ? "#181a20" : "#e4e4e7",
             color: isFollowing ? "#a1a1aa" : "#09090b",
             whiteSpace: "nowrap",
             textAlign: "center"
@@ -205,13 +208,24 @@ export default function Explore({
     feedModeRef.current = feedMode;
   }, [feedMode]);
 
+  // Track whether the user explicitly chose or deep-linked a sub-tab so random initial selection doesn't rewrite the URL
+  const hasExplicitExploreTabRef = useRef(
+    typeof window !== "undefined" &&
+      ["for_you", "following", "community"].includes(
+        new URLSearchParams(window.location.search).get("explore_tab")
+      )
+  );
+
   // 🟢 THREE TABS: "for_you" | "following" | "community"
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get("explore_tab");
     if (tabParam === "community") return "community";
     if (tabParam === "following") return "following";
-    return "for_you";
+    if (tabParam === "for_you") return "for_you";
+    if (params.get("q")) return "for_you";
+    // 🎲 Randomly default Explore landing between For You and Community
+    return Math.random() < 0.5 ? "for_you" : "community";
   });
 
   const [searchQuery, setSearchQuery] = useState(() => {
@@ -234,7 +248,7 @@ export default function Explore({
 
   // 🟢 FOLLOWING FEED STATE (Creators followed/subscribed by user)
   const [followingFeed, setFollowingFeed] = useState([]);
-  const [followingLoading, setFollowingLoading] = useState(false);
+  const [followingLoading, setFollowingLoading] = useState(() => activeTab === "following");
   const [followingLoadingMore, setFollowingLoadingMore] = useState(false);
   const [followingPage, setFollowingPage] = useState(1);
   const [hasMoreFollowing, setHasMoreFollowing] = useState(true);
@@ -243,7 +257,9 @@ export default function Explore({
 
   // 🟢 COMMUNITY FEED STATE (Contents posted by web creators only)
   const [communityFeed, setCommunityFeed] = useState(() => memoryCachedCommunity?.videos || []);
-  const [communityLoading, setCommunityLoading] = useState(false);
+  const [communityLoading, setCommunityLoading] = useState(
+    () => !memoryCachedCommunity?.videos?.length && activeTab === "community"
+  );
   const [communityLoadingMore, setCommunityLoadingMore] = useState(false);
   const [communityPage, setCommunityPage] = useState(1);
   const [hasMoreCommunity, setHasMoreCommunity] = useState(() =>
@@ -388,22 +404,32 @@ export default function Explore({
     }
   }, [activeTab, forYouFeed, highlightVideos.length, fetchHighlights]);
 
-  const handleSelectCategory = (catId) => {
+  const handleSelectCategory = useCallback((catId, { scrollToTop = true } = {}) => {
+    if (!catId && !selectedCategory) return;
     if (selectedCategory === catId) {
       setSelectedCategory(null);
+      trackEvent("category_select", { target_type: "category", target_id: "all", category: "all", metadata: { surface: "explore" } });
     } else {
       setSelectedCategory(catId);
-      if (activeTab !== "for_you") setActiveTab("for_you");
+      trackEvent("category_select", { target_type: "category", target_id: catId || "all", category: catId || "all", metadata: { surface: "explore" } });
+      if (catId && activeTab !== "for_you") {
+        hasExplicitExploreTabRef.current = true;
+        setActiveTab("for_you");
+      }
     }
     forYouPageRef.current = 1;
     setForYouPage(1);
     setHasMoreForYou(true);
-    if (window.innerWidth > 1024 && scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
-    } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
+    if (scrollToTop) {
+      subTabScrollRef.current.for_you = 0;
+      scrollPositionRef.current = 0;
+      if (window.innerWidth > 1024 && scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     }
-  };
+  }, [selectedCategory, activeTab]);
 
   const handleOpenDiscover = useCallback(() => {
     if (onOpenDiscoverCreators) {
@@ -431,8 +457,9 @@ export default function Explore({
     fetchFeaturedCreators();
   }, [fetchFeaturedCreators]);
 
-  // Sync explore_tab in URL without page reload
+  // Sync explore_tab in URL only after explicit sub-tab navigation or deep-link
   useEffect(() => {
+    if (!isActive || !hasExplicitExploreTabRef.current) return;
     const url = new URL(window.location.href);
     if (activeTab === "community" || activeTab === "following") {
       url.searchParams.set("explore_tab", activeTab);
@@ -440,7 +467,7 @@ export default function Explore({
       url.searchParams.delete("explore_tab");
     }
     window.history.replaceState(window.history.state, "", url.toString());
-  }, [activeTab]);
+  }, [activeTab, isActive]);
 
   // 🟢 SCROLL UI STATES
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
@@ -450,9 +477,10 @@ export default function Explore({
   const scrollPositionRef = useRef(0);
   const subTabScrollRef = useRef({ for_you: 0, following: 0, community: 0 });
   const activeSubTabRef = useRef(activeTab);
-  const prevAnyModalOpenRef = useRef(isAnyModalOpen);
   const lastScrollY = useRef(0);
   const isFirstMount = useRef(true);
+
+  useSmoothWheelScroll(scrollContainerRef, { enabled: isDesktop && isActive });
 
   useEffect(() => {
     activeSubTabRef.current = activeTab;
@@ -551,41 +579,52 @@ export default function Explore({
     const target = isDesktop ? scrollContainerRef.current : window;
     if (!target) return;
 
+    let rafId = 0;
     const handleScroll = () => {
-      if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
-      const currentY = getScrollY();
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
+        const currentY = getScrollY();
 
-      scrollPositionRef.current = currentY;
-      if (activeSubTabRef.current) {
-        subTabScrollRef.current[activeSubTabRef.current] = currentY;
-      }
+        scrollPositionRef.current = currentY;
+        if (activeSubTabRef.current) {
+          subTabScrollRef.current[activeSubTabRef.current] = currentY;
+        }
 
-      if (currentY < 50) {
-        setIsUIHidden(false);
-      } else if (currentY > lastScrollY.current + 15) {
-        setIsUIHidden(true);
-      } else if (currentY < lastScrollY.current - 15) {
-        setIsUIHidden(false);
-      }
+        if (currentY < 50) {
+          setIsUIHidden((prev) => (prev ? false : prev));
+        } else if (currentY > lastScrollY.current + 15) {
+          setIsUIHidden((prev) => (prev ? prev : true));
+        } else if (currentY < lastScrollY.current - 15) {
+          setIsUIHidden((prev) => (prev ? false : prev));
+        }
 
-      lastScrollY.current = currentY;
+        lastScrollY.current = currentY;
+      });
     };
 
     target.addEventListener("scroll", handleScroll, { passive: true });
-    return () => target.removeEventListener("scroll", handleScroll);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      target.removeEventListener("scroll", handleScroll);
+    };
   }, [isAnyModalOpen, isDesktop, isActive, getScrollY]);
 
-  // 🟢 Restore desktop rail scroll position when overlays close (mobile window scroll is restored atomically by scrollLock)
-  useEffect(() => {
-    const wasModalOpen = prevAnyModalOpenRef.current;
-    prevAnyModalOpenRef.current = isAnyModalOpen;
-    if (!wasModalOpen || isAnyModalOpen || !isActive || !isDesktop) return;
+  const getSavedExploreScrollY = useCallback(
+    () => subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0,
+    []
+  );
 
-    const savedY = subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0;
-    requestAnimationFrame(() => {
-      setScrollY(savedY);
-    });
-  }, [isAnyModalOpen, isActive, isDesktop, setScrollY]);
+  // 🟢 Restore feed scroll position when overlays/modals close (desktop rail + mobile unlock safeguard)
+  useRestoreScrollAfterOverlay({
+    isActive,
+    isBlocked: isAnyModalOpen || !isActive,
+    isDesktop,
+    getSavedY: getSavedExploreScrollY,
+    getScrollY,
+    setScrollY
+  });
 
   // 🟢 Restore desktop rail scroll position when search modal closes
   useEffect(() => {
@@ -656,23 +695,24 @@ export default function Explore({
       let url = "";
 
       if (currentMode === "weekly_best") {
-        url = `${APP_CONFIG.apiUrl}/api/videos?sort=weekly_best&timeframe=weekly&page=${targetPage}&limit=12${categoryParam}`;
+        url = `${APP_CONFIG.apiUrl}/api/videos?sort=weekly_best&timeframe=weekly&page=${targetPage}&limit=16${categoryParam}`;
       } else if (currentMode === "recent") {
-        url = `${APP_CONFIG.apiUrl}/api/videos?sort=recent&page=${targetPage}&limit=12${categoryParam}`;
+        url = `${APP_CONFIG.apiUrl}/api/videos?sort=recent&page=${targetPage}&limit=16${categoryParam}`;
       } else {
         const seedParam = `&seed=${sessionSeedRef.current}`;
-        url = `${APP_CONFIG.apiUrl}/api/videos?sort=for_you&page=${targetPage}&limit=12${categoryParam}${seedParam}`;
+        url = `${APP_CONFIG.apiUrl}/api/videos?sort=for_you&page=${targetPage}&limit=16${categoryParam}${seedParam}`;
       }
 
       const res = await fetch(url, { headers: getAuthAndViewerHeaders() });
       if (res.ok) {
         const data = await res.json();
         const fetched = data.videos || [];
+        warmGalleryThumbnails(fetched, { limit: 16 });
 
         if (data.hasMore !== undefined) {
           setHasMoreForYou(Boolean(data.hasMore));
         } else {
-          setHasMoreForYou(fetched.length >= 12);
+          setHasMoreForYou(fetched.length >= 16);
         }
 
         forYouPageRef.current = targetPage;
@@ -697,14 +737,17 @@ export default function Explore({
     }
   }, [fetchFeaturedCreators, selectedCategory]);
 
+  const prevSelectedCategoryRef = useRef(selectedCategory);
   useEffect(() => {
+    if (prevSelectedCategoryRef.current === selectedCategory) return;
+    prevSelectedCategoryRef.current = selectedCategory;
     if (activeTab === "for_you") {
       forYouPageRef.current = 1;
       setForYouPage(1);
       setHasMoreForYou(true);
       loadForYouFeed(false, selectedCategory, 1, feedModeRef.current);
     }
-  }, [selectedCategory]);
+  }, [selectedCategory, activeTab, loadForYouFeed]);
 
   // 🟢 LOAD FOLLOWING FEED (Creators the user follows or subscribes to)
   const loadFollowingFeed = useCallback(async (pageNum = 1, isLoadMore = false) => {
@@ -717,12 +760,13 @@ export default function Explore({
     }
 
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?feed=following&page=${pageNum}&limit=12`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/videos?feed=following&page=${pageNum}&limit=16`, {
         headers: getAuthAndViewerHeaders()
       });
       if (res.ok) {
         const data = await res.json();
         const safeVideos = data.videos || [];
+        warmGalleryThumbnails(safeVideos, { limit: 16 });
         setFollowingRequiresAuth(Boolean(data.requires_auth));
         setHasMoreFollowing(Boolean(data.hasMore));
         setFollowingPage(pageNum);
@@ -758,12 +802,13 @@ export default function Explore({
 
     try {
       const searchParam = q ? `&q=${encodeURIComponent(q)}` : "";
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/community/videos?page=${pageNum}&limit=12${searchParam}`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/community/videos?page=${pageNum}&limit=16${searchParam}`, {
         headers: getAuthAndViewerHeaders()
       });
       if (res.ok) {
         const data = await res.json();
         const safeVideos = data.videos || [];
+        warmGalleryThumbnails(safeVideos, { limit: 16 });
         const total = Number(data.total || safeVideos.length);
         const hasMore = Boolean(data.hasMore);
         setCommunityCount(total);
@@ -971,9 +1016,20 @@ export default function Explore({
     return () => window.removeEventListener("creatorFollowChanged", handleFollowChange);
   }, []);
 
-  const handleSearchCreatorFollow = async (e, creator) => {
-    e.stopPropagation();
-    const uname = creator.username;
+  const handleSearchCreatorFollow = async (eventOrCreator, maybeCreator) => {
+    if (eventOrCreator && typeof eventOrCreator.stopPropagation === "function") {
+      eventOrCreator.stopPropagation();
+    }
+    const creator =
+      maybeCreator && typeof maybeCreator === "object"
+        ? maybeCreator
+        : typeof eventOrCreator === "string"
+          ? { username: eventOrCreator }
+          : eventOrCreator && typeof eventOrCreator === "object"
+            ? eventOrCreator
+            : null;
+    const uname = String(creator?.username || "").trim();
+    if (!uname) return;
     const token = localStorage.getItem("token");
     if (!token) return promptLogin("follow");
     if (searchFollowingLoading[uname]) return;
@@ -996,7 +1052,6 @@ export default function Explore({
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to update follow");
       setSearchFollowingMap(prev => ({ ...prev, [uname]: Boolean(data.following) }));
       setGlobalFollow(uname, Boolean(data.following));
-      showToast(data.following ? `Following @${uname}` : `Unfollowed @${uname}`, data.following ? "success" : "error");
       window.dispatchEvent(new CustomEvent("refreshUser"));
     } catch (err) {
       setSearchFollowingMap(prev => ({ ...prev, [uname]: isCurrentlyFollowing }));
@@ -1011,24 +1066,45 @@ export default function Explore({
   useEffect(() => {
     if (isFirstMount.current) {
       isFirstMount.current = false;
-      loadForYouFeed(false, selectedCategory, 1, feedModeRef.current);
-      loadCommunityFeed(1, false);
+      if (activeTab === "following") {
+        loadFollowingFeed(1, false);
+        loadForYouFeed(false, selectedCategory, 1, feedModeRef.current);
+        loadCommunityFeed(1, false, "", true);
+      } else {
+        loadForYouFeed(false, selectedCategory, 1, feedModeRef.current);
+        loadCommunityFeed(1, false);
+      }
       return;
     }
-  }, [loadForYouFeed, loadCommunityFeed, selectedCategory]);
+  }, [activeTab, loadFollowingFeed, loadForYouFeed, loadCommunityFeed, selectedCategory]);
 
-  // 🟢 Keep initial load smart when switching into Following or For You
+  // 🟢 Keep initial load smart when switching into Following, Community, or For You without wiping already-loaded feeds
   const wasActiveRef = useRef(isActive);
   useEffect(() => {
     if (isActive && !wasActiveRef.current) {
-      if (activeTab === "following") {
+      if (activeTab === "following" && followingFeed.length === 0 && !followingLoading) {
         loadFollowingFeed(1, false);
-      } else if (activeTab === "for_you" && forYouFeed.length === 0) {
-        loadForYouFeed(false, selectedCategory, 1, "for_you");
+      } else if (activeTab === "community" && communityFeed.length === 0 && !communityLoading) {
+        loadCommunityFeed(1, false);
+      } else if (activeTab === "for_you" && forYouFeed.length === 0 && !forYouLoading) {
+        loadForYouFeed(false, selectedCategory, 1, feedModeRef.current || "for_you");
       }
     }
     wasActiveRef.current = isActive;
-  }, [isActive, activeTab, selectedCategory, loadForYouFeed, loadFollowingFeed, forYouFeed.length]);
+  }, [
+    isActive,
+    activeTab,
+    selectedCategory,
+    loadForYouFeed,
+    loadFollowingFeed,
+    loadCommunityFeed,
+    forYouFeed.length,
+    followingFeed.length,
+    communityFeed.length,
+    forYouLoading,
+    followingLoading,
+    communityLoading
+  ]);
 
   // 🟢 AUTO-SEARCH DEBOUNCE
   useEffect(() => {
@@ -1052,6 +1128,7 @@ export default function Explore({
 
   // 🟢 TAB SWITCHING HANDLER
   const handleTabSwitch = (tab) => {
+    hasExplicitExploreTabRef.current = true;
     if (tab === activeTab) {
       subTabScrollRef.current[tab] = 0;
       scrollPositionRef.current = 0;
@@ -1079,6 +1156,7 @@ export default function Explore({
     scrollPositionRef.current = nextY;
     activeSubTabRef.current = tab;
     setActiveTab(tab);
+    trackEvent("feed_mode_switch", { target_type: "feed", target_id: tab, category: tab, metadata: { surface: "explore" } });
     requestAnimationFrame(() => {
       setScrollY(nextY);
       setTimeout(() => {
@@ -1107,6 +1185,8 @@ export default function Explore({
   useEffect(() => {
     const handleReselect = (e) => {
       if (e.detail === "explore") {
+        subTabScrollRef.current[activeTab] = 0;
+        scrollPositionRef.current = 0;
         setScrollY(0, true);
         if (activeTab === "for_you") {
           setFeedMode("for_you");
@@ -1124,7 +1204,33 @@ export default function Explore({
     };
     window.addEventListener("tabReselected", handleReselect);
     return () => window.removeEventListener("tabReselected", handleReselect);
-  }, [activeTab, loadForYouFeed, loadFollowingFeed, loadCommunityFeed, selectedCategory]);
+  }, [activeTab, loadForYouFeed, loadFollowingFeed, loadCommunityFeed, selectedCategory, setScrollY]);
+
+  const handleTabSwitchRef = useRef(null);
+  handleTabSwitchRef.current = handleTabSwitch;
+
+  useEffect(() => {
+    const handleExploreNavigate = (e) => {
+      const { exploreTab, category, searchQuery: nextSearch } = e?.detail || {};
+      if (typeof nextSearch === "string") {
+        setSearchQuery(nextSearch);
+        setSearchSubTab("all");
+        setSearchPage(1);
+        setHasMoreSearch(true);
+        loadSearchFeed(1, false, "all");
+        setScrollY(0);
+        return;
+      }
+      if (category !== undefined) {
+        handleSelectCategory(category, { scrollToTop: !exploreTab || exploreTab === "for_you" });
+      }
+      if (exploreTab && ["for_you", "following", "community"].includes(exploreTab) && exploreTab !== activeTab) {
+        handleTabSwitchRef.current?.(exploreTab);
+      }
+    };
+    window.addEventListener("exploreNavigate", handleExploreNavigate);
+    return () => window.removeEventListener("exploreNavigate", handleExploreNavigate);
+  }, [activeTab, handleSelectCategory, loadSearchFeed, setScrollY]);
 
   // 🟢 INFINITE SCROLL OBSERVER
   const observer = useRef();
@@ -1159,10 +1265,13 @@ export default function Explore({
         }
       }
     }, {
-      rootMargin: "300px"
+      root: isDesktop ? scrollContainerRef.current : null,
+      rootMargin: "1600px 0px",
+      threshold: 0
     });
     if (node) observer.current.observe(node);
   }, [
+    isDesktop,
     searchQuery, searchLoading, searchLoadingMore, hasMoreSearch, searchPage, loadSearchFeed,
     activeTab, followingLoading, followingLoadingMore, hasMoreFollowing, followingPage, loadFollowingFeed,
     communityLoading, communityLoadingMore, hasMoreCommunity, communityPage, loadCommunityFeed,
@@ -1275,7 +1384,7 @@ export default function Explore({
       return (
         <div>
           {hasCreators && (
-            <div style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.08)", marginBottom: "14px" }}>
+            <div style={{ marginBottom: "8px" }}>
               <InstagramSuggestedCreators 
                 creators={searchCreators}
                 onCreatorClick={onCreatorClick}
@@ -1287,10 +1396,10 @@ export default function Explore({
                 hideDismiss={true}
                 title={`People (${searchCreators.length})`}
                 style={{
-                  background: "transparent",
+                  background: "var(--bg-color, #0a0b0d)",
                   borderTop: "none",
                   borderBottom: "none",
-                  padding: "8px 8px 10px 8px",
+                  padding: "10px 8px 12px 8px",
                   margin: 0
                 }}
               />
@@ -1448,8 +1557,8 @@ export default function Explore({
               Exclusive videos, drops, and stories posted directly by verified web creators.
             </p>
             <div style={communityNoticeCard}>
-              <Sparkles size={20} color="#FFD700" style={{ flexShrink: 0 }} />
-              <span style={{ fontSize: "13px", color: "#ccc", lineHeight: "1.4" }}>
+              <Sparkles size={18} color="#d1d5db" strokeWidth={1.65} style={{ flexShrink: 0 }} />
+              <span style={{ fontSize: "13px", color: "#d1d5db", lineHeight: "1.45" }}>
                 All content published by verified web creators appears exclusively here in the Community tab.
               </span>
             </div>
@@ -1530,6 +1639,7 @@ export default function Explore({
               <FeedPost 
                 video={video}
                 isLast={isLast}
+                hideBottomBorder={isFirstSuggestedSpot || isSecondSuggestedSpot}
                 lastElementRef={lastElementRef}
                 onVideoClick={handleFeedVideoClick}
                 onCommentClick={handleCommentClick} 
@@ -1659,7 +1769,7 @@ export default function Explore({
                     gap: "8px"
                   }}
                 >
-                  <Search size={16} color="#8e8e8e" style={{ flexShrink: 0 }} />
+                  <Search size={19} color="#8e8e8e" style={{ flexShrink: 0 }} />
                   <span style={{
                     color: "#d4d4d8",
                     fontSize: "14px",
@@ -1683,28 +1793,31 @@ export default function Explore({
                       border: "none",
                       color: "#8e8e8e",
                       cursor: "pointer",
-                      padding: "2px",
+                      width: "36px",
+                      height: "36px",
+                      padding: 0,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       flexShrink: 0
                     }}
                     title="Clear search"
+                    aria-label="Clear search"
                   >
-                    <X size={16} />
+                    <X size={20} />
                   </button>
                 </div>
 
                 <button 
                   type="button"
                   onClick={onProfileClick} 
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 0, flexShrink: 0 }}
+                  style={{ background: "none", border: "none", cursor: "pointer", minWidth: "40px", minHeight: "40px", display: "flex", alignItems: "center", justifyContent: "center", padding: 0, flexShrink: 0 }}
                 >
                   {user?.id || user?.email ? (
                     <img 
                       src={resolveAvatar(user.avatar_url, user.display_name || user.username, user.id || user.username)} 
                       alt="P" 
-                      style={{ width: "30px", height: "30px", borderRadius: "50%", border: "2px solid rgba(255, 255, 255, 0.2)", objectFit: "cover" }} 
+                      style={{ width: "36px", height: "36px", borderRadius: "50%", border: "2px solid rgba(255, 255, 255, 0.2)", objectFit: "cover" }} 
                       onError={(e) => handleAvatarError(e, user.display_name || user.username, user.id || user.username)}
                     />
                   ) : (
@@ -1745,9 +1858,9 @@ export default function Explore({
                       borderRadius: "18px",
                       fontSize: "12.5px",
                       fontWeight: searchSubTab === tab.key ? "700" : "500",
-                      background: searchSubTab === tab.key ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.04)",
+                      background: searchSubTab === tab.key ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.05)",
                       color: searchSubTab === tab.key ? "#f4f4f5" : "#71767b",
-                      border: `1px solid ${searchSubTab === tab.key ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.08)"}`,
+                      border: "none",
                       cursor: "pointer",
                       whiteSpace: "nowrap",
                       flexShrink: 0,
@@ -1767,10 +1880,10 @@ export default function Explore({
                     style={exploreTabBtnStyle}
                   >
                     <span style={{
-                      fontSize: "14.5px",
-                      fontWeight: activeTab === "for_you" ? "700" : "500",
-                      color: activeTab === "for_you" ? "#d4d4d8" : "#71767b",
-                      letterSpacing: "0.2px",
+                      fontSize: "14px",
+                      fontWeight: activeTab === "for_you" ? "600" : "500",
+                      color: activeTab === "for_you" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
+                      letterSpacing: "0.015em",
                       transition: "color 0.2s ease, font-weight 0.15s ease"
                     }}>
                       For You
@@ -1784,10 +1897,10 @@ export default function Explore({
                     style={exploreTabBtnStyle}
                   >
                     <span style={{
-                      fontSize: "14.5px",
-                      fontWeight: activeTab === "following" ? "700" : "500",
-                      color: activeTab === "following" ? "#d4d4d8" : "#71767b",
-                      letterSpacing: "0.2px",
+                      fontSize: "14px",
+                      fontWeight: activeTab === "following" ? "600" : "500",
+                      color: activeTab === "following" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
+                      letterSpacing: "0.015em",
                       transition: "color 0.2s ease, font-weight 0.15s ease"
                     }}>
                       Following
@@ -1802,10 +1915,10 @@ export default function Explore({
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                       <span style={{
-                        fontSize: "14.5px",
-                        fontWeight: activeTab === "community" ? "700" : "500",
-                        color: activeTab === "community" ? "#d4d4d8" : "#71767b",
-                        letterSpacing: "0.2px",
+                        fontSize: "14px",
+                        fontWeight: activeTab === "community" ? "600" : "500",
+                        color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
+                        letterSpacing: "0.015em",
                         transition: "color 0.2s ease, font-weight 0.15s ease"
                       }}>
                         Community
@@ -1827,7 +1940,7 @@ export default function Explore({
           <div 
             ref={null}
             style={{
-              paddingTop: "114px",
+              paddingTop: "94px",
               paddingBottom: shouldHideUI ? "16px" : "80px",
               transition: "padding-bottom 0.3s ease, padding-top 0.2s ease"
             }}
@@ -1864,8 +1977,8 @@ export default function Explore({
                 {renderTimelineContent()}
 
                 {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
-                  <div style={{ padding: "20px", display: "flex", justifyContent: "center", color: "#d4d4d8" }}>
-                    <Loader2 className="animate-spin" size={24} />
+                  <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                    <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
                   </div>
                 )}
               </div>
@@ -1881,7 +1994,7 @@ export default function Explore({
               title="Post video to Community"
               aria-label="Post video to Community"
             >
-              <Plus size={22} color="#d4d4d8" strokeWidth={2.5} />
+              <Plus size={25} color="#d4d4d8" strokeWidth={2.5} />
               <span style={{ fontSize: "13px", fontWeight: "700", color: "#d4d4d8", marginLeft: "4px" }}>
                 Post
               </span>
@@ -1902,7 +2015,7 @@ export default function Explore({
               communityCount={communityCount}
               selectedCategory={selectedCategory}
               onSelectCategory={handleSelectCategory}
-              onNavigateHome={() => onNavigateTab ? onNavigateTab("home") : (window.location.href = "/")}
+              onNavigateHome={() => onNavigateTab ? onNavigateTab("home") : (window.location.href = "/?tab=home")}
               onProfileClick={onProfileClick}
               onOpenDiscover={handleOpenDiscover}
               onPostClick={handleCommunityAction}
@@ -1911,6 +2024,7 @@ export default function Explore({
             {/* 2. MIDDLE COLUMN: Main Feed */}
             <div 
               ref={isDesktop ? scrollContainerRef : null}
+              data-desktop-middle-pane="true"
               style={{
                 ...desktopCenterRailStyle,
                 paddingBottom: "80px"
@@ -1967,7 +2081,7 @@ export default function Explore({
                     style={desktopRefreshBtnStyle}
                     title="Refresh Feed"
                   >
-                    <RefreshCw size={16} />
+                    <RefreshCw size={20} />
                   </button>
                 </div>
 
@@ -1983,9 +2097,9 @@ export default function Explore({
                       style={desktopTabBtnStyle}
                     >
                       <span style={{
-                        fontSize: "15px",
-                        fontWeight: activeTab === "for_you" ? "700" : "500",
-                        color: activeTab === "for_you" ? "#d4d4d8" : "#71767b",
+                        fontSize: "14.5px",
+                        fontWeight: activeTab === "for_you" ? "600" : "500",
+                        color: activeTab === "for_you" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
                         transition: "color 0.2s ease"
                       }}>
                         For You
@@ -1996,15 +2110,15 @@ export default function Explore({
                     <button
                       type="button"
                       onClick={() => {
-                        handleSelectCategory(null);
+                        if (selectedCategory) handleSelectCategory(null, { scrollToTop: false });
                         handleTabSwitch("following");
                       }}
                       style={desktopTabBtnStyle}
                     >
                       <span style={{
-                        fontSize: "15px",
-                        fontWeight: activeTab === "following" ? "700" : "500",
-                        color: activeTab === "following" ? "#d4d4d8" : "#71767b",
+                        fontSize: "14.5px",
+                        fontWeight: activeTab === "following" ? "600" : "500",
+                        color: activeTab === "following" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
                         transition: "color 0.2s ease"
                       }}>
                         Following
@@ -2015,16 +2129,16 @@ export default function Explore({
                     <button
                       type="button"
                       onClick={() => {
-                        handleSelectCategory(null);
+                        if (selectedCategory) handleSelectCategory(null, { scrollToTop: false });
                         handleTabSwitch("community");
                       }}
                       style={desktopTabBtnStyle}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                         <span style={{
-                          fontSize: "15px",
-                          fontWeight: activeTab === "community" ? "700" : "500",
-                          color: activeTab === "community" ? "#d4d4d8" : "#71767b",
+                          fontSize: "14.5px",
+                          fontWeight: activeTab === "community" ? "600" : "500",
+                          color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
                           transition: "color 0.2s ease"
                         }}>
                           Community
@@ -2079,9 +2193,9 @@ export default function Explore({
                             borderRadius: "20px",
                             fontSize: "13px",
                             fontWeight: searchSubTab === tab.key ? "700" : "500",
-                            background: searchSubTab === tab.key ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.04)",
+                            background: searchSubTab === tab.key ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.05)",
                             color: searchSubTab === tab.key ? "#f4f4f5" : "#71767b",
-                            border: `1px solid ${searchSubTab === tab.key ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.08)"}`,
+                            border: "none",
                             cursor: "pointer",
                             transition: "all 0.15s ease"
                           }}
@@ -2098,10 +2212,10 @@ export default function Explore({
               <div style={{ flex: 1 }}>
                 {renderTimelineContent()}
 
-                {/* Load More Spinners */}
+                {/* Subtle skeleton continuation (only visible if user outruns 1600px lookahead) */}
                 {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
-                  <div style={{ padding: "24px", display: "flex", justifyContent: "center", color: "#d4d4d8" }}>
-                    <Loader2 className="animate-spin" size={26} />
+                  <div style={{ padding: "12px 16px 24px" }}>
+                    <div style={{ height: "220px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
                   </div>
                 )}
               </div>
@@ -2177,7 +2291,16 @@ export default function Explore({
           }}
           onNotInterested={handleNotInterested}
           onFollowToggle={(uname) => {
-            handleSearchCreatorFollow(uname);
+            const target = typeof uname === "string" ? uname.replace(/^@/, "").trim() : "";
+            if (!target) return;
+            handleSearchCreatorFollow(null, {
+              username: target,
+              is_following: Boolean(
+                searchFollowingMap[target] !== undefined
+                  ? searchFollowingMap[target]
+                  : optionsVideo?.is_following
+              )
+            });
           }}
           onDelete={handleDeletePost}
         />
@@ -2211,15 +2334,15 @@ const exploreTabsNavWrapper = {
   maxWidth: "600px",
   margin: "0 auto",
   display: "flex",
-  borderBottom: "1px solid var(--border-color)",
-  background: "var(--bg-color)",
+  borderBottom: "none",
+  background: "var(--bg-color, #0a0b0d)",
   boxSizing: "border-box"
 };
 
 const exploreTabsNavInner = {
   display: "flex",
   width: "100%",
-  height: "46px"
+  height: "42px"
 };
 
 const exploreTabBtnStyle = {
@@ -2239,19 +2362,22 @@ const exploreTabBtnStyle = {
 const exploreTabActivePillStyle = {
   position: "absolute",
   bottom: 0,
-  height: "3px",
-  width: "56px",
-  borderRadius: "3px 3px 0 0",
-  backgroundColor: "#e4e4e7"
+  height: "2px",
+  width: "40px",
+  borderRadius: "2px 2px 0 0",
+  backgroundColor: "#2f333f"
 };
 
 const communityCountPillStyle = {
-  background: "rgba(255, 255, 255, 0.12)",
-  color: "#d4d4d8",
-  fontSize: "11px",
-  fontWeight: "700",
+  background: "#12141a",
+  border: "1px solid #1f222a",
+  color: "#d1d5db",
+  fontFamily: "var(--font-mono, monospace)",
+  fontVariantNumeric: "tabular-nums",
+  fontSize: "10.5px",
+  fontWeight: "600",
   padding: "1px 6px",
-  borderRadius: "10px",
+  borderRadius: "6px",
   lineHeight: "1.3"
 };
 
@@ -2260,45 +2386,48 @@ const communityEmptyWrapper = {
   flexDirection: "column",
   alignItems: "center",
   justifyContent: "center",
-  padding: "48px 20px",
+  padding: "56px 20px",
   textAlign: "center",
   maxWidth: "420px",
   margin: "0 auto"
 };
 
 const communityEmptyIconBox = {
-  width: "64px",
-  height: "64px",
+  width: "60px",
+  height: "60px",
   borderRadius: "50%",
-  background: "rgba(255, 255, 255, 0.08)",
+  background: "#16181e",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  marginBottom: "16px"
+  marginBottom: "18px"
 };
 
 const communityEmptyTitle = {
-  fontSize: "19px",
-  fontWeight: "800",
-  color: "#d4d4d8",
-  marginBottom: "8px"
+  fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+  fontSize: "21px",
+  fontWeight: "700",
+  color: "#f3f4f6",
+  marginBottom: "8px",
+  letterSpacing: "-0.015em"
 };
 
 const communityEmptySubtitle = {
-  fontSize: "14px",
-  color: "#71767b",
-  lineHeight: "1.5",
-  marginBottom: "20px"
+  fontSize: "13.5px",
+  color: "#9ca3af",
+  lineHeight: "1.55",
+  marginBottom: "22px"
 };
 
 const communityNoticeCard = {
   display: "flex",
   alignItems: "center",
-  gap: "10px",
-  padding: "12px 16px",
-  borderRadius: "12px",
-  background: "rgba(255, 255, 255, 0.04)",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
+  gap: "12px",
+  padding: "14px 16px",
+  borderRadius: "18px",
+  background: "#111215",
+  border: "none",
   textAlign: "left",
   marginBottom: "24px",
   width: "100%",
@@ -2309,31 +2438,31 @@ const communityEmptyActionBtn = {
   display: "inline-flex",
   alignItems: "center",
   gap: "8px",
-  padding: "12px 24px",
-  borderRadius: "24px",
-  background: "#c4c4c8",
-  color: "#09090b",
-  fontSize: "14px",
+  padding: "11px 22px",
+  borderRadius: "9999px",
+  background: "#f3f4f6",
+  color: "#0a0b0d",
+  fontSize: "13.5px",
   fontWeight: "700",
   border: "none",
   cursor: "pointer",
-  boxShadow: "0 2px 10px rgba(255, 255, 255, 0.15)",
+  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.4)",
   transition: "transform 0.15s ease, opacity 0.2s ease"
 };
 
 const communityFabStyle = {
   position: "fixed",
-  bottom: "84px",
-  right: "20px",
+  bottom: "82px",
+  right: "18px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   padding: "10px 18px",
-  borderRadius: "24px",
-  background: "#c4c4c8",
-  color: "#09090b",
+  borderRadius: "9999px",
+  background: "#f3f4f6",
+  color: "#0a0b0d",
   border: "none",
-  boxShadow: "0 6px 20px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(255, 255, 255, 0.2)",
+  boxShadow: "0 8px 24px rgba(0, 0, 0, 0.52)",
   cursor: "pointer",
   zIndex: 990,
   transition: "transform 0.15s ease, box-shadow 0.2s ease"
@@ -2461,7 +2590,7 @@ const desktopCategoryBtnStyle = {
   width: "100%",
   border: "none",
   background: "transparent",
-  borderRadius: "10px",
+  borderRadius: "9999px",
   cursor: "pointer",
   transition: "all 0.15s ease",
   textAlign: "left",
@@ -2563,10 +2692,8 @@ const desktopHeaderStickyStyle = {
   position: "sticky",
   top: 0,
   zIndex: 100,
-  background: "rgba(0, 0, 0, 0.8)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
-  borderBottom: "1px solid var(--border-color)",
+  background: "var(--bg-color, #0a0b0d)",
+  borderBottom: "none",
   boxSizing: "border-box"
 };
 
@@ -2575,15 +2702,16 @@ const desktopHeaderTopStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   height: "54px",
-  padding: "0 16px",
+  padding: "0 18px",
   boxSizing: "border-box"
 };
 
 const desktopHeaderTitleStyle = {
-  fontSize: "20px",
-  fontWeight: "800",
-  color: "#d4d4d8",
-  letterSpacing: "-0.3px"
+  fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+  fontSize: "19px",
+  fontWeight: "700",
+  color: "#f3f4f6",
+  letterSpacing: "-0.015em"
 };
 
 const categoryFilterTagStyle = {
@@ -2591,18 +2719,18 @@ const categoryFilterTagStyle = {
   alignItems: "center",
   gap: "5px",
   padding: "3px 10px",
-  borderRadius: "12px",
+  borderRadius: "9999px",
   background: "rgba(255, 255, 255, 0.12)",
   color: "#d4d4d8",
-  border: "1px solid rgba(255, 255, 255, 0.2)",
+  border: "none",
   fontSize: "12px",
   fontWeight: "700",
   cursor: "pointer"
 };
 
 const desktopRefreshBtnStyle = {
-  width: "36px",
-  height: "36px",
+  width: "42px",
+  height: "42px",
   borderRadius: "50%",
   background: "none",
   border: "none",
@@ -2618,7 +2746,7 @@ const desktopTabsNavInner = {
   display: "flex",
   width: "100%",
   height: "48px",
-  borderTop: "1px solid rgba(255, 255, 255, 0.05)"
+  borderTop: "none"
 };
 
 const desktopTabBtnStyle = {
@@ -2637,10 +2765,10 @@ const desktopTabBtnStyle = {
 const desktopTabActivePillStyle = {
   position: "absolute",
   bottom: 0,
-  height: "4px",
-  width: "56px",
-  borderRadius: "4px 4px 0 0",
-  backgroundColor: "#d4d4d8"
+  height: "2px",
+  width: "44px",
+  borderRadius: "2px 2px 0 0",
+  backgroundColor: "#2f333f"
 };
 
 const desktopSearchActiveBanner = {
@@ -2680,10 +2808,10 @@ const desktopSearchBoxWrapper = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "10px 16px",
+  padding: "9px 14px",
   borderRadius: "9999px",
-  background: "#16181c",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
+  background: "#17191d",
+  border: "none",
   boxSizing: "border-box",
   transition: "border-color 0.2s ease, background 0.2s ease",
   width: "100%",
@@ -2694,16 +2822,17 @@ const desktopSearchInput = {
   flex: 1,
   background: "transparent",
   border: "none",
-  color: "#d4d4d8",
-  fontSize: "14px",
+  color: "#f3f4f6",
+  fontSize: "13px",
+  fontWeight: "500",
   outline: "none"
 };
 
 const desktopSearchInputClearBtn = {
   width: "20px",
   height: "20px",
-  borderRadius: "50%",
-  background: "#71767b",
+  borderRadius: "6px",
+  background: "#2e323b",
   border: "none",
   display: "flex",
   alignItems: "center",
@@ -2713,9 +2842,9 @@ const desktopSearchInputClearBtn = {
 };
 
 const desktopCardStyle = {
-  background: "#16181c",
-  borderRadius: "16px",
-  border: "1px solid rgba(255, 255, 255, 0.08)",
+  background: "#111215",
+  borderRadius: "10px",
+  border: "1px solid #22252c",
   overflow: "hidden",
   display: "flex",
   flexDirection: "column",
@@ -2729,15 +2858,19 @@ const desktopCardHeaderStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "14px 16px 10px 16px"
+  padding: "12px 16px",
+  background: "#17191d",
+  borderBottom: "1px solid #22252c"
 };
 
 const desktopCardTitleStyle = {
-  fontSize: "18px",
-  fontWeight: "800",
-  color: "#d4d4d8",
+  fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)",
+  fontSize: "13px",
+  fontWeight: "700",
+  color: "#f3f4f6",
   margin: 0,
-  letterSpacing: "-0.3px"
+  textTransform: "uppercase",
+  letterSpacing: "0.06em"
 };
 
 const desktopTrendItemStyle = {
@@ -2922,9 +3055,9 @@ const desktopSideFollowBtn = {
 const desktopSideFollowingBtn = {
   padding: "6px 16px",
   borderRadius: "9999px",
-  background: "transparent",
+  background: "#181a20",
   color: "#a1a1aa",
-  border: "1px solid rgba(255, 255, 255, 0.15)",
+  border: "none",
   fontSize: "13px",
   fontWeight: "700",
   cursor: "pointer",
@@ -2975,7 +3108,7 @@ const desktopFooterCopy = {
 };
 
 const feedWrapper = { maxWidth: "600px", margin: "0 auto", width: "100%", borderLeft: window.innerWidth > 600 ? "1px solid var(--border-color)" : "none", borderRight: window.innerWidth > 600 ? "1px solid var(--border-color)" : "none", minHeight: "100vh" };
-const postStyle = { padding: "10px 14px 8px 14px", borderBottom: "1px solid var(--border-color)", display: "flex", flexDirection: "row", animation: "fadeIn 0.3s ease-out" };
+const postStyle = { padding: "12px 14px 10px 14px", borderBottom: "1px solid #22252c", display: "flex", flexDirection: "row", animation: "fadeIn 0.3s ease-out" };
 const avatarColumnStyle = { marginRight: "10px", flexShrink: 0 };
 const contentColumnStyle = { flex: 1, display: "flex", flexDirection: "column", minWidth: 0 };
 const postHeaderStyle = { display: "flex", alignItems: "center", gap: "6px", marginBottom: "2px" };
@@ -2985,12 +3118,12 @@ const timeStyle = { fontSize: "13px", color: "#71767b", textTransform: "capitali
 const captionStyle = { fontSize: "14.5px", lineHeight: "1.4", color: "#e7e9ea", margin: "0 0 6px 0", wordWrap: "break-word" };
 
 // 🟢 FIX: Removed hardcoded width (now handled inline by state). Removed aspectRatio.
-const videoContainerStyle = { position: "relative", borderRadius: "14px", overflow: "hidden", background: "#111", border: "1px solid #333", cursor: "pointer", maxHeight: "600px" };
+const videoContainerStyle = { position: "relative", borderRadius: "8px", overflow: "hidden", background: "#0a0b0d", border: "none", cursor: "pointer", maxHeight: "600px" };
 
 // 🟢 FIX: Let media scale naturally up to 600px tall
 const thumbnailImgStyle = { width: "100%", height: "100%", maxHeight: "560px", objectFit: "cover", display: "block" };
-const playOverlayStyle = { position: "absolute", top: "50%", left: "50%", transform: "translate(-50%, -50%)", width: "48px", height: "48px", borderRadius: "50%", background: "rgba(0, 0, 0, 0.6)", color: "#d4d4d8", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 16px rgba(0,0,0,0.5)", border: "1.5px solid rgba(255,255,255,0.25)", backdropFilter: "blur(4px)" };
-const groupBadgeStyle = { position: "absolute", top: "12px", right: "12px", background: "rgba(0,0,0,0.6)", color: "#d4d4d8", fontSize: "11px", fontWeight: "700", padding: "3px 8px", borderRadius: "12px", border: "1px solid rgba(255, 255, 255, 0.15)", zIndex: 11 };
+const playOverlayStyle = { position: "absolute", top: "50%", left: "50%", transform: "translate(-50%, -50%)", width: "48px", height: "48px", borderRadius: "50%", background: "rgba(9, 9, 11, 0.68)", color: "#d4d4d8", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 16px rgba(0,0,0,0.5)", border: "none" };
+const groupBadgeStyle = { position: "absolute", top: "12px", right: "12px", background: "rgba(0,0,0,0.6)", color: "#d4d4d8", fontSize: "11px", fontWeight: "700", padding: "3px 8px", borderRadius: "12px", border: "none", zIndex: 11 };
 const actionBarStyle = { display: "flex", justifyContent: "space-between", marginTop: "8px", maxWidth: "425px" };
 const actionItemStyle = { display: "flex", alignItems: "center", gap: "6px", color: "#71767b", fontSize: "13px", cursor: "pointer", transition: "color 0.2s ease" };
 const skeletonAvatar = { width: "40px", height: "40px", borderRadius: "50%", animation: "skeleton-loading 1.5s infinite" };
@@ -3017,7 +3150,7 @@ const vipBadgePillStyle = {
   left: "12px",
   background: "rgba(0, 0, 0, 0.55)",
   color: "#d4d4d8",
-  border: "1px solid rgba(255, 255, 255, 0.18)",
+  border: "none",
   padding: "3px 8px",
   borderRadius: "6px",
   fontSize: "10px",
@@ -3042,7 +3175,7 @@ const vipLockCircleStyle = {
   height: "52px",
   borderRadius: "50%",
   background: "rgba(0, 0, 0, 0.5)",
-  border: "1px solid rgba(255, 215, 0, 0.4)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -3053,7 +3186,7 @@ const vipSubscribeButtonStyle = {
   background: "#e11d48",
   color: "#d4d4d8",
   border: "none",
-  borderRadius: "100px",
+  borderRadius: "9999px",
   padding: "10px 18px",
   fontSize: "12.5px",
   fontWeight: "700",
@@ -3072,7 +3205,7 @@ const vipUnlockedBadgeStyle = {
   left: "12px",
   background: "rgba(0, 0, 0, 0.55)",
   color: "#d4d4d8",
-  border: "1px solid rgba(255, 255, 255, 0.18)",
+  border: "none",
   padding: "3px 8px",
   borderRadius: "6px",
   fontSize: "10px",
@@ -3096,7 +3229,9 @@ const albumRowTrackStyle = {
   gap: "12px",
   overflowX: "auto",
   overflowY: "hidden",
-  scrollSnapType: "x mandatory",
+  scrollSnapType: "x proximity",
+  overscrollBehaviorX: "contain",
+  touchAction: "pan-x pan-y",
   WebkitOverflowScrolling: "touch",
   scrollbarWidth: "none",
   msOverflowStyle: "none",
@@ -3136,7 +3271,7 @@ const albumCardCounterStyle = {
   letterSpacing: "0.5px",
   zIndex: 11,
   pointerEvents: "none",
-  border: "1px solid rgba(255, 255, 255, 0.16)"
+  border: "none"
 };
 
 const albumLockedCardOverlayStyle = {
@@ -3156,7 +3291,7 @@ const albumLockCircleStyle = {
   height: "46px",
   borderRadius: "50%",
   background: "rgba(0, 0, 0, 0.65)",
-  border: "1.5px solid rgba(255, 215, 0, 0.45)",
+  border: "none",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -3171,7 +3306,7 @@ const albumSubscribeBarBtnStyle = {
   width: "100%",
   marginTop: "10px",
   padding: "10px 16px",
-  borderRadius: "24px",
+  borderRadius: "9999px",
   background: "#e11d48",
   border: "none",
   color: "#d4d4d8",
@@ -3198,7 +3333,7 @@ const carouselNavBtnStyle = {
   height: "32px",
   borderRadius: "50%",
   background: "rgba(0, 0, 0, 0.75)",
-  border: "1px solid rgba(255, 255, 255, 0.25)",
+  border: "none",
   color: "#d4d4d8",
   display: "flex",
   alignItems: "center",
