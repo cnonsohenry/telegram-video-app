@@ -432,15 +432,19 @@ export default function CreatorProfileModal({
     });
   }, []);
 
-  // Passive scroll position tracker for instant back restoration + TikTok-style top header reveal
+  // Passive rAF-throttled scroll position tracker for instant back restoration + top header reveal
   const handleProfileScroll = useCallback(() => {
     if (isSwitchingTargetRef.current || activeDOMTargetRef.current !== normalizedTarget) return;
     const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
-    if (el) {
+    if (!el) return;
+    if (el.__nhmScrollRaf) return;
+    el.__nhmScrollRaf = requestAnimationFrame(() => {
+      el.__nhmScrollRaf = 0;
+      if (isSwitchingTargetRef.current || activeDOMTargetRef.current !== normalizedTarget) return;
       saveCreatorScroll(activeDOMTargetRef.current, el.scrollTop);
       const shouldShow = el.scrollTop > 105;
-      setShowScrolledHeader(prev => (prev !== shouldShow ? shouldShow : prev));
-    }
+      setShowScrolledHeader((prev) => (prev !== shouldShow ? shouldShow : prev));
+    });
   }, [isDesktop, normalizedTarget]);
 
   const scrollToProfileTop = useCallback(() => {
@@ -2869,9 +2873,7 @@ const topNavStyle = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  backgroundColor: "rgba(9, 9, 11, 0.94)",
-  backdropFilter: "blur(16px)",
-  WebkitBackdropFilter: "blur(16px)",
+  backgroundColor: "rgba(9, 9, 11, 0.98)",
   borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
   position: "sticky",
   top: 0,

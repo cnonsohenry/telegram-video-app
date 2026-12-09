@@ -2,9 +2,10 @@ import React, { useState, useRef } from 'react';
 import { RefreshCcw } from 'lucide-react';
 
 export default function PullToRefresh({ onRefresh, children, scrollRef, useWindowScroll = false }) {
-  const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const containerRef = useRef(null);
+  const indicatorRef = useRef(null);
+  const iconRef = useRef(null);
 
   const startY = useRef(0);
   const startX = useRef(0);
@@ -13,17 +14,34 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const activeScrollElRef = useRef(null);
   const pullDistanceRef = useRef(0);
 
-  const updatePullDistance = (next) => {
-    if (pullDistanceRef.current !== next) {
-      pullDistanceRef.current = next;
-      setPullDistance(next);
-    }
-  };
-
   // Constants for gesture tuning
   const PULL_DEADZONE = 25; // Ignore micro-movements <25px to prevent accidental triggers
   const PULL_THRESHOLD = 75; // Pixels of pull distance needed to activate refresh
   const MAX_PULL = 100; // Cap visual displacement
+
+  // Imperatively drive pull indicator via GPU transform so touchmove triggers 0 React renders
+  const syncIndicatorDOM = (dist, refreshing = false) => {
+    const el = indicatorRef.current;
+    const icon = iconRef.current;
+    if (!el) return;
+    const visible = dist > 0 || refreshing;
+    const overThreshold = dist >= PULL_THRESHOLD;
+    el.style.display = visible ? 'flex' : 'none';
+    if (!visible) return;
+    el.style.transform = `translate3d(-50%, ${dist - 45}px, 0) scale(${overThreshold ? 1.12 : 1})`;
+    el.style.opacity = (dist > 15 || refreshing) ? '1' : '0';
+    el.style.border = overThreshold ? '1.5px solid var(--primary-color, #ff3b30)' : '1px solid rgba(255,255,255,0.1)';
+    if (icon && !refreshing) {
+      icon.style.transform = `rotate(${dist * 4.5}deg)`;
+    }
+  };
+
+  const updatePullDistance = (next, refreshing = false) => {
+    if (pullDistanceRef.current !== next || refreshing) {
+      pullDistanceRef.current = next;
+      syncIndicatorDOM(next, refreshing);
+    }
+  };
 
   // Helper to reliably locate the scrollable container element
   const getScrollContainer = () => {
@@ -128,9 +146,6 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
 
     // Deliberate downward pull detected past deadzone
     isPullingRef.current = true;
-    if (e.cancelable) {
-      e.preventDefault();
-    }
 
     // Apply smooth resistance damping
     const effectiveDiff = diffY - PULL_DEADZONE;
@@ -151,7 +166,7 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
 
     if (shouldRefresh) {
       setIsRefreshing(true);
-      updatePullDistance(55); // Resting loading position
+      updatePullDistance(55, true); // Resting loading position
       try {
         if (typeof onRefresh === 'function') {
           await onRefresh();
@@ -160,10 +175,10 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
         console.error("Pull to refresh failed", err);
       } finally {
         setIsRefreshing(false);
-        updatePullDistance(0);
+        updatePullDistance(0, false);
       }
     } else {
-      updatePullDistance(0);
+      updatePullDistance(0, false);
     }
 
     canPullRef.current = false;
@@ -174,11 +189,9 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const handleTouchCancel = () => {
     canPullRef.current = false;
     isPullingRef.current = false;
-    updatePullDistance(0);
+    updatePullDistance(0, false);
     startY.current = 0;
   };
-
-  const isOverThreshold = pullDistance >= PULL_THRESHOLD;
 
   return (
     <div 
@@ -195,41 +208,45 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
         flexDirection: 'column'
       }}
     >
-      {/* 🟢 THE REFRESH INDICATOR */}
-      <div style={{
-        position: 'absolute',
-        top: pullDistance - 45, // Hidden above the screen until pulled
-        left: '50%',
-        transform: `translateX(-50%) scale(${isOverThreshold ? 1.12 : 1})`,
-        zIndex: 1500,
-        background: '#1c1c1e',
-        padding: '10px',
-        borderRadius: '50%',
-        boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-        border: isOverThreshold ? '1.5px solid var(--primary-color, #ff3b30)' : '1px solid rgba(255,255,255,0.1)',
-        display: (pullDistance > 0 || isRefreshing) ? 'flex' : 'none',
-        alignItems: 'center',
-        justifyContent: 'center',
-        transition: isRefreshing ? 'border 0.2s ease, transform 0.2s ease' : 'top 0.15s ease-out, transform 0.2s ease, opacity 0.2s ease',
-        opacity: pullDistance > 15 ? 1 : 0,
-        pointerEvents: 'none'
-      }}>
-        <RefreshCcw 
-          size={20} 
-          color={isOverThreshold || isRefreshing ? "var(--primary-color, #ff3b30)" : "#999"} 
-          style={{ 
-            transform: isRefreshing ? 'none' : `rotate(${pullDistance * 4.5}deg)`,
-            animation: isRefreshing ? 'spin 0.8s linear infinite' : 'none',
-            transition: 'color 0.2s ease'
-          }} 
-        />
+      {/* 🟢 THE REFRESH INDICATOR (GPU-driven transform without React re-renders) */}
+      <div
+        ref={indicatorRef}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: '50%',
+          transform: 'translate3d(-50%, -45px, 0)',
+          willChange: 'transform, opacity',
+          zIndex: 1500,
+          background: '#1c1c1e',
+          padding: '10px',
+          borderRadius: '50%',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+          border: '1px solid rgba(255,255,255,0.1)',
+          display: isRefreshing ? 'flex' : 'none',
+          alignItems: 'center',
+          justifyContent: 'center',
+          opacity: isRefreshing ? 1 : 0,
+          pointerEvents: 'none'
+        }}
+      >
+        <span
+          ref={iconRef}
+          className={isRefreshing ? 'nhm-spin' : undefined}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }}
+        >
+          <RefreshCcw
+            size={20}
+            color={isRefreshing ? "var(--primary-color, #ff3b30)" : "#999"}
+          />
+        </span>
       </div>
 
       {children}
-
-      <style>{`
-        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-      `}</style>
     </div>
   );
 }

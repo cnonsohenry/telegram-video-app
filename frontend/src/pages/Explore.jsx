@@ -474,11 +474,23 @@ export default function Explore({
   const [isUIHidden, setIsUIHidden] = useState(false);
   
   const scrollContainerRef = useRef(null);
+  const mobileHeaderRef = useRef(null);
+  const isMobileHeaderHiddenRef = useRef(false);
   const scrollPositionRef = useRef(0);
   const subTabScrollRef = useRef({ for_you: 0, following: 0, community: 0 });
   const activeSubTabRef = useRef(activeTab);
   const lastScrollY = useRef(0);
   const isFirstMount = useRef(true);
+
+  const applyMobileHeaderHidden = useCallback((hide) => {
+    const next = Boolean(hide);
+    isMobileHeaderHiddenRef.current = next;
+    const hdr = mobileHeaderRef.current;
+    if (hdr) {
+      hdr.style.transform = next ? "translate3d(0, -100%, 0)" : "translate3d(0, 0, 0)";
+      hdr.style.pointerEvents = next ? "none" : "auto";
+    }
+  }, []);
 
   useSmoothWheelScroll(scrollContainerRef, { enabled: isDesktop && isActive });
 
@@ -490,8 +502,11 @@ export default function Explore({
 
   // 🟢 Window Resize Listener
   useEffect(() => {
-    const handleResize = () => setIsDesktop(window.innerWidth > 1024);
-    window.addEventListener("resize", handleResize);
+    const handleResize = () => {
+      const next = window.innerWidth > 1024;
+      setIsDesktop((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener("resize", handleResize, { passive: true });
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
@@ -511,10 +526,18 @@ export default function Explore({
     }
   }, [isDesktop]);
 
-  // 🟢 Split Footer Broadcast Effects (Hide footer on scroll for both mobile and desktop)
+  // 🟢 Split Footer Broadcast Effects (Desktop state; Mobile uses imperative GPU transform)
   useEffect(() => {
-    if (setHideFooter) setHideFooter(shouldHideUI);
-  }, [shouldHideUI, setHideFooter]);
+    if (isDesktop && setHideFooter) setHideFooter(shouldHideUI);
+  }, [isDesktop, shouldHideUI, setHideFooter]);
+
+  useEffect(() => {
+    if (isActive) {
+      setIsUIHidden(false);
+      applyMobileHeaderHidden(false);
+      if (setHideFooter) setHideFooter(false);
+    }
+  }, [isActive, applyMobileHeaderHidden, setHideFooter]);
 
   useEffect(() => {
     return () => {
@@ -592,12 +615,22 @@ export default function Explore({
           subTabScrollRef.current[activeSubTabRef.current] = currentY;
         }
 
-        if (currentY < 50) {
-          setIsUIHidden((prev) => (prev ? false : prev));
-        } else if (currentY > lastScrollY.current + 15) {
-          setIsUIHidden((prev) => (prev ? prev : true));
-        } else if (currentY < lastScrollY.current - 15) {
-          setIsUIHidden((prev) => (prev ? false : prev));
+        const updateMobileChrome = (hide) => {
+          if (isMobileHeaderHiddenRef.current !== hide) {
+            applyMobileHeaderHidden(hide);
+            if (setHideFooter) setHideFooter(hide);
+          }
+        };
+
+        if (currentY < 60) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else updateMobileChrome(false);
+        } else if (currentY > lastScrollY.current + 40) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? prev : true));
+          else updateMobileChrome(true);
+        } else if (currentY < lastScrollY.current - 32) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else updateMobileChrome(false);
         }
 
         lastScrollY.current = currentY;
@@ -609,7 +642,7 @@ export default function Explore({
       if (rafId) cancelAnimationFrame(rafId);
       target.removeEventListener("scroll", handleScroll);
     };
-  }, [isAnyModalOpen, isDesktop, isActive, getScrollY]);
+  }, [isAnyModalOpen, isDesktop, isActive, getScrollY, applyMobileHeaderHidden, setHideFooter]);
 
   const getSavedExploreScrollY = useCallback(
     () => subTabScrollRef.current[activeSubTabRef.current] ?? scrollPositionRef.current ?? 0,
@@ -1682,24 +1715,27 @@ export default function Explore({
       position: "relative"
     } : {
       background: "var(--bg-color)",
-      minHeight: "100dvh",
+      minHeight: "100svh",
       position: "relative"
     }}>
       
       {/* 🟢 MOBILE VIEW (< 1024px) */}
       {!isDesktop && (
-        <div style={{ minHeight: "100dvh", display: "flex", flexDirection: "column", position: "relative" }}>
+        <div style={{ minHeight: "100svh", display: "flex", flexDirection: "column", position: "relative" }}>
           {/* Mobile AppHeader / Active Search Header + Two Tabs Overlay */}
-          <div style={{
-            position: "fixed",
-            top: 0, left: 0, right: 0,
-            zIndex: 1000,
-            transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease",
-            transform: shouldHideUI ? "translateY(-100%)" : "translateY(0)",
-            opacity: shouldHideUI ? 0 : 1,
-            pointerEvents: shouldHideUI ? "none" : "auto",
-            background: "var(--bg-color, #09090b)"
-          }}>
+          <div
+            ref={mobileHeaderRef}
+            style={{
+              position: "fixed",
+              top: 0, left: 0, right: 0,
+              zIndex: 1000,
+              willChange: "transform",
+              transition: "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)",
+              transform: isMobileHeaderHiddenRef.current ? "translate3d(0, -100%, 0)" : "translate3d(0, 0, 0)",
+              pointerEvents: isMobileHeaderHiddenRef.current ? "none" : "auto",
+              background: "var(--bg-color, #09090b)"
+            }}
+          >
             {/* AppHeader is kept in tree for portal search modal */}
             <div style={{ display: isSearching ? "none" : "block" }}>
               <AppHeader 
@@ -1941,8 +1977,7 @@ export default function Explore({
             ref={null}
             style={{
               paddingTop: "94px",
-              paddingBottom: shouldHideUI ? "16px" : "80px",
-              transition: "padding-bottom 0.3s ease, padding-top 0.2s ease"
+              paddingBottom: "80px"
             }}
           >
             <PullToRefresh 
@@ -2316,7 +2351,6 @@ export default function Explore({
       )}
 
       <style>{`
-        @keyframes skeleton-loading { 0% { background-color: #222; } 50% { background-color: #333; } 100% { background-color: #222; } }
         .animate-spin { animation: spin 1s linear infinite; }
         @keyframes spin { 100% { transform: rotate(360deg); } }
         .custom-scrollbar::-webkit-scrollbar { width: 6px; }

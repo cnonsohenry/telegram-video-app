@@ -96,7 +96,17 @@ export default function App() {
     return Math.random() < 0.5 ? "home" : "explore";
   });
 
-  const [isFooterVisible, setIsFooterVisible] = useState(true);
+  const bottomNavRef = useRef(null);
+  const isFooterHiddenRef = useRef(false);
+  const applyFooterHidden = useCallback((hide) => {
+    const nextHidden = Boolean(hide);
+    isFooterHiddenRef.current = nextHidden;
+    const nav = bottomNavRef.current;
+    if (nav) {
+      nav.style.transform = nextHidden ? "translate3d(0, 100%, 0)" : "translate3d(0, 0, 0)";
+      nav.style.pointerEvents = nextHidden ? "none" : "auto";
+    }
+  }, []);
   const [activeVideo, setActiveVideo] = useState(null); 
   const [showPaywall, setShowPaywall] = useState(false);
   // 🟢 Initialize activeLegalPage from URL query param (?legal=about, ?legal=terms) OR direct path (/privacy, /terms)
@@ -282,22 +292,30 @@ export default function App() {
     activeTabRef.current = activeTab;
     window.__activeTab = activeTab;
     // Reset footer to visible whenever the user switches tabs!
-    setIsFooterVisible(true);
-  }, [activeTab]);
+    applyFooterHidden(false);
+  }, [activeTab, applyFooterHidden]);
 
-  // Continuously capture active mobile document scroll position so footer clicks and Back/Forward
-  // history navigation (popstate) preserve every tab's independent scroll position accurately.
+  // Continuously capture active mobile document scroll position via rAF throttle so footer clicks and Back/Forward
+  // history navigation (popstate) preserve every tab's independent scroll position accurately without scroll jank.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let rafId = 0;
     const trackTabScroll = () => {
-      if (window.innerWidth > 1024 || isBackgroundScrollLocked()) return;
-      const curTab = activeTabRef.current;
-      if (curTab) {
-        tabScrollPositionsRef.current[curTab] = window.scrollY || document.documentElement.scrollTop || 0;
-      }
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (window.innerWidth > 1024 || isBackgroundScrollLocked()) return;
+        const curTab = activeTabRef.current;
+        if (curTab) {
+          tabScrollPositionsRef.current[curTab] = window.scrollY || document.documentElement.scrollTop || 0;
+        }
+      });
     };
     window.addEventListener("scroll", trackTabScroll, { passive: true });
-    return () => window.removeEventListener("scroll", trackTabScroll);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", trackTabScroll);
+    };
   }, []);
 
   const pendingMobileTabScrollRef = useRef(null);
@@ -516,18 +534,18 @@ export default function App() {
     }
   }, [activeTab]);
 
-  // 🟢 2. Create exclusive, stable callbacks for each specific tab
+  // 🟢 2. Create exclusive, stable callbacks for each specific tab (imperative GPU transform, zero root re-render)
   const handleHomeHideFooter = useCallback((hide) => {
-    if (activeTabRef.current === "home") setIsFooterVisible(!hide);
-  }, []);
+    if (activeTabRef.current === "home") applyFooterHidden(hide);
+  }, [applyFooterHidden]);
 
   const handleProfileHideFooter = useCallback((hide) => {
-    if (activeTabRef.current === "profile") setIsFooterVisible(!hide);
-  }, []);
+    if (activeTabRef.current === "profile") applyFooterHidden(hide);
+  }, [applyFooterHidden]);
 
   const handleExploreHideFooter = useCallback((hide) => {
-    if (activeTabRef.current === "explore") setIsFooterVisible(!hide);
-  }, []);
+    if (activeTabRef.current === "explore") applyFooterHidden(hide);
+  }, [applyFooterHidden]);
 
   // 🟢 Browser History & Back Button Management for Video/Modals
   const activeVideoRef = useRef(null);
@@ -1544,10 +1562,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!hasFullscreenOverlay) return;
+    if (!hasFullscreenOverlay) {
+      applyFooterHidden(false);
+      return undefined;
+    }
     const release = acquireScrollLock();
     return () => release();
-  }, [hasFullscreenOverlay]);
+  }, [hasFullscreenOverlay, applyFooterHidden]);
 
   useEffect(() => {
     const isOverlayLocked = hasFullscreenOverlay || isGlobalScrollLocked;
@@ -1832,8 +1853,7 @@ export default function App() {
     }
   }, [token, user, applyTheme, handleTabSwitch]);
 
-  // 🟢 FIX: Only hide the footer when logged out if we are currently on the profile tab (showing AuthForm)
-  const shouldShowFooter = isFooterVisible && !activeVideo && !showPaywall && activeTab !== "admin" && !activeCommentVideo && (activeTab !== "profile" || isLoggedIn);
+  // Footer visibility is handled directly via GPU transform in applyFooterHidden
 
   const handleSetActiveVideo = useCallback((val) => {
     if (val) {
@@ -1913,7 +1933,7 @@ export default function App() {
 
   return (
     <div style={isMobileViewport ? {
-      minHeight: "100dvh",
+      minHeight: "100svh",
       width: "100%",
       backgroundColor: "var(--bg-color)",
       color: "#d4d4d8",
@@ -1934,7 +1954,7 @@ export default function App() {
         style={isMobileViewport ? {
           position: "relative",
           width: "100%",
-          minHeight: "100dvh"
+          minHeight: "100svh"
         } : { 
           position: 'relative',
           width: '100%',
@@ -1955,7 +1975,7 @@ export default function App() {
           }}
         >
           {(visitedTabs.home || activeTab === "home") && (
-            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+            <Suspense fallback={<div style={{ minHeight: "100svh", background: "#09090b" }} />}>
               <Home 
                 user={user} 
                 isActive={activeTab === "home"}
@@ -1980,7 +2000,7 @@ export default function App() {
           pointerEvents: activeTab === "explore" ? "auto" : "none"
         }}>
           {(visitedTabs.explore || activeTab === "explore") && (
-            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+            <Suspense fallback={<div style={{ minHeight: "100svh", background: "#09090b" }} />}>
               <Explore 
                 user={user} 
                 isActive={activeTab === "explore"}
@@ -2007,7 +2027,7 @@ export default function App() {
           pointerEvents: activeTab === "profile" ? "auto" : "none"
         }}>
           {(visitedTabs.profile || activeTab === "profile") && (
-            <Suspense fallback={<div style={{ minHeight: "100dvh", background: "#09090b" }} />}>
+            <Suspense fallback={<div style={{ minHeight: "100svh", background: "#09090b" }} />}>
               {isLoggedIn ? (
                 <Profile 
                   user={user} 
@@ -2055,22 +2075,25 @@ export default function App() {
       )}
 
       {(isMobileViewport || activeTab === "home") && activeTab !== "admin" && !activeVideo && !showPaywall && !activeCommentVideo && !messagesModalState.isOpen && (activeTab !== "profile" || isLoggedIn) && (
-        <nav style={{
-          ...navStyle,
-          ...(isMobileViewport ? {} : {
-            height: '62px',
-            justifyContent: 'center',
-            left: homeGridRect ? `${homeGridRect.left}px` : '105px',
-            right: homeGridRect ? 'auto' : '420px',
-            width: homeGridRect ? `${homeGridRect.width}px` : 'auto',
-            paddingLeft: 0,
-            paddingBottom: 0
-          }),
-          transform: isFooterVisible ? "translateY(0)" : "translateY(100%)",
-          opacity: isFooterVisible ? 1 : 0,
-          pointerEvents: isFooterVisible ? "auto" : "none",
-          transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease"
-        }}>
+        <nav
+          ref={bottomNavRef}
+          style={{
+            ...navStyle,
+            ...(isMobileViewport ? {} : {
+              height: '62px',
+              justifyContent: 'center',
+              left: homeGridRect ? `${homeGridRect.left}px` : '105px',
+              right: homeGridRect ? 'auto' : '420px',
+              width: homeGridRect ? `${homeGridRect.width}px` : 'auto',
+              paddingLeft: 0,
+              paddingBottom: 0
+            }),
+            transform: isFooterHiddenRef.current ? "translate3d(0, 100%, 0)" : "translate3d(0, 0, 0)",
+            pointerEvents: isFooterHiddenRef.current ? "none" : "auto",
+            willChange: "transform",
+            transition: "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)"
+          }}
+        >
           <div style={isMobileViewport ? mobileFooterInnerStyle : desktopFooterInnerStyle}>
             <button 
               type="button"

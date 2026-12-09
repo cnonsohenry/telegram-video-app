@@ -32,7 +32,7 @@ let nextFeedCandidateSeq = 0;
 let currentActiveFeedId = null;
 let feedEvalThrottleTimer = null;
 let feedEvalRafId = null;
-let lastFeedEvalAt = 0;
+let isFeedTouchActive = false;
 let feedListenersBound = false;
 
 function stopAllActiveFeedPosts() {
@@ -53,9 +53,8 @@ function stopAllActiveFeedPosts() {
 }
 
 function evaluateActiveFeedPost() {
-  lastFeedEvalAt = Date.now();
-  if (typeof window === "undefined" || document.hidden) {
-    stopAllActiveFeedPosts();
+  if (typeof window === "undefined" || document.hidden || isFeedTouchActive) {
+    if (document.hidden) stopAllActiveFeedPosts();
     return;
   }
 
@@ -69,9 +68,9 @@ function evaluateActiveFeedPost() {
   let bestScore = Infinity;
 
   for (const cand of feedPlayCandidates.values()) {
+    if (!cand.isInViewport() || !cand.isEligible()) continue;
     const el = cand.getContainerEl();
-    if (!el || !cand.isEligible()) continue;
-    if (el.offsetParent === null) continue;
+    if (!el) continue;
 
     const rect = el.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) continue;
@@ -119,7 +118,7 @@ function scheduleFeedPlayEval(immediate = false) {
     feedEvalThrottleTimer = null;
   }
 
-  if (immediate) {
+  if (immediate && !isFeedTouchActive) {
     if (feedEvalRafId) cancelAnimationFrame(feedEvalRafId);
     feedEvalRafId = requestAnimationFrame(() => {
       feedEvalRafId = null;
@@ -128,15 +127,28 @@ function scheduleFeedPlayEval(immediate = false) {
     return;
   }
 
-  // Avoid getBoundingClientRect/elementFromPoint layout thrash mid-fling; evaluate once scroll settles
+  // Avoid getBoundingClientRect/elementFromPoint layout thrash mid-fling; evaluate once touch & scroll settle
   feedEvalThrottleTimer = setTimeout(() => {
     feedEvalThrottleTimer = null;
+    if (isFeedTouchActive) {
+      scheduleFeedPlayEval(false);
+      return;
+    }
     if (feedEvalRafId) cancelAnimationFrame(feedEvalRafId);
     feedEvalRafId = requestAnimationFrame(() => {
       feedEvalRafId = null;
       evaluateActiveFeedPost();
     });
-  }, 140);
+  }, 180);
+}
+
+function onGlobalFeedTouchStart() {
+  isFeedTouchActive = true;
+}
+
+function onGlobalFeedTouchEnd() {
+  isFeedTouchActive = false;
+  scheduleFeedPlayEval(false);
 }
 
 function onGlobalFeedScroll() {
@@ -161,6 +173,9 @@ function ensureGlobalFeedListeners() {
   feedListenersBound = true;
   window.addEventListener("scroll", onGlobalFeedScroll, { capture: true, passive: true });
   window.addEventListener("resize", onGlobalFeedScroll, { passive: true });
+  window.addEventListener("touchstart", onGlobalFeedTouchStart, { capture: true, passive: true });
+  window.addEventListener("touchend", onGlobalFeedTouchEnd, { capture: true, passive: true });
+  window.addEventListener("touchcancel", onGlobalFeedTouchEnd, { capture: true, passive: true });
   document.addEventListener("visibilitychange", onGlobalFeedVisibility);
   window.addEventListener("pauseAllMedia", onGlobalFeedPauseMedia);
 }
@@ -179,6 +194,9 @@ function cleanupGlobalFeedListenersIfEmpty() {
   }
   window.removeEventListener("scroll", onGlobalFeedScroll, { capture: true });
   window.removeEventListener("resize", onGlobalFeedScroll);
+  window.removeEventListener("touchstart", onGlobalFeedTouchStart, { capture: true });
+  window.removeEventListener("touchend", onGlobalFeedTouchEnd, { capture: true });
+  window.removeEventListener("touchcancel", onGlobalFeedTouchEnd, { capture: true });
   document.removeEventListener("visibilitychange", onGlobalFeedVisibility);
   window.removeEventListener("pauseAllMedia", onGlobalFeedPauseMedia);
 }
@@ -853,10 +871,12 @@ function FeedPost({
     if (!el) return;
 
     const candId = feedCandidateIdRef.current;
+    let isInViewport = false;
     ensureGlobalFeedListeners();
     feedPlayCandidates.set(candId, {
       id: candId,
       getContainerEl: () => containerRef.current,
+      isInViewport: () => isInViewport,
       isEligible: () => isEligibleRef.current,
       onActiveChange: (active) => {
         isPlayingRef.current = active;
@@ -876,13 +896,15 @@ function FeedPost({
       { rootMargin: "950px 0px", threshold: 0.01 }
     );
     const playObserver = new IntersectionObserver(
-      () => scheduleFeedPlayEval(true),
-      { threshold: [0, 0.25, 0.35, 0.55, 0.75, 1] }
+      ([entry]) => {
+        isInViewport = Boolean(entry.isIntersecting);
+      },
+      { threshold: 0, rootMargin: "120px 0px" }
     );
 
     nearObserver.observe(el);
     playObserver.observe(el);
-    scheduleFeedPlayEval(true);
+    scheduleFeedPlayEval(false);
 
     const currentVideoEl = videoRef.current;
     return () => {
@@ -897,7 +919,6 @@ function FeedPost({
       pauseMediaElement(currentVideoEl, { detach: true });
       nearObserver.disconnect();
       playObserver.disconnect();
-      scheduleFeedPlayEval(true);
       cleanupGlobalFeedListenersIfEmpty();
     };
   }, []);

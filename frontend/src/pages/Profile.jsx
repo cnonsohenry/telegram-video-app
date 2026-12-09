@@ -168,8 +168,11 @@ export default function Profile({
   useSmoothWheelScroll(scrollContainerRef, { enabled: isDesktop && isActive });
 
   useEffect(() => {
-    const handleResize = () => setIsDesktop(window.innerWidth > 1024);
-    window.addEventListener("resize", handleResize);
+    const handleResize = () => {
+      const next = window.innerWidth > 1024;
+      setIsDesktop((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener("resize", handleResize, { passive: true });
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
@@ -454,11 +457,11 @@ export default function Profile({
   useEffect(() => {
     if (currentView === "settings" || isAnyModalOpen) {
       setHideFooter(true);
-    } else {
-      setHideFooter(shouldHideUI);
+    } else if (isActive) {
+      setHideFooter(false);
     }
     return () => setHideFooter(false);
-  }, [currentView, isAnyModalOpen, shouldHideUI, setHideFooter]);
+  }, [currentView, isAnyModalOpen, isActive, setHideFooter]);
 
   useEffect(() => {
     setActiveGroup(null);
@@ -857,41 +860,61 @@ export default function Profile({
     }
   }, [isDesktop]);
 
-  // 🟢 Scroll Listener
+  // 🟢 Scroll Listener (rAF-throttled; mobile footer toggles imperatively without document layout churn)
   useEffect(() => {
     const target = isDesktop ? scrollContainerRef.current : window;
     if (!target) return;
 
+    let rafId = 0;
+    const isFooterHiddenRef = { current: false };
     const handleScroll = () => {
-      if (!isActive || currentView !== "profile" || isMediaPaused || isBackgroundScrollLocked()) return;
-      const currentY = isDesktop
-        ? (scrollContainerRef.current?.scrollTop || 0)
-        : (window.scrollY || document.documentElement.scrollTop || 0);
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!isActive || currentView !== "profile" || isMediaPaused || isBackgroundScrollLocked()) return;
+        const currentY = isDesktop
+          ? (scrollContainerRef.current?.scrollTop || 0)
+          : (window.scrollY || document.documentElement.scrollTop || 0);
 
-      if (!activeGroupRef.current) {
-        scrollPositionRef.current = currentY;
-        if (activeProfileTabRef.current) {
-          subTabScrollRef.current[activeProfileTabRef.current] = currentY;
+        if (!activeGroupRef.current) {
+          scrollPositionRef.current = currentY;
+          if (activeProfileTabRef.current) {
+            subTabScrollRef.current[activeProfileTabRef.current] = currentY;
+          }
         }
-      }
 
-      setShowScrolledHeader(currentY > 105);
+        const nextHeaderShown = currentY > 105;
+        setShowScrolledHeader((prev) => (prev === nextHeaderShown ? prev : nextHeaderShown));
 
-      if (currentY < 50) {
-        setIsUIHidden(false);
-      } else if (currentY > lastScrollY.current + 15) {
-        setIsUIHidden(true);
-      } else if (currentY < lastScrollY.current - 15) {
-        setIsUIHidden(false);
-      }
+        const syncMobileFooter = (hide) => {
+          if (isFooterHiddenRef.current !== hide) {
+            isFooterHiddenRef.current = hide;
+            setHideFooter(hide);
+          }
+        };
 
-      lastScrollY.current = currentY;
+        if (currentY < 60) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else syncMobileFooter(false);
+        } else if (currentY > lastScrollY.current + 40) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? prev : true));
+          else syncMobileFooter(true);
+        } else if (currentY < lastScrollY.current - 32) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else syncMobileFooter(false);
+        }
+
+        lastScrollY.current = currentY;
+      });
     };
 
     handleScroll();
     target.addEventListener("scroll", handleScroll, { passive: true });
-    return () => target.removeEventListener("scroll", handleScroll);
-  }, [isDesktop, isActive, currentView, isMediaPaused]);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      target.removeEventListener("scroll", handleScroll);
+    };
+  }, [isDesktop, isActive, currentView, isMediaPaused, setHideFooter]);
 
   const getSavedProfileScrollY = useCallback(() => {
     if (activeGroupRef.current) return 0;
@@ -1876,7 +1899,6 @@ export default function Profile({
                     background: "#121318",
                     borderRadius: "4px",
                     alignItems: "start",
-                    animation: "fadeIn 0.3s ease-out",
                     width: "100%"
                   }}>
                     {videosToDisplay.map((v, idx) => (
@@ -2286,9 +2308,8 @@ export default function Profile({
             paddingTop: "0", 
             paddingLeft: "0",
             paddingRight: "0",
-            paddingBottom: shouldHideUI ? "16px" : "80px",
-            transition: "padding-bottom 0.3s ease",
-            minHeight: "100dvh",
+            paddingBottom: "80px",
+            minHeight: "100svh",
             overflowX: "clip"
           }}
         >
@@ -2595,9 +2616,7 @@ const navGridStyle = {
   borderBottom: "none",
   position: "sticky",
   top: 0,
-  backgroundColor: "rgba(10, 11, 13, 0.9)",
-  backdropFilter: "blur(18px)",
-  WebkitBackdropFilter: "blur(18px)",
+  backgroundColor: "rgba(10, 11, 13, 0.98)",
   zIndex: 100,
   boxSizing: "border-box"
 };

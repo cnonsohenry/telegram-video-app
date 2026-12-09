@@ -32,30 +32,45 @@ body.theme-orange {
   --border-color: #22252c; 
 }
 
-/* 🟢 2. WATERPROOF SHELL (Kills Trailing Space) */
+/* 🟢 2. WATERPROOF SHELL */
 html {
-  height: 100%;
+  height: auto;
+  min-height: 100%;
   width: 100%;
   margin: 0;
   padding: 0;
-  overflow: hidden;
   background-color: var(--bg-color);
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
 }
 
 body, #root {
-  /* 🟢 Force height to match dynamic viewport with 100% fallback */
-  height: 100%;
-  height: 100dvh;
+  min-height: 100%;
+  min-height: 100svh;
   width: 100%;
-  width: 100vw;
   margin: 0;
   padding: 0;
-  /* 🟢 Prevents the body from scrolling so the background never "leaks" */
-  overflow: hidden;
   background-color: var(--bg-color);
-  transition: background-color 0.4s ease;
-  position: fixed;
-  inset: 0;
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
+}
+
+@media (min-width: 1025px) {
+  html {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body, #root {
+    height: 100%;
+    height: 100dvh;
+    width: 100%;
+    width: 100vw;
+    overflow: hidden;
+    transition: background-color 0.4s ease;
+    position: fixed;
+    inset: 0;
+  }
 }
 
 body {
@@ -71,13 +86,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.nhm-atelier-card {
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .nhm-atelier-card .nhm-atelier-frame {
   position: relative;
-  transition: box-shadow 0.22s ease;
 }
 
 .nhm-atelier-card .nhm-atelier-frame::after {
@@ -85,15 +95,22 @@ body {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  border: 1px solid rgba(255, 255, 255, 0.055);
-  box-shadow: inset 0 0 18px rgba(9, 9, 11, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.05);
   pointer-events: none;
   z-index: 13;
 }
 
 .nhm-atelier-card.nhm-gallery-tile .nhm-atelier-frame::after {
   border: 1px solid rgba(255, 255, 255, 0.035);
-  box-shadow: inset 0 0 12px rgba(9, 9, 11, 0.16);
+}
+
+.nhm-card-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background-color: #18181b;
+  will-change: opacity;
+  animation: skeleton-loading 1.5s ease-in-out infinite;
 }
 
 .nhm-highlight-avatar-disc {
@@ -107,15 +124,6 @@ body {
   background-color: #14161b;
 }
 
-.nhm-highlight-avatar-disc img {
-  filter: brightness(0.96) contrast(1.01) saturate(1.06);
-  transition: filter 0.28s ease, transform 0.28s ease;
-}
-
-.nhm-highlight-item:hover .nhm-highlight-avatar-disc img {
-  filter: brightness(1.04) contrast(1.05) saturate(1.14);
-}
-
 .nhm-highlight-avatar-disc::after {
   content: "";
   position: absolute;
@@ -123,7 +131,6 @@ body {
   border-radius: 50%;
   background: radial-gradient(circle at center, transparent 56%, rgba(9, 9, 11, 0.28) 100%);
   border: 1px solid rgba(255, 255, 255, 0.055);
-  box-shadow: inset 0 0 14px rgba(9, 9, 11, 0.24);
   pointer-events: none;
 }
 
@@ -137,20 +144,6 @@ body {
   background-color: #14161b;
 }
 
-.nhm-story-avatar-disc img {
-  filter: brightness(0.96) contrast(1.01) saturate(1.06);
-  transition: filter 0.28s ease;
-}
-
-.nhm-story-tray-item:hover .nhm-story-avatar-disc img,
-.nhm-story-avatar-wrap:hover .nhm-story-avatar-disc img {
-  filter: brightness(1.04) contrast(1.05) saturate(1.14);
-}
-
-.nhm-story-tray-item:hover .nhm-story-avatar-wrap {
-  transform: scale(1.04);
-}
-
 .nhm-story-avatar-disc::after {
   content: "";
   position: absolute;
@@ -158,13 +151,34 @@ body {
   border-radius: 50%;
   background: radial-gradient(circle at center, transparent 56%, rgba(9, 9, 11, 0.26) 100%);
   border: 1px solid rgba(255, 255, 255, 0.055);
-  box-shadow: inset 0 0 14px rgba(9, 9, 11, 0.22);
   pointer-events: none;
 }
 
-.nhm-atelier-card:hover .nhm-atelier-frame,
-.nhm-atelier-card.nhm-spotlight-active .nhm-atelier-frame {
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+@media (hover: hover) and (pointer: fine) {
+  .nhm-atelier-card {
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .nhm-atelier-card:hover {
+    transform: translate3d(0, -2px, 0);
+  }
+  .nhm-atelier-card .nhm-atelier-frame {
+    transition: box-shadow 0.22s ease;
+  }
+  .nhm-atelier-card:hover .nhm-atelier-frame {
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  }
+  .nhm-highlight-avatar-disc img,
+  .nhm-story-avatar-disc img {
+    transition: filter 0.24s ease;
+  }
+  .nhm-highlight-item:hover .nhm-highlight-avatar-disc img,
+  .nhm-story-tray-item:hover .nhm-story-avatar-disc img,
+  .nhm-story-avatar-wrap:hover .nhm-story-avatar-disc img {
+    filter: brightness(1.06) contrast(1.04) saturate(1.1);
+  }
+  .nhm-story-tray-item:hover .nhm-story-avatar-wrap {
+    transform: scale(1.04);
+  }
 }
 
 .nhm-atelier-card.nhm-gallery-tile,
@@ -177,12 +191,12 @@ body {
   box-shadow: none !important;
 }
 
-/* Unlock native document scrolling on mobile so browser address bar collapses on scroll */
+/* Native document scrolling on mobile so browser address bar collapses smoothly without 100dvh relayout jitter */
 @media (max-width: 1024px) {
   html {
     height: auto !important;
     min-height: 100% !important;
-    overflow-y: auto !important;
+    overflow-y: visible !important;
     overflow-x: clip !important;
     overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
@@ -191,7 +205,7 @@ body {
     position: static !important;
     inset: auto !important;
     height: auto !important;
-    min-height: 100dvh !important;
+    min-height: 100svh !important;
     width: 100% !important;
     overflow: visible !important;
     overflow-x: clip !important;
@@ -329,9 +343,8 @@ body.ad-free-mode #at-sharing-guide {
 }
 
 @keyframes skeleton-loading {
-  0% { background-color: #1a1a1a; }
-  50% { background-color: #282828; }
-  100% { background-color: #1a1a1a; }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.92; }
 }
 
 /* 🟢 7. CUSTOM SUBTLE SCROLLBAR */

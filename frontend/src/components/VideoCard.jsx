@@ -24,11 +24,10 @@ const failedPreviewKeys = new Set();
 const spotlightCandidates = new Map();
 let nextSpotlightSeq = 0;
 let currentSpotlightId = null;
-let lastHasAnySpotlight = false;
 let spotlightThrottleTimer = null;
 let spotlightFollowupTimer = null;
 let spotlightRafId = null;
-let lastSpotlightEvalAt = 0;
+let isTouchGestureActive = false;
 let globalSpotlightListenersBound = false;
 
 function rememberBounded(mapOrSet, key, value) {
@@ -57,17 +56,15 @@ function getCumulativeScrollTop(el) {
 
 function broadcastSpotlightState() {
   for (const cand of spotlightCandidates.values()) {
-    cand.onSpotlightChange(currentSpotlightId, lastHasAnySpotlight);
+    cand.onSpotlightChange(currentSpotlightId);
   }
 }
 
 function evaluateSpotlightCandidates() {
-  lastSpotlightEvalAt = Date.now();
   const prefs = getPlaybackPrefs();
-  if (!prefs.autoplayVideos || prefs.dataSaver || document.hidden) {
-    if (currentSpotlightId !== null || lastHasAnySpotlight !== false) {
+  if (!prefs.autoplayVideos || prefs.dataSaver || document.hidden || isTouchGestureActive) {
+    if (currentSpotlightId !== null) {
       currentSpotlightId = null;
-      lastHasAnySpotlight = false;
       broadcastSpotlightState();
     }
     return;
@@ -85,10 +82,11 @@ function evaluateSpotlightCandidates() {
   let bestScore = Infinity;
 
   for (const cand of spotlightCandidates.values()) {
+    // Skip offscreen cards before forcing layout reads
+    if (!cand.isInViewport() || !cand.isEligible()) continue;
     const frameEl = cand.getFrameEl();
     const cardEl = cand.getCardEl();
-    if (!frameEl || !cardEl || !cand.isEligible()) continue;
-    if (frameEl.offsetParent === null) continue;
+    if (!frameEl || !cardEl) continue;
 
     const rect = frameEl.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) continue;
@@ -136,11 +134,9 @@ function evaluateSpotlightCandidates() {
   }
 
   const nextId = hoveredWinnerId || bestId;
-  const nextAny = Boolean(nextId);
 
-  if (nextId !== currentSpotlightId || nextAny !== lastHasAnySpotlight) {
+  if (nextId !== currentSpotlightId) {
     currentSpotlightId = nextId;
-    lastHasAnySpotlight = nextAny;
     broadcastSpotlightState();
   }
 }
@@ -151,7 +147,7 @@ function scheduleSpotlightEval(immediate = false) {
     spotlightThrottleTimer = null;
   }
 
-  if (immediate) {
+  if (immediate && !isTouchGestureActive) {
     if (spotlightRafId) cancelAnimationFrame(spotlightRafId);
     spotlightRafId = requestAnimationFrame(() => {
       spotlightRafId = null;
@@ -160,24 +156,28 @@ function scheduleSpotlightEval(immediate = false) {
     return;
   }
 
-  // Defer hit-testing & preview video activation until scroll momentum finishes coasting
+  // Defer hit-testing & preview video activation until touch & scroll momentum settle
   spotlightThrottleTimer = setTimeout(() => {
     spotlightThrottleTimer = null;
+    if (isTouchGestureActive) {
+      scheduleSpotlightEval(false);
+      return;
+    }
     if (spotlightRafId) cancelAnimationFrame(spotlightRafId);
     spotlightRafId = requestAnimationFrame(() => {
       spotlightRafId = null;
       evaluateSpotlightCandidates();
     });
-  }, 180);
+  }, 240);
 }
 
-function scheduleDelayedSpotlightRecheck() {
-  scheduleSpotlightEval(true);
-  if (spotlightFollowupTimer) clearTimeout(spotlightFollowupTimer);
-  spotlightFollowupTimer = setTimeout(() => {
-    spotlightFollowupTimer = null;
-    scheduleSpotlightEval(true);
-  }, 320);
+function handleGlobalSpotlightTouchStart() {
+  isTouchGestureActive = true;
+}
+
+function handleGlobalSpotlightTouchEnd() {
+  isTouchGestureActive = false;
+  scheduleSpotlightEval(false);
 }
 
 function handleGlobalSpotlightScrollOrResize() {
@@ -197,9 +197,8 @@ function stopAllSpotlightPreviews() {
     cancelAnimationFrame(spotlightRafId);
     spotlightRafId = null;
   }
-  if (currentSpotlightId !== null || lastHasAnySpotlight !== false) {
+  if (currentSpotlightId !== null) {
     currentSpotlightId = null;
-    lastHasAnySpotlight = false;
     broadcastSpotlightState();
   }
 }
@@ -222,9 +221,9 @@ function ensureGlobalSpotlightListeners() {
   globalSpotlightListenersBound = true;
   window.addEventListener("scroll", handleGlobalSpotlightScrollOrResize, { capture: true, passive: true });
   window.addEventListener("resize", handleGlobalSpotlightScrollOrResize, { passive: true });
-  window.addEventListener("transitionend", scheduleDelayedSpotlightRecheck, { passive: true });
-  window.addEventListener("popstate", scheduleDelayedSpotlightRecheck);
-  window.addEventListener("click", scheduleDelayedSpotlightRecheck, { capture: true, passive: true });
+  window.addEventListener("touchstart", handleGlobalSpotlightTouchStart, { capture: true, passive: true });
+  window.addEventListener("touchend", handleGlobalSpotlightTouchEnd, { capture: true, passive: true });
+  window.addEventListener("touchcancel", handleGlobalSpotlightTouchEnd, { capture: true, passive: true });
   document.addEventListener("visibilitychange", handleGlobalSpotlightImmediate);
   window.addEventListener("playbackSettingsChanged", handleGlobalSpotlightImmediate);
   window.addEventListener("pauseAllMedia", handleGlobalSpotlightPauseMedia);
@@ -247,9 +246,9 @@ function cleanupGlobalSpotlightListenersIfEmpty() {
   }
   window.removeEventListener("scroll", handleGlobalSpotlightScrollOrResize, { capture: true });
   window.removeEventListener("resize", handleGlobalSpotlightScrollOrResize);
-  window.removeEventListener("transitionend", scheduleDelayedSpotlightRecheck);
-  window.removeEventListener("popstate", scheduleDelayedSpotlightRecheck);
-  window.removeEventListener("click", scheduleDelayedSpotlightRecheck, { capture: true });
+  window.removeEventListener("touchstart", handleGlobalSpotlightTouchStart, { capture: true });
+  window.removeEventListener("touchend", handleGlobalSpotlightTouchEnd, { capture: true });
+  window.removeEventListener("touchcancel", handleGlobalSpotlightTouchEnd, { capture: true });
   document.removeEventListener("visibilitychange", handleGlobalSpotlightImmediate);
   window.removeEventListener("playbackSettingsChanged", handleGlobalSpotlightImmediate);
   window.removeEventListener("pauseAllMedia", handleGlobalSpotlightPauseMedia);
@@ -265,11 +264,11 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
   const instanceIdRef = useRef(`vc_${++nextSpotlightSeq}`);
   const [isHovered, setIsHovered] = useState(false);
   const isHoveredRef = useRef(false);
+  const isInViewportRef = useRef(false);
   const [isVisible, setIsVisible] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [isSpotlight, setIsSpotlight] = useState(false);
-  const [hasAnySpotlight, setHasAnySpotlight] = useState(false);
   const [playbackPrefs, setPlaybackPrefs] = useState(() => getPlaybackPrefs());
 
   const videoKey = `${video.chat_id || ""}:${video.message_id || video.id || ""}`;
@@ -380,18 +379,19 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
     if (!el) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        setIsVisible(entry.isIntersecting);
-        scheduleSpotlightEval(false);
+        const nextVis = Boolean(entry.isIntersecting);
+        isInViewportRef.current = nextVis;
+        setIsVisible((prev) => (prev === nextVis ? prev : nextVis));
       },
-      { threshold: [0, 0.2, 0.5, 0.75] }
+      { threshold: 0, rootMargin: "120px 0px" }
     );
     observer.observe(el);
     return () => {
-      if (el) observer.unobserve(el);
+      observer.disconnect();
     };
   }, []);
 
-  const isEligibleForSpotlight = !isAnyModalOpen && (!isPremiumCard || isPremiumUnlocked) && !hasError && !failedPreviewKeys.has(videoKey) && Boolean(video.chat_id && video.message_id);
+  const isEligibleForSpotlight = (showDetails || isHovered) && !isAnyModalOpen && (!isPremiumCard || isPremiumUnlocked) && !hasError && !failedPreviewKeys.has(videoKey) && Boolean(video.chat_id && video.message_id);
   const isEligibleRef = useRef(isEligibleForSpotlight);
   useEffect(() => {
     isEligibleRef.current = isEligibleForSpotlight;
@@ -412,15 +412,15 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
       id,
       getCardEl: () => cardRef.current,
       getFrameEl: () => frameRef.current,
+      isInViewport: () => isInViewportRef.current,
       isEligible: () => isEligibleRef.current,
       isHovered: () => isHoveredRef.current,
-      onSpotlightChange: (activeId, anyActive) => {
+      onSpotlightChange: (activeId) => {
         const nextIsSpot = activeId === id;
         setIsSpotlight((prev) => (prev === nextIsSpot ? prev : nextIsSpot));
-        setHasAnySpotlight((prev) => (prev === anyActive ? prev : anyActive));
       },
     });
-    scheduleSpotlightEval(true);
+    scheduleSpotlightEval(false);
 
     const currentVideoEl = videoRef.current;
     return () => {
@@ -433,7 +433,6 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         hlsRef.current = null;
       }
       pauseMediaElement(currentVideoEl, { detach: true, resetTime: true });
-      scheduleSpotlightEval(true);
       cleanupGlobalSpotlightListenersIfEmpty();
     };
   }, []);
@@ -445,7 +444,6 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
 
   const canAutoplay = playbackPrefs.autoplayVideos && !playbackPrefs.dataSaver;
   const shouldPlaySpotlight = Boolean(!isAnyModalOpen && isSpotlight && isVisible && canAutoplay && (!isPremiumCard || isPremiumUnlocked));
-  const shouldDim = Boolean(hasAnySpotlight && !isSpotlight && canAutoplay);
 
   // Resolve video_url on demand strictly for the active spotlight card (never fetches offscreen or non-spotlight cards)
   useEffect(() => {
@@ -556,7 +554,6 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
       href={`${APP_CONFIG.apiUrl}/v/${video.message_id}`}
       className={`${isSpotlight ? "nhm-atelier-card nhm-spotlight-active" : "nhm-atelier-card"}${!showDetails ? " nhm-gallery-tile" : ""}`}
       data-spotlight-active={isSpotlight ? "true" : "false"}
-      data-spotlight-dimmed={shouldDim ? "true" : "false"}
       onClick={(e) => {
         e.preventDefault(); 
         onOpen(video, e);   
@@ -572,8 +569,6 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         cursor: "pointer", 
         position: "relative",
         outline: "none",
-        transform: isHovered ? "translateY(-2px)" : "translateY(0)",
-        zIndex: isHovered ? 10 : isSpotlight ? 3 : 1,
         textDecoration: "none", 
         color: "inherit"        
       }}
@@ -587,30 +582,17 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
           aspectRatio: "9/16",
           background: "#16181d", 
           overflow: "hidden",
-          contain: "layout paint style",
-          isolation: "isolate",
+          contain: "layout style",
           boxSizing: "border-box",
           borderRadius: showDetails ? "10px" : "2px",
           border: "none",
           outline: "none",
-          boxShadow: showDetails
-            ? (!shouldDim
-                ? "0 10px 24px rgba(0, 0, 0, 0.36)"
-                : "0 4px 12px rgba(0, 0, 0, 0.22)")
-            : "none",
-          transition: "box-shadow 0.28s ease",
           flexShrink: 0
         }}
       >
         
         {!isImgLoaded && !hasError && (
-          <div style={{
-            position: "absolute", inset: 0, zIndex: 1,
-            backgroundColor: "#18181b",
-            background: "linear-gradient(90deg, #18181b 25%, #27272a 50%, #18181b 75%)",
-            backgroundSize: "200% 100%",
-            animation: "skeleton-loading 1.5s infinite"
-          }} />
+          <div className="nhm-card-skeleton" />
         )}
 
         {(!activeThumbSrc || hasError) && (
@@ -663,83 +645,65 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
               borderRadius: "inherit",
               position: "absolute", inset: 0, zIndex: 2,
               opacity: isImgLoaded ? 1 : 0,
-              filter: (isHovered || isSpotlight)
-                ? "brightness(1.04) contrast(1.05) saturate(1.14)"
-                : shouldDim
-                  ? "brightness(0.93) contrast(0.99) saturate(1.02)"
-                  : "brightness(0.96) contrast(1.01) saturate(1.06)",
-              transition: loadedThumbnailsCache.has(activeThumbSrc) ? "filter 0.34s ease" : "opacity 0.2s ease-out, filter 0.34s ease"
+              transition: loadedThumbnailsCache.has(activeThumbSrc) ? "none" : "opacity 0.18s ease-out"
             }}
           />
         )}
 
-        <video
-          ref={videoRef}
-          preload="none" 
-          muted loop playsInline
-          controlsList="nodownload noplaybackrate noremoteplayback"
-          disablePictureInPicture
-          disableRemotePlayback
-          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-          onDragStart={(e) => e.preventDefault()}
-          onLoadedMetadata={(e) => {
-            const w = e.currentTarget.videoWidth;
-            const h = e.currentTarget.videoHeight;
-            if (w > 0 && h > 0) {
-              cacheVideoDimensions(video, w, h);
-            }
-          }}
-          onPlaying={() => setIsVideoReady(true)}
-          onTimeUpdate={(e) => {
-            const el = e.currentTarget;
-            if (!shouldPlaySpotlight || el.paused) return;
-            if (el.currentTime >= SPOTLIGHT_LOOP_SECONDS) {
-              const now = Date.now();
-              if (now - lastLoopSeekRef.current > 350) {
-                lastLoopSeekRef.current = now;
-                try {
-                  el.currentTime = 0;
-                  if (el.paused) safePlay(el);
-                } catch (_) {}
+        {(shouldPlaySpotlight && resolvedVideoUrl) && (
+          <video
+            ref={videoRef}
+            preload="none" 
+            muted loop playsInline
+            controlsList="nodownload noplaybackrate noremoteplayback"
+            disablePictureInPicture
+            disableRemotePlayback
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            onDragStart={(e) => e.preventDefault()}
+            onLoadedMetadata={(e) => {
+              const w = e.currentTarget.videoWidth;
+              const h = e.currentTarget.videoHeight;
+              if (w > 0 && h > 0) {
+                cacheVideoDimensions(video, w, h);
               }
-            }
-          }}
-          style={{ 
-            width: "100%", height: "100%", objectFit: "cover", 
-            borderRadius: "inherit",
-            position: "absolute", inset: 0, zIndex: 3,
-            opacity: (shouldPlaySpotlight && isVideoReady) ? 1 : 0, 
-            transition: "opacity 0.3s ease",
-            userSelect: "none",
-            WebkitUserSelect: "none",
-            WebkitTouchCallout: "none"
-          }}
-        />
+            }}
+            onPlaying={() => setIsVideoReady(true)}
+            onTimeUpdate={(e) => {
+              const el = e.currentTarget;
+              if (!shouldPlaySpotlight || el.paused) return;
+              if (el.currentTime >= SPOTLIGHT_LOOP_SECONDS) {
+                const now = Date.now();
+                if (now - lastLoopSeekRef.current > 350) {
+                  lastLoopSeekRef.current = now;
+                  try {
+                    el.currentTime = 0;
+                    if (el.paused) safePlay(el);
+                  } catch (_) {}
+                }
+              }
+            }}
+            style={{ 
+              width: "100%", height: "100%", objectFit: "cover", 
+              borderRadius: "inherit",
+              position: "absolute", inset: 0, zIndex: 3,
+              opacity: isVideoReady ? 1 : 0, 
+              transition: "opacity 0.24s ease",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              WebkitTouchCallout: "none"
+            }}
+          />
+        )}
 
-        {/* Subtle perimeter feathering vignette + lower-edge legibility gradient keeping center subject vibrant */}
+        {/* Subtle lower-edge legibility gradient keeping center subject vibrant */}
         <div style={{
           position: "absolute", 
           inset: 0, 
           zIndex: 4, 
           borderRadius: "inherit", 
           pointerEvents: "none", 
-          background: "radial-gradient(ellipse at center, transparent 58%, rgba(9, 9, 11, 0.24) 100%), linear-gradient(180deg, rgba(9, 9, 11, 0.08) 0%, transparent 22%, transparent 66%, rgba(9, 9, 11, 0.46) 100%)"
+          background: "linear-gradient(180deg, transparent 62%, rgba(9, 9, 11, 0.52) 100%)"
         }} />
-
-        {/* Soft peripheral dim veil calming unfocused tiles while preserving active card pop */}
-        <div
-          data-videocard-dim-veil="true"
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 5,
-            borderRadius: "inherit",
-            pointerEvents: "none",
-            background: "#09090b",
-            opacity: (shouldDim && !isHovered) ? 0.1 : 0,
-            transition: "opacity 0.28s ease"
-          }}
-        />
         
         {video.is_group && (
           <div style={{
@@ -752,9 +716,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 11,
-            opacity: shouldDim ? 0.8 : 1,
-            transition: "opacity 0.32s ease"
+            zIndex: 11
           }}>
             <Copy size={16} color="#d4d4d8" />
           </div>
@@ -769,9 +731,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
               position: "absolute",
               top: "9px",
               left: "9px",
-              zIndex: 11,
-              opacity: shouldDim ? 0.84 : 1,
-              transition: "opacity 0.32s ease"
+              zIndex: 11
             }}
           />
         )}
@@ -787,10 +747,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
               display: "flex",
               alignItems: "center",
               gap: 4,
-              pointerEvents: "none",
-              opacity: shouldDim ? 0.8 : 1,
-              transition: "opacity 0.32s ease",
-              filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.88))"
+              pointerEvents: "none"
             }}
           >
             <Play size={9} fill="#f2efe9" strokeWidth={0} />
@@ -835,9 +792,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
             padding: "12px 4px",
             display: "flex",
             flexDirection: "column",
-            flexShrink: 0,
-            opacity: shouldDim ? 0.96 : 1,
-            transition: "opacity 0.28s ease"
+            flexShrink: 0
           }}
         >
           <p style={captionTextStyle}>
@@ -890,12 +845,6 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         </div>
       )}
 
-      <style>{`
-        @keyframes skeleton-loading {
-          0% { background-position: 200% 0; }
-          100% { background-position: -200% 0; }
-        }
-      `}</style>
     </a>
   );
 }

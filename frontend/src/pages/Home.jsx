@@ -82,10 +82,23 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   const premiumInjectionMap = useRef(new Map());
   const premiumTracker = useRef(0);
   const scrollContainerRef = useRef(null);
+  const mobileHeaderRef = useRef(null);
+  const isMobileHeaderHiddenRef = useRef(false);
   const scrollPositionRef = useRef(0);
   const categoryScrollRef = useRef({});
   const wasGroupOpenRef = useRef(false);
   const lastScrollY = useRef(0);
+  const handleOpenVideoRef = useRef(null);
+
+  const applyMobileHeaderHidden = useCallback((hide) => {
+    const next = Boolean(hide);
+    isMobileHeaderHiddenRef.current = next;
+    const hdr = mobileHeaderRef.current;
+    if (hdr) {
+      hdr.style.transform = next ? "translate3d(0, -100%, 0)" : "translate3d(0, 0, 0)";
+      hdr.style.pointerEvents = next ? "none" : "auto";
+    }
+  }, []);
 
   const currentCategory = APP_CONFIG.categories[activeTab];
   const isDesktop = windowWidth > 1024;
@@ -782,6 +795,11 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     await triggerSmartlinkIfEligible(user, e);
     playVideo(video);
   }, [user, unlockedVideos, activeGroup]);
+
+  handleOpenVideoRef.current = handleOpenVideo;
+  const onCardOpen = useCallback((vData, e) => {
+    handleOpenVideoRef.current?.(vData, e);
+  }, []);
   
   useEffect(() => {
     if (activeGroup) {
@@ -851,29 +869,47 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     const target = isDesktop ? scrollContainerRef.current : window;
     if (!target) return;
 
+    let rafId = 0;
     const handleScroll = () => {
-      if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
-      const currentY = getScrollY();
-      if (!activeGroupRef.current) {
-        scrollPositionRef.current = currentY;
-        const curCat = APP_CONFIG.categories[activeCategoryRef.current];
-        if (curCat) categoryScrollRef.current[curCat] = currentY;
-      }
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!isActive || isAnyModalOpen || isBackgroundScrollLocked()) return;
+        const currentY = getScrollY();
+        if (!activeGroupRef.current) {
+          scrollPositionRef.current = currentY;
+          const curCat = APP_CONFIG.categories[activeCategoryRef.current];
+          if (curCat) categoryScrollRef.current[curCat] = currentY;
+        }
 
-      if (currentY < 50) {
-        setIsUIHidden(prev => prev ? false : prev);
-      } else if (currentY > lastScrollY.current + 30) {
-        setIsUIHidden(prev => !prev ? true : prev);
-      } else if (currentY < lastScrollY.current - 30) {
-        setIsUIHidden(prev => prev ? false : prev);
-      }
+        const updateMobileChrome = (hide) => {
+          if (isMobileHeaderHiddenRef.current !== hide) {
+            applyMobileHeaderHidden(hide);
+            setHideFooter(hide);
+          }
+        };
 
-      lastScrollY.current = currentY;
+        if (currentY < 60) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else updateMobileChrome(false);
+        } else if (currentY > lastScrollY.current + 44) {
+          if (isDesktop) setIsUIHidden((prev) => (!prev ? true : prev));
+          else updateMobileChrome(true);
+        } else if (currentY < lastScrollY.current - 36) {
+          if (isDesktop) setIsUIHidden((prev) => (prev ? false : prev));
+          else updateMobileChrome(false);
+        }
+
+        lastScrollY.current = currentY;
+      });
     };
 
     target.addEventListener("scroll", handleScroll, { passive: true });
-    return () => target.removeEventListener("scroll", handleScroll);
-  }, [isDesktop, isActive, isAnyModalOpen, getScrollY]);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      target.removeEventListener("scroll", handleScroll);
+    };
+  }, [isDesktop, isActive, isAnyModalOpen, getScrollY, applyMobileHeaderHidden, setHideFooter]);
 
   const getSavedHomeScrollY = useCallback(() => {
     if (activeGroupRef.current) return 0;
@@ -893,18 +929,23 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   useEffect(() => {
     if (isActive) {
       setIsUIHidden(false);
+      applyMobileHeaderHidden(false);
+      setHideFooter(false);
     }
-  }, [isActive]);
+  }, [isActive, applyMobileHeaderHidden, setHideFooter]);
 
   useEffect(() => {
-    setHideFooter(shouldHideUI);
+    if (isDesktop) setHideFooter(shouldHideUI);
     return () => setHideFooter(false);
-  }, [shouldHideUI, setHideFooter]);
+  }, [isDesktop, shouldHideUI, setHideFooter]);
 
   useEffect(() => {
     expandApp();
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
+    const handleResize = () => {
+      const nextWidth = window.innerWidth;
+      setWindowWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    };
+    window.addEventListener('resize', handleResize, { passive: true });
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
@@ -1028,26 +1069,31 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   return (
     <div style={{
       background: "var(--bg-color)",
-      minHeight: "100dvh",
+      minHeight: isDesktop ? "100dvh" : "100svh",
       display: "flex",
       flexDirection: "column",
       overflow: isDesktop ? "hidden" : "visible",
       position: "relative"
     }}>
       
-      <div style={{
-        position: "fixed",
-        top: 0, left: 0, right: 0,
-        height: isDesktop ? "60px" : "auto",
-        zIndex: 1000,
-        transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease",
-        transform: shouldHideUI ? "translateY(-100%)" : "translateY(0)",
-        opacity: shouldHideUI ? 0 : 1,
-        pointerEvents: shouldHideUI ? "none" : "auto", 
-        display: "flex",
-        flexDirection: "column",
-        background: "var(--bg-color)" 
-      }}>
+      <div
+        ref={!isDesktop ? mobileHeaderRef : null}
+        style={{
+          position: "fixed",
+          top: 0, left: 0, right: 0,
+          height: isDesktop ? "60px" : "auto",
+          zIndex: 1000,
+          willChange: "transform",
+          transition: "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)",
+          transform: (isDesktop ? shouldHideUI : isMobileHeaderHiddenRef.current)
+            ? "translate3d(0, -100%, 0)"
+            : "translate3d(0, 0, 0)",
+          pointerEvents: (isDesktop ? shouldHideUI : isMobileHeaderHiddenRef.current) ? "none" : "auto", 
+          display: "flex",
+          flexDirection: "column",
+          background: "var(--bg-color)" 
+        }}
+      >
         <AppHeader 
           tab="home"
           isDesktop={isDesktop} 
@@ -1151,7 +1197,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
             } : {
               touchAction: "pan-y",
               overflowAnchor: "none",
-              minHeight: "100dvh"
+              minHeight: "100svh"
             }}>
               <div style={{ 
                  paddingTop: isDesktop ? "76px" : "92px", 
@@ -1176,8 +1222,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                      display: "grid", 
                      gridTemplateColumns: isDesktop ? "repeat(5, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", 
                      gap: isDesktop ? "20px" : "10px",
-                     alignItems: "start", 
-                     animation: "fadeIn 0.3s ease-out" 
+                     alignItems: "start"
                    }}
                  >
                   
@@ -1187,7 +1232,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                         video={v} 
                         priority={idx < (isDesktop ? 10 : 6)}
                         isAnyModalOpen={isAnyModalOpen || !isActive}
-                        onOpen={(vData, e) => handleOpenVideo(vData, e)} 
+                        onOpen={onCardOpen} 
                       />
                     ))}
                     
