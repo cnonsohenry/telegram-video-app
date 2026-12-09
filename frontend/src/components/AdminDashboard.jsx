@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
+import AdminEngagementTab from "./AdminEngagementTab";
 import AdminUserbotsTab from "./AdminUserbotsTab";
 import AdminUserBehaviorTab, { UserBehaviorDossierModal } from "./AdminUserBehaviorTab";
 import AdminSupportTab from "./AdminSupportTab";
@@ -33,6 +34,10 @@ const ADMIN_TAB_META = {
   behavior: { section: "Analytics", title: "Behavior & AI Intelligence" },
   stories: { section: "Analytics", title: "Story Intelligence" },
   downloads: { section: "Analytics", title: "Download Audit" },
+  engagement_likes: { section: "Engagement Telemetry", title: "Video Likes Intelligence" },
+  engagement_comments: { section: "Engagement Telemetry", title: "Comments & Conversation Intelligence" },
+  engagement_saves: { section: "Engagement Telemetry", title: "Bookmark Saves Intelligence" },
+  engagement_follows: { section: "Engagement Telemetry", title: "Creator Follows & Funnel Intelligence" },
   creators: { section: "Operations", title: "Creators & CRM" },
   userbots: { section: "Operations", title: "Autonomous Userbots" },
   tasks: { section: "Operations", title: "Engine Tasks" },
@@ -1470,6 +1475,17 @@ export default function AdminDashboard({ user, onLogout }) {
           border-color: ${CF.borderStrong} !important;
         }
 
+        .admin-engagement-card {
+          cursor: pointer;
+          transition: border-color 0.2s ${CF.ease}, background 0.2s ${CF.ease}, transform 0.2s ${CF.ease};
+        }
+
+        .admin-engagement-card:hover {
+          border-color: ${CF.accentBorder} !important;
+          background: rgba(120, 178, 224, 0.06) !important;
+          transform: translateY(-1px);
+        }
+
         .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: ${CF.textPrimary}; cursor: pointer; padding: 6px; border-radius: 50%; }
         .mobile-overlay { display: none; pointer-events: none; }
         
@@ -1600,6 +1616,38 @@ export default function AdminDashboard({ user, onLogout }) {
                   label="Download Audit"
                   badge={overview.today_downloads > 0 ? `${overview.today_downloads} Today` : null}
                   count={overview.total_downloads}
+                />
+                <SidebarBtn
+                  active={activeTab === "engagement_likes" && !searchQuery}
+                  onClick={() => handleTabSwitch("engagement_likes")}
+                  icon={<Heart size={15} />}
+                  label="Video Likes"
+                  badge={overview.likes_24h > 0 ? `+${overview.likes_24h}` : null}
+                  count={overview.total_likes}
+                />
+                <SidebarBtn
+                  active={activeTab === "engagement_comments" && !searchQuery}
+                  onClick={() => handleTabSwitch("engagement_comments")}
+                  icon={<MessageSquare size={15} />}
+                  label="Comments"
+                  badge={overview.comments_24h > 0 ? `+${overview.comments_24h}` : null}
+                  count={overview.total_comments}
+                />
+                <SidebarBtn
+                  active={activeTab === "engagement_saves" && !searchQuery}
+                  onClick={() => handleTabSwitch("engagement_saves")}
+                  icon={<Star size={15} />}
+                  label="Bookmark Saves"
+                  badge={overview.saves_24h > 0 ? `+${overview.saves_24h}` : null}
+                  count={overview.total_saves}
+                />
+                <SidebarBtn
+                  active={activeTab === "engagement_follows" && !searchQuery}
+                  onClick={() => handleTabSwitch("engagement_follows")}
+                  icon={<Users size={15} />}
+                  label="Creator Follows"
+                  badge={overview.follows_24h > 0 ? `+${overview.follows_24h}` : null}
+                  count={overview.total_follows}
                 />
               </div>
             </div>
@@ -2126,14 +2174,41 @@ export default function AdminDashboard({ user, onLogout }) {
 
                       {/* Engagement Ratios */}
                       <div>
-                        <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "600", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                          Platform Engagement Telemetry
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+                          <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                            Platform Engagement Telemetry
+                          </div>
+                          <span style={{ fontSize: "10.5px", color: CF.accent, fontFamily: CF.mono }}>Click metric to inspect</span>
                         </div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "8px" }}>
-                          <EngagementCard title="Video Likes" count={overview.total_likes || 0} icon={<Heart size={13} color={CF.textMuted} />} />
-                          <EngagementCard title="Comments" count={overview.total_comments || 0} icon={<Activity size={13} color={CF.textMuted} />} />
-                          <EngagementCard title="Bookmark Saves" count={overview.total_saves || 0} icon={<Star size={13} color={CF.textMuted} />} />
-                          <EngagementCard title="Creator Follows" count={overview.total_follows || 0} icon={<Users size={13} color={CF.textMuted} />} />
+                          <EngagementCard
+                            title="Video Likes"
+                            count={overview.total_likes || 0}
+                            delta24h={overview.likes_24h}
+                            icon={<Heart size={13} color="#fb7185" />}
+                            onClick={() => handleTabSwitch("engagement_likes")}
+                          />
+                          <EngagementCard
+                            title="Comments"
+                            count={overview.total_comments || 0}
+                            delta24h={overview.comments_24h}
+                            icon={<MessageSquare size={13} color={CF.accent} />}
+                            onClick={() => handleTabSwitch("engagement_comments")}
+                          />
+                          <EngagementCard
+                            title="Bookmark Saves"
+                            count={overview.total_saves || 0}
+                            delta24h={overview.saves_24h}
+                            icon={<Star size={13} color="#fbbf24" />}
+                            onClick={() => handleTabSwitch("engagement_saves")}
+                          />
+                          <EngagementCard
+                            title="Creator Follows"
+                            count={overview.total_follows || 0}
+                            delta24h={overview.follows_24h}
+                            icon={<Users size={13} color="#4ade80" />}
+                            onClick={() => handleTabSwitch("engagement_follows")}
+                          />
                         </div>
 
                         <div
@@ -3034,6 +3109,17 @@ export default function AdminDashboard({ user, onLogout }) {
               {/* 🟢 DOWNLOAD INTELLIGENCE & AUDIT TAB */}
               {activeTab === "downloads" && (
                 <AdminDownloadsTab overviewStats={overview} onOpenExport={openExportModal} />
+              )}
+
+              {/* 🟢 PLATFORM ENGAGEMENT INTELLIGENCE DRILL-DOWNS */}
+              {activeTab.startsWith("engagement_") && (
+                <AdminEngagementTab
+                  type={activeTab.replace("engagement_", "")}
+                  onSelectType={(nextTab) => handleTabSwitch(nextTab)}
+                  onBackToOverview={() => handleTabSwitch("overview")}
+                  onInspectUser={(uid) => setInspectBehaviorUserId(uid)}
+                  onOpenExport={openExportModal}
+                />
               )}
 
               {/* 🟢 CREATOR 18+ KYC VERIFICATION QUEUE TAB */}
@@ -4916,13 +5002,48 @@ const StorageRow = ({ name, count, total, color }) => {
   );
 };
 
-const EngagementCard = ({ title, count, icon }) => (
-  <div className="admin-calm-card" style={{ background: CF.bgElevated, border: `1px solid ${CF.borderSubtle}`, borderRadius: "12px", padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-    <div>
-      <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500" }}>{title}</div>
-      <div style={{ fontSize: "15px", fontWeight: "600", color: CF.textPrimary, marginTop: "2px", fontFamily: CF.mono, fontVariantNumeric: "tabular-nums" }}>{count.toLocaleString()}</div>
+const EngagementCard = ({ title, count, delta24h, icon, onClick }) => (
+  <div
+    role={onClick ? "button" : undefined}
+    tabIndex={onClick ? 0 : undefined}
+    onClick={onClick}
+    onKeyDown={(e) => {
+      if (onClick && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        onClick();
+      }
+    }}
+    title={onClick ? `Open ${title} intelligence & breakdown` : undefined}
+    className={onClick ? "admin-calm-card admin-engagement-card" : "admin-calm-card"}
+    style={{
+      background: CF.bgElevated,
+      border: `1px solid ${CF.borderSubtle}`,
+      borderRadius: "12px",
+      padding: "12px 14px",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "8px",
+      textAlign: "left"
+    }}
+  >
+    <div style={{ minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+        <span style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "500" }}>{title}</span>
+        {Number(delta24h || 0) > 0 && (
+          <span style={{ fontSize: "10px", fontFamily: CF.mono, color: CF.success, fontWeight: "600" }}>
+            +{Number(delta24h).toLocaleString()}
+          </span>
+        )}
+      </div>
+      <div style={{ fontSize: "15px", fontWeight: "600", color: CF.textPrimary, marginTop: "2px", fontFamily: CF.mono, fontVariantNumeric: "tabular-nums" }}>
+        {Number(count || 0).toLocaleString()}
+      </div>
     </div>
-    {icon}
+    <div style={{ display: "flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
+      {icon}
+      {onClick && <ArrowUpRight size={12} color={CF.textMuted} />}
+    </div>
   </div>
 );
 

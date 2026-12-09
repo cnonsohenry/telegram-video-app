@@ -279,6 +279,93 @@ export const EXPORT_DATASETS = {
       { key: "downloaded_at", label: "Downloaded At", core: true }
     ]
   },
+  engagement_likes: {
+    id: "engagement_likes",
+    label: "Video Likes Intelligence",
+    shortLabel: "Video Likes",
+    description: "Chronological video likes with human/bot attribution, geography, devices, and creator mapping.",
+    dateKey: "created_at",
+    dateLabel: "Liked At",
+    columns: [
+      { key: "event_id", label: "Like ID", core: true },
+      { key: "created_at", label: "Liked At", core: true },
+      { key: "actor_username", label: "User Handle", core: true },
+      { key: "is_userbot", label: "Userbot", core: true },
+      { key: "is_vip_actor", label: "VIP Actor", core: true },
+      { key: "actor_country", label: "Country", core: true },
+      { key: "actor_device", label: "Device", core: false },
+      { key: "message_id", label: "Video ID", core: true },
+      { key: "category", label: "Category", core: true },
+      { key: "video_caption", label: "Video Caption", core: false },
+      { key: "video_views", label: "Video Views", core: false },
+      { key: "creator_username", label: "Creator Handle", core: true }
+    ]
+  },
+  engagement_comments: {
+    id: "engagement_comments",
+    label: "Comments & Threads Intelligence",
+    shortLabel: "Comments",
+    description: "Chronological user comments, reply thread flags, attribution, and moderation telemetry.",
+    dateKey: "created_at",
+    dateLabel: "Posted At",
+    columns: [
+      { key: "event_id", label: "Comment ID", core: true },
+      { key: "created_at", label: "Posted At", core: true },
+      { key: "actor_username", label: "User Handle", core: true },
+      { key: "is_userbot", label: "Userbot", core: true },
+      { key: "is_vip_actor", label: "VIP Actor", core: false },
+      { key: "actor_country", label: "Country", core: false },
+      { key: "actor_device", label: "Device", core: false },
+      { key: "comment_content", label: "Comment", core: true },
+      { key: "is_reply", label: "Is Reply", core: true },
+      { key: "message_id", label: "Video ID", core: true },
+      { key: "category", label: "Category", core: true },
+      { key: "creator_username", label: "Creator Handle", core: true }
+    ]
+  },
+  engagement_saves: {
+    id: "engagement_saves",
+    label: "Bookmark Saves Intelligence",
+    shortLabel: "Bookmark Saves",
+    description: "High-intent bookmark saves across VIP and public categories with creator and user metadata.",
+    dateKey: "created_at",
+    dateLabel: "Saved At",
+    columns: [
+      { key: "event_id", label: "Save ID", core: true },
+      { key: "created_at", label: "Saved At", core: true },
+      { key: "actor_username", label: "User Handle", core: true },
+      { key: "is_userbot", label: "Userbot", core: true },
+      { key: "is_vip_actor", label: "VIP Actor", core: true },
+      { key: "actor_country", label: "Country", core: true },
+      { key: "actor_device", label: "Device", core: false },
+      { key: "message_id", label: "Video ID", core: true },
+      { key: "category", label: "Category", core: true },
+      { key: "video_caption", label: "Video Caption", core: false },
+      { key: "video_views", label: "Video Views", core: false },
+      { key: "creator_username", label: "Creator Handle", core: true }
+    ]
+  },
+  engagement_follows: {
+    id: "engagement_follows",
+    label: "Creator Follows & Funnel Intelligence",
+    shortLabel: "Creator Follows",
+    description: "Follower relationships, organic vs automated network graph, and VIP subscription conversion flags.",
+    dateKey: "created_at",
+    dateLabel: "Followed At",
+    columns: [
+      { key: "event_id", label: "Follow ID", core: true },
+      { key: "created_at", label: "Followed At", core: true },
+      { key: "follower_username", label: "Follower Handle", core: true },
+      { key: "is_userbot", label: "Userbot", core: true },
+      { key: "is_vip_follower", label: "VIP Follower", core: true },
+      { key: "follower_country", label: "Country", core: true },
+      { key: "follower_device", label: "Device", core: false },
+      { key: "creator_username", label: "Creator Handle", core: true },
+      { key: "creator_category", label: "Creator Category", core: true },
+      { key: "creator_is_managed", label: "Telegram Managed", core: false },
+      { key: "subscribed_vip", label: "Converted VIP Sub", core: true }
+    ]
+  },
   userbots: {
     id: "userbots",
     label: "Userbots Fleet Directory",

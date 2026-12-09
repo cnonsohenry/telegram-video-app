@@ -10,6 +10,7 @@ import { createNotification } from "./notifications.js";
 import { syncTelegramCreatorProfile } from "./telegramCreatorSync.js";
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { getBehaviorExportRows } from "./behaviorAnalytics.js";
+import { fetchEngagementAnalytics, fetchEngagementExportRows, ENGAGEMENT_SPECS } from "./adminEngagement.js";
 import { STARS_PER_USD } from "./stars.js";
 import axios from "axios";
 import {
@@ -537,9 +538,13 @@ async function fetchAdminStatsData() {
     pool.query(`
       SELECT 
         (SELECT COUNT(*) FROM likes) as likes,
+        (SELECT COUNT(*) FROM likes WHERE created_at >= NOW() - INTERVAL '24 hours') as likes_24h,
         (SELECT COUNT(*) FROM comments) as comments,
+        (SELECT COUNT(*) FROM comments WHERE created_at >= NOW() - INTERVAL '24 hours') as comments_24h,
         (SELECT COUNT(*) FROM saves) as saves,
+        (SELECT COUNT(*) FROM saves WHERE created_at >= NOW() - INTERVAL '24 hours') as saves_24h,
         (SELECT COUNT(*) FROM creator_follows) as follows,
+        (SELECT COUNT(*) FROM creator_follows WHERE created_at >= NOW() - INTERVAL '24 hours') as follows_24h,
         (SELECT COUNT(*) FROM video_downloads) as downloads,
         (SELECT COUNT(*) FROM video_downloads WHERE downloaded_at >= NOW() - INTERVAL '24 hours') as today_downloads
     `),
@@ -733,9 +738,13 @@ async function fetchAdminStatsData() {
       total_downloads: parseInt(engagementInfo.downloads || 0),
       today_downloads: parseInt(engagementInfo.today_downloads || 0),
       total_likes: parseInt(engagementInfo.likes || 0),
+      likes_24h: parseInt(engagementInfo.likes_24h || 0),
       total_comments: parseInt(engagementInfo.comments || 0),
+      comments_24h: parseInt(engagementInfo.comments_24h || 0),
       total_saves: parseInt(engagementInfo.saves || 0),
+      saves_24h: parseInt(engagementInfo.saves_24h || 0),
       total_follows: parseInt(engagementInfo.follows || 0),
+      follows_24h: parseInt(engagementInfo.follows_24h || 0),
       total_stories: parseInt(storiesInfo.total_stories || 0),
       active_stories: parseInt(storiesInfo.active_stories || 0),
       active_story_creators: parseInt(storiesInfo.active_creators || 0),
@@ -3406,6 +3415,61 @@ const EXPORT_SCHEMAS = {
     { key: "is_watermarked", label: "Watermarked" },
     { key: "downloaded_at", label: "Downloaded At" }
   ],
+  engagement_likes: [
+    { key: "event_id", label: "Like ID" },
+    { key: "created_at", label: "Liked At" },
+    { key: "actor_username", label: "User Handle" },
+    { key: "is_userbot", label: "Userbot" },
+    { key: "is_vip_actor", label: "VIP Actor" },
+    { key: "actor_country", label: "Country" },
+    { key: "actor_device", label: "Device" },
+    { key: "message_id", label: "Video ID" },
+    { key: "category", label: "Category" },
+    { key: "video_caption", label: "Video Caption" },
+    { key: "video_views", label: "Video Views" },
+    { key: "creator_username", label: "Creator Handle" }
+  ],
+  engagement_comments: [
+    { key: "event_id", label: "Comment ID" },
+    { key: "created_at", label: "Posted At" },
+    { key: "actor_username", label: "User Handle" },
+    { key: "is_userbot", label: "Userbot" },
+    { key: "is_vip_actor", label: "VIP Actor" },
+    { key: "actor_country", label: "Country" },
+    { key: "actor_device", label: "Device" },
+    { key: "comment_content", label: "Comment" },
+    { key: "is_reply", label: "Is Reply" },
+    { key: "message_id", label: "Video ID" },
+    { key: "category", label: "Category" },
+    { key: "creator_username", label: "Creator Handle" }
+  ],
+  engagement_saves: [
+    { key: "event_id", label: "Save ID" },
+    { key: "created_at", label: "Saved At" },
+    { key: "actor_username", label: "User Handle" },
+    { key: "is_userbot", label: "Userbot" },
+    { key: "is_vip_actor", label: "VIP Actor" },
+    { key: "actor_country", label: "Country" },
+    { key: "actor_device", label: "Device" },
+    { key: "message_id", label: "Video ID" },
+    { key: "category", label: "Category" },
+    { key: "video_caption", label: "Video Caption" },
+    { key: "video_views", label: "Video Views" },
+    { key: "creator_username", label: "Creator Handle" }
+  ],
+  engagement_follows: [
+    { key: "event_id", label: "Follow ID" },
+    { key: "created_at", label: "Followed At" },
+    { key: "follower_username", label: "Follower Handle" },
+    { key: "is_userbot", label: "Userbot" },
+    { key: "is_vip_follower", label: "VIP Follower" },
+    { key: "follower_country", label: "Country" },
+    { key: "follower_device", label: "Device" },
+    { key: "creator_username", label: "Creator Handle" },
+    { key: "creator_category", label: "Creator Category" },
+    { key: "creator_is_managed", label: "Telegram Managed" },
+    { key: "subscribed_vip", label: "Converted VIP Sub" }
+  ],
   userbots: [
     { key: "id", label: "Userbot ID" },
     { key: "username", label: "Handle" },
@@ -4111,6 +4175,20 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
     };
   }
 
+  if (dataset === "engagement_likes" || dataset === "engagement_comments" || dataset === "engagement_saves" || dataset === "engagement_follows") {
+    const typeKey = dataset.replace("engagement_", "");
+    const rows = await fetchEngagementExportRows(pool, typeKey, query, safeLimit);
+    return {
+      title: `${ENGAGEMENT_SPECS[typeKey].label} Intelligence Stream`,
+      sheets: [{
+        name: ENGAGEMENT_SPECS[typeKey].label,
+        columns: filterExportColumns(EXPORT_SCHEMAS[dataset], colsParam),
+        rows
+      }],
+      timeWindow
+    };
+  }
+
   if (dataset === "behavior_events" || dataset === "user_sessions" || dataset === "ai_reports") {
     const rows = await getBehaviorExportRows({
       dataset,
@@ -4308,6 +4386,44 @@ async function forwardEngineTaskProxy(req, res, { method = "GET", enginePath, pa
 router.get("/engine-tasks", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "GET", enginePath: "/api/admin-tasks/overview" })
 );
+
+// ==========================================
+// 🟢 PLATFORM ENGAGEMENT INTELLIGENCE DRILL-DOWNS
+// ==========================================
+router.get("/engagement/:type", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const data = await fetchEngagementAnalytics(pool, req.params.type, req.query);
+    return res.json(data);
+  } catch (err) {
+    console.error(`[ADMIN ENGAGEMENT ${req.params.type}] ERROR:`, err);
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to load engagement analytics" });
+  }
+});
+
+router.delete("/engagement/comments/:id", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const commentId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(commentId) || commentId <= 0) {
+      return res.status(400).json({ error: "Invalid comment ID" });
+    }
+    const delRes = await pool.query("DELETE FROM comments WHERE id = $1 RETURNING id, message_id", [commentId]);
+    if (delRes.rows.length === 0) {
+      return res.status(404).json({ error: "Comment not found" });
+    }
+    const msgId = delRes.rows[0].message_id;
+    if (msgId) {
+      await pool.query(
+        "UPDATE videos SET comments_count = (SELECT COUNT(*)::bigint FROM comments WHERE message_id = $1) WHERE message_id = $1",
+        [msgId]
+      );
+    }
+    return res.json({ success: true, deletedId: commentId });
+  } catch (err) {
+    console.error("[ADMIN DELETE COMMENT ERROR]:", err);
+    return res.status(500).json({ error: "Failed to delete comment" });
+  }
+});
 
 router.get("/engine-tasks/logs", authenticateToken, isAdmin, (req, res) => {
   const { task, level, search, lines } = req.query;

@@ -589,7 +589,14 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_noncomm_views ON videos (views DESC) WHERE is_community IS NOT TRUE`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_videos_message_id ON videos (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_likes_user_recent ON likes (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_likes_created_at ON likes (created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_likes_message_id ON likes (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_saves_user_recent ON saves (user_id, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_saves_created_at ON saves (created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_saves_message_id ON saves (message_id)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_comments_created_at ON comments (created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_creator_follows_created_at ON creator_follows (created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_video_downloads_user_msg ON video_downloads (user_id, video_message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_user_created ON reposts (user_id, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_message_id ON reposts (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_active_expires ON creator_stories (expires_at) WHERE is_active = TRUE`);
