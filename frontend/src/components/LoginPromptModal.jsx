@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
 import { AtelierCrest } from "./AtelierIdentity";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function LoginPromptModal({ isOpen, action = "continue", onClose, onLogin }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "loginPrompt");
@@ -164,7 +165,15 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
         <button 
           type="button"
           className="nhm-tactile"
-          onClick={handleSafeClose}
+          onClick={() => {
+            trackEvent("login_prompt_dismiss", {
+              event_category: "auth",
+              target_type: "auth",
+              target_id: action,
+              dedupMs: 1000,
+            });
+            handleSafeClose();
+          }}
           style={closeBtnStyle}
           aria-label="Close"
           onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
@@ -204,6 +213,12 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
             type="button" 
             className="nhm-tactile"
             onClick={() => {
+              trackEvent("login_prompt_cta", {
+                event_category: "auth",
+                target_type: "auth",
+                target_id: "signup",
+                metadata: { action },
+              });
               if (typeof handleSafeClose?.transition === "function") {
                 handleSafeClose.transition("authModal");
               }
@@ -220,6 +235,12 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
             type="button"
             className="nhm-tactile"
             onClick={() => {
+              trackEvent("login_prompt_cta", {
+                event_category: "auth",
+                target_type: "auth",
+                target_id: "login",
+                metadata: { action },
+              });
               if (typeof handleSafeClose?.transition === "function") {
                 handleSafeClose.transition("authModal");
               }

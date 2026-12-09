@@ -29,6 +29,7 @@ import KycMediaImage from "./KycMediaImage";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import MediaPickerSheet from "./MediaPickerSheet";
+import { trackEvent } from "../utils/behaviorTracker";
 
 const COUNTRY_PRESETS = ["Nigeria", "Ghana", "United Kingdom", "United States", "South Africa"];
 
@@ -67,6 +68,16 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
     const onResize = () => setIsDesktop(window.innerWidth > 1024);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    trackEvent("creator_setup_open", {
+      event_category: "creator",
+      target_type: "creator_onboarding",
+      target_id: `step_${step}`,
+      value_num: step,
+      dedupMs: 2500,
+    });
   }, []);
 
   // Verification State
@@ -276,6 +287,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
       setResendCooldown(60);
       setSuccessMsg(data.message || `6-digit code sent to ${cleanEmail}`);
     } catch (err) {
+      trackEvent("otp_send_failed", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: "creator_setup",
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setOtpLoading(false);
@@ -315,6 +332,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
         setStep(kycStatus === "verified" ? 3 : 2);
       }, 600);
     } catch (err) {
+      trackEvent("otp_verify_failed", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: "creator_setup",
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setOtpLoading(false);
@@ -361,6 +384,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
         setCustomBanner(data.url);
       }
     } catch (err) {
+      trackEvent("creator_kyc_error", {
+        event_category: "creator",
+        target_type: "kyc",
+        target_id: `upload_${targetField}`,
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setUploadingField(null);
@@ -382,6 +411,11 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
       return;
     }
     if (dobAgeStatus === "minor") {
+      trackEvent("creator_kyc_error", {
+        event_category: "creator",
+        target_type: "kyc",
+        target_id: "underage",
+      });
       setError("You must be at least 18 years old to verify as a Creator.");
       return;
     }
@@ -426,6 +460,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
       if (!res.ok) throw new Error(data.error || "Identity KYC submission failed");
 
       const nextStatus = data.user?.kyc_status || data.status || "pending";
+      trackEvent("creator_kyc_submit", {
+        event_category: "creator",
+        target_type: "kyc",
+        target_id: nextStatus,
+        metadata: { country: country.trim(), document_type: documentType },
+      });
       setKycStatus(nextStatus);
       setKycRejectionReason("");
       setKycSubmittedAt(data.kyc?.updated_at || data.kyc?.submitted_at || new Date().toISOString());
@@ -447,6 +487,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
         setSuccessMsg("");
       }
     } catch (err) {
+      trackEvent("creator_kyc_error", {
+        event_category: "creator",
+        target_type: "kyc",
+        target_id: "submit_failed",
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setKycSubmitting(false);
@@ -511,6 +557,12 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
       setSuccessMsg("");
       setStep(4);
     } catch (err) {
+      trackEvent("creator_kyc_error", {
+        event_category: "creator",
+        target_type: "kyc",
+        target_id: "upgrade_failed",
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setIsLoading(false);

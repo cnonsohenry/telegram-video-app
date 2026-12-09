@@ -8,6 +8,7 @@ import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function EmailVerificationModal({
   isOpen,
@@ -39,6 +40,29 @@ export default function EmailVerificationModal({
   }, []);
 
   const wasOpenRef = useRef(false);
+  const isVerifiedRef = useRef(false);
+  const otpSentRef = useRef(false);
+  isVerifiedRef.current = isVerified;
+  otpSentRef.current = otpSent;
+
+  useEffect(() => {
+    if (isOpen) {
+      trackEvent("otp_modal_open", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: reason,
+        metadata: { has_email: Boolean(initialEmail || currentUser?.email) },
+        dedupMs: 2000,
+      });
+    } else if (wasOpenRef.current && !isVerifiedRef.current) {
+      trackEvent("otp_modal_abandon", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: reason,
+        metadata: { otp_sent: otpSentRef.current },
+      });
+    }
+  }, [isOpen, reason, initialEmail, currentUser?.email]);
 
   // Initialize email from props/currentUser or restore active pending session
   useEffect(() => {
@@ -219,6 +243,12 @@ export default function EmailVerificationModal({
       setIsEditingEmail(false);
       setResendCooldown(60);
       setSuccessMsg(`We sent a 6-digit code to ${cleanEmail}`);
+      trackEvent("otp_code_sent", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: reason,
+        metadata: { is_resend: otpSent },
+      });
 
       // Persist active pending verification to survive tab switching & background sleeping
       try {
@@ -230,6 +260,12 @@ export default function EmailVerificationModal({
         }));
       } catch (e) {}
     } catch (err) {
+      trackEvent("otp_send_failed", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: reason,
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setLoading(false);
@@ -288,6 +324,12 @@ export default function EmailVerificationModal({
         handleSafeClose();
       }, 700);
     } catch (err) {
+      trackEvent("otp_verify_failed", {
+        event_category: "auth",
+        target_type: "otp",
+        target_id: reason,
+        metadata: { message: err.message },
+      });
       setError(err.message);
     } finally {
       setLoading(false);

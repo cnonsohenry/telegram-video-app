@@ -23,6 +23,7 @@ import { showToast, promptLogin, promptEmailVerification } from "../utils/toast"
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function PremiumUnlockModal({
   video,
@@ -51,6 +52,29 @@ export default function PremiumUnlockModal({
   const [unlocking, setUnlocking] = useState(false);
   const [showTopup, setShowTopup] = useState(false);
   const [error, setError] = useState("");
+  const unlockedRef = useRef(false);
+  const videoMsgIdRef = useRef(String(video?.message_id || video?.id || ""));
+  videoMsgIdRef.current = String(video?.message_id || video?.id || "");
+
+  useEffect(() => {
+    if (!video) return;
+    trackEvent("ppv_modal_open", {
+      event_category: "monetization",
+      target_type: "video",
+      target_id: String(video.message_id || video.id || ""),
+      value_num: getPremiumVideoUnlockStars(video),
+      dedupMs: 2500,
+    });
+    return () => {
+      if (!unlockedRef.current && videoMsgIdRef.current) {
+        trackEvent("checkout_abandon", {
+          event_category: "monetization",
+          target_type: "ppv",
+          target_id: videoMsgIdRef.current,
+        });
+      }
+    };
+  }, [video?.message_id, video?.id]);
 
   useEffect(() => {
     if (!video) return;
@@ -132,6 +156,13 @@ export default function PremiumUnlockModal({
   const isAlbum = Boolean(video.is_group && Number(video.group_count || 1) > 1);
 
   const handleUnlockVideo = async () => {
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "ppv",
+      target_id: String(video.message_id || video.id),
+      value_num: unlockStars,
+      metadata: { can_afford: canAfford, balance },
+    });
     if (!canAfford) {
       setShowTopup(true);
       return;
@@ -183,11 +214,18 @@ export default function PremiumUnlockModal({
       };
 
       handleSafeClose.transition("videoPlayer");
+      unlockedRef.current = true;
       onClose?.();
       if (onUnlocked) {
         onUnlocked(unlockedVideo);
       }
     } catch (err) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "ppv",
+        target_id: String(video?.message_id || video?.id || ""),
+        metadata: { message: err.message },
+      });
       setError(err.message || "Failed to unlock video");
     } finally {
       setUnlocking(false);

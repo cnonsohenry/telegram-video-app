@@ -11,6 +11,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export function CreatorGiftModal({ creator, onClose, onTipSuccess, onSuccess, zIndex = 1000080 }) {
   const handleSafeClose = useModalHistory(true, onClose, "creatorGift");
@@ -42,6 +43,28 @@ export function CreatorGiftModal({ creator, onClose, onTipSuccess, onSuccess, zI
   const [sentResult, setSentResult] = useState(null);
   const [error, setError] = useState("");
   const [showTopup, setShowTopup] = useState(false);
+  const sentRef = useRef(false);
+  const creatorHandleRef = useRef(creator?.username || "");
+  sentRef.current = Boolean(sentResult);
+  creatorHandleRef.current = creator?.username || "";
+
+  useEffect(() => {
+    trackEvent("tip_modal_open", {
+      event_category: "monetization",
+      target_type: "creator_gift",
+      target_id: creator?.username || "creator",
+      dedupMs: 2500,
+    });
+    return () => {
+      if (!sentRef.current) {
+        trackEvent("checkout_abandon", {
+          event_category: "monetization",
+          target_type: "creator_gift",
+          target_id: creatorHandleRef.current || "creator",
+        });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -83,6 +106,13 @@ export function CreatorGiftModal({ creator, onClose, onTipSuccess, onSuccess, zI
   const canAfford = balance >= totalStars;
 
   const handleSendGift = async () => {
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "creator_gift",
+      target_id: creator?.username || "creator",
+      value_num: totalStars,
+      metadata: { gift_id: selectedGift?.id, quantity, can_afford: canAfford, balance },
+    });
     if (!canAfford) {
       setShowTopup(true);
       return;
@@ -120,6 +150,12 @@ export function CreatorGiftModal({ creator, onClose, onTipSuccess, onSuccess, zI
       if (onTipSuccess) onTipSuccess(totalStars, data.gift);
       if (onSuccess) onSuccess(totalStars, data.gift);
     } catch (err) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "creator_gift",
+        target_id: creator?.username || "creator",
+        metadata: { message: err.message },
+      });
       setError(err.message || "Failed to send gift");
     } finally {
       setSending(false);

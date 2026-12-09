@@ -8,7 +8,7 @@ import {
 import { APP_CONFIG } from "../config";
 import { StarMark } from "./StarEmblems";
 import { showToast, openFeedbackSheet } from "../utils/toast";
-import { reportClientIssue } from "../utils/behaviorTracker";
+import { reportClientIssue, trackEvent } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
@@ -50,6 +50,8 @@ export default function CreatorUploadModal({
   const activeXhrRef = useRef(null);
   const audienceMenuRef = useRef(null);
   const thumbCapturePromiseRef = useRef(null);
+  const uploadStartedAtRef = useRef(0);
+  const uploadCompletedRef = useRef(false);
 
   useEffect(() => {
     setCurrentSubPrice(Number(user?.subscription_price || 0));
@@ -61,6 +63,12 @@ export default function CreatorUploadModal({
       setIsVip(defaultCategory === "premium");
       setShowAudienceMenu(false);
       setErrorMessage("");
+      trackEvent("creator_upload_open", {
+        event_category: "creator",
+        target_type: "video_upload",
+        target_id: defaultCategory || "community",
+        dedupMs: 2500,
+      });
     } else {
       setStoryMode(false);
       handleReset();
@@ -108,7 +116,16 @@ export default function CreatorUploadModal({
     if (activeXhrRef.current) {
       activeXhrRef.current.abort();
       activeXhrRef.current = null;
+      if (uploadStartedAtRef.current && !uploadCompletedRef.current) {
+        trackEvent("creator_upload_cancel", {
+          event_category: "creator",
+          target_type: "video_upload",
+          duration_ms: Math.max(0, Date.now() - uploadStartedAtRef.current),
+        });
+      }
     }
+    uploadStartedAtRef.current = 0;
+    uploadCompletedRef.current = false;
   };
 
   const handleFileSelect = (file) => {
@@ -174,6 +191,12 @@ export default function CreatorUploadModal({
       setErrorMessage("");
       setVideoFile(file);
       setThumbBlob(null);
+      trackEvent("creator_upload_file_selected", {
+        event_category: "creator",
+        target_type: "video_upload",
+        value_num: Math.max(1, Math.round(file.size / 1048576)),
+        duration_ms: Math.round(duration * 1000),
+      });
 
       // Asynchronously capture thumbnail in browser
       thumbCapturePromiseRef.current = captureVideoThumbnail(file)
@@ -260,6 +283,14 @@ export default function CreatorUploadModal({
     setErrorMessage("");
     setUploadStatus("uploading");
     setUploadProgress(0);
+    uploadStartedAtRef.current = Date.now();
+    uploadCompletedRef.current = false;
+    trackEvent("creator_upload_start", {
+      event_category: "creator",
+      target_type: "video_upload",
+      target_id: isVip ? "premium" : "community",
+      value_num: Math.max(1, Math.round(videoFile.size / 1048576)),
+    });
 
     const token = localStorage.getItem("token");
     if (!token) {
@@ -384,8 +415,16 @@ export default function CreatorUploadModal({
       }
 
       const completeData = await completeRes.json();
+      uploadCompletedRef.current = true;
       setUploadStatus("success");
       setUploadProgress(100);
+      trackEvent("creator_upload_complete", {
+        event_category: "creator",
+        target_type: "video_upload",
+        target_id: safeCategory || (isVip ? "premium" : "community"),
+        duration_ms: uploadStartedAtRef.current ? Math.max(0, Date.now() - uploadStartedAtRef.current) : 0,
+        value_num: Math.max(1, Math.round(videoFile.size / 1048576)),
+      });
 
       if (onSuccess) {
         onSuccess(completeData.video);
@@ -399,6 +438,16 @@ export default function CreatorUploadModal({
     } catch (err) {
       console.error("[DIRECT R2 UPLOAD ERROR]", err);
       const errMsg = err.message || "Failed to post video. Please try again.";
+      trackEvent("creator_upload_error", {
+        event_category: "creator",
+        target_type: "video_upload",
+        target_id: isVip ? "premium" : "community",
+        duration_ms: uploadStartedAtRef.current ? Math.max(0, Date.now() - uploadStartedAtRef.current) : 0,
+        metadata: {
+          message: errMsg.slice(0, 200),
+          is_validation: Boolean(err?.isUserValidation),
+        },
+      });
       if (!err?.isUserValidation) {
         reportClientIssue("upload_error", {
           component: "CreatorUploadModal",

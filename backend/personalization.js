@@ -132,8 +132,15 @@ export async function ensurePersonalizationSchema(pool) {
       viewer_id VARCHAR(80),
       query_text VARCHAR(120) NOT NULL,
       normalized_query VARCHAR(120) NOT NULL,
+      results_count INTEGER,
+      search_type VARCHAR(24),
       created_at TIMESTAMP DEFAULT NOW()
-    )
+    );
+    ALTER TABLE search_history ADD COLUMN IF NOT EXISTS results_count INTEGER;
+    ALTER TABLE search_history ADD COLUMN IF NOT EXISTS search_type VARCHAR(24);
+    CREATE INDEX IF NOT EXISTS idx_search_history_zero
+      ON search_history (created_at DESC)
+      WHERE results_count = 0;
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_search_history_user ON search_history(user_id, created_at DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_search_history_viewer ON search_history(viewer_id, created_at DESC)`);
@@ -956,19 +963,25 @@ export async function getLiveTrends(pool, viewer = null) {
   }
 }
 
-export function recordSearchQuery(pool, viewer, queryText) {
+export function recordSearchQuery(pool, viewer, queryText, { resultsCount = null, searchType = null } = {}) {
   if (!pool || !queryText) return;
   const cleaned = String(queryText).trim().slice(0, 120);
   if (cleaned.length < 2) return;
   const normalized = cleaned.replace(/^@/, "").toLowerCase().trim();
   if (!normalized) return;
 
+  const cleanCount =
+    resultsCount !== null && resultsCount !== undefined && Number.isFinite(Number(resultsCount))
+      ? Math.max(0, Math.round(Number(resultsCount)))
+      : null;
+  const cleanType = searchType ? String(searchType).trim().slice(0, 24) : null;
+
   setImmediate(async () => {
     try {
       await pool.query(
-        `INSERT INTO search_history (user_id, viewer_id, query_text, normalized_query)
-         VALUES ($1, $2, $3, $4)`,
-        [viewer?.userId || null, viewer?.viewerId || null, cleaned, normalized]
+        `INSERT INTO search_history (user_id, viewer_id, query_text, normalized_query, results_count, search_type)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [viewer?.userId || null, viewer?.viewerId || null, cleaned, normalized, cleanCount, cleanType]
       );
     } catch (_) {}
   });

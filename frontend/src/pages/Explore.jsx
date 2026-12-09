@@ -698,6 +698,18 @@ export default function Explore({
             ? communityFeed
             : forYouFeed;
     }
+    if (searchQuery.trim() && video?.message_id) {
+      trackEvent("search_result_click", {
+        event_category: "discovery",
+        target_type: "video",
+        target_id: String(video.message_id),
+        metadata: {
+          query: searchQuery.trim().slice(0, 120),
+          surface: "explore_search",
+          sub_tab: activeSubTabRef.current || "all",
+        },
+      });
+    }
     if (onVideoClick) onVideoClick(video, e);
   }, [onVideoClick, getScrollY, searchQuery, searchFeed, activeTab, followingFeed, communityFeed, forYouFeed]);
 
@@ -750,6 +762,15 @@ export default function Explore({
 
         forYouPageRef.current = targetPage;
         setForYouPage(targetPage);
+        if (isLoadMore && targetPage >= 2) {
+          trackEvent("feed_depth", {
+            event_category: "discovery",
+            target_type: "explore",
+            target_id: String(selectedCategory || "for_you"),
+            value_num: targetPage,
+            metadata: { mode: feedModeRef.current || "for_you" },
+          });
+        }
 
         if (isLoadMore) {
           setForYouFeed(prev => {
@@ -803,6 +824,14 @@ export default function Explore({
         setFollowingRequiresAuth(Boolean(data.requires_auth));
         setHasMoreFollowing(Boolean(data.hasMore));
         setFollowingPage(pageNum);
+        if (isLoadMore && pageNum >= 2) {
+          trackEvent("feed_depth", {
+            event_category: "discovery",
+            target_type: "explore_following",
+            target_id: "following",
+            value_num: pageNum,
+          });
+        }
 
         if (isLoadMore) {
           setFollowingFeed(prev => {
@@ -847,6 +876,14 @@ export default function Explore({
         setCommunityCount(total);
         setHasMoreCommunity(hasMore);
         setCommunityPage(pageNum);
+        if (isLoadMore && pageNum >= 2) {
+          trackEvent("feed_depth", {
+            event_category: "discovery",
+            target_type: "explore_community",
+            target_id: "community",
+            value_num: pageNum,
+          });
+        }
 
         if (isLoadMore) {
           setCommunityFeed(prev => {
@@ -1420,7 +1457,15 @@ export default function Explore({
             <div style={{ marginBottom: "8px" }}>
               <InstagramSuggestedCreators 
                 creators={searchCreators}
-                onCreatorClick={onCreatorClick}
+                onCreatorClick={(uname) => {
+                  trackEvent("search_result_click", {
+                    event_category: "discovery",
+                    target_type: "creator",
+                    target_id: String(uname || ""),
+                    metadata: { query: searchQuery.trim().slice(0, 120), surface: "explore_search" },
+                  });
+                  if (onCreatorClick) onCreatorClick(uname);
+                }}
                 onSeeAll={searchCreators.length > 3 ? () => {
                   setSearchSubTab("creators");
                   loadSearchFeed(1, false, "creators");

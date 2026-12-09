@@ -20,6 +20,7 @@ import NativeSelectSheet from "./NativeSelectSheet";
 import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
 import { normalizeUsernameInput } from "../utils/accountSecurity";
+import { trackEvent } from "../utils/behaviorTracker";
 
 const CREATOR_CATEGORIES = [
   "Model & Glamour",
@@ -260,14 +261,60 @@ export default function AuthForm({
       isSucceeded.current = true;
       onLoginSuccess(data.user, data.token);
     } catch (err) {
-      if (!isSucceeded.current) setError(err.message);
+      if (!isSucceeded.current) {
+        trackEvent("login_failed", {
+          event_category: "auth",
+          target_type: "auth",
+          target_id: "google",
+          metadata: { message: err.message },
+        });
+        setError(err.message);
+      }
     } finally {
       if (!isSucceeded.current) setIsLoading(false);
     }
   };
 
+  const latestViewRef = useRef(view);
+  const latestAccountTypeRef = useRef(accountType);
+  latestViewRef.current = view;
+  latestAccountTypeRef.current = accountType;
+
+  useEffect(() => {
+    if (view && view !== "welcome") {
+      trackEvent("auth_step_view", {
+        event_category: "auth",
+        target_type: "auth_step",
+        target_id: view,
+        metadata: { account_type: accountType },
+        dedupMs: 500,
+      });
+    }
+  }, [view, accountType]);
+
+  useEffect(() => {
+    return () => {
+      if (!isSucceeded.current) {
+        trackEvent("auth_modal_abandon", {
+          event_category: "auth",
+          target_type: "auth_step",
+          target_id: latestViewRef.current || "welcome",
+          metadata: { account_type: latestAccountTypeRef.current },
+        });
+      }
+    };
+  }, []);
+
   const navigateView = (nextView) => {
     setError("");
+    if (nextView === "role") {
+      trackEvent("signup_start", {
+        event_category: "auth",
+        target_type: "auth",
+        target_id: "role_select",
+        dedupMs: 2000,
+      });
+    }
     setView(nextView);
   };
 

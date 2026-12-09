@@ -12,6 +12,7 @@ import { showToast, promptLogin, promptEmailVerification } from "../utils/toast"
 import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function PaywallModal({ onClose, user, zIndex = 1000070 }) {
   const handleSafeClose = useModalHistory(true, onClose, "paywall");
@@ -33,6 +34,29 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070 }) {
   const [activatedPkg, setActivatedPkg] = useState(null);
   const [showTopup, setShowTopup] = useState(false);
   const [error, setError] = useState("");
+  const activatedRef = useRef(false);
+  const selectedPkgRef = useRef(selectedPkg);
+  activatedRef.current = Boolean(activatedPkg);
+  selectedPkgRef.current = selectedPkg;
+
+  useEffect(() => {
+    trackEvent("paywall_view", {
+      event_category: "monetization",
+      target_type: "vip",
+      target_id: selectedPkg?.id || "vip",
+      dedupMs: 2500,
+    });
+    return () => {
+      if (!activatedRef.current) {
+        trackEvent("paywall_abandon", {
+          event_category: "monetization",
+          target_type: "vip",
+          target_id: selectedPkgRef.current?.id || "vip",
+          metadata: { selected_stars: selectedPkgRef.current?.stars },
+        });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -69,6 +93,13 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070 }) {
 
   const handleActivateVip = async () => {
     if (!selectedPkg) return;
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "vip",
+      target_id: selectedPkg.id,
+      value_num: selectedPkg.stars,
+      metadata: { can_afford: canAfford, balance },
+    });
     if (!canAfford) {
       setShowTopup(true);
       return;
@@ -100,6 +131,12 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070 }) {
       window.dispatchEvent(new CustomEvent("refreshUser"));
       showToast("VIP Membership active. Ad-free access enabled.", "success");
     } catch (err) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "vip",
+        target_id: selectedPkg?.id,
+        metadata: { message: err.message },
+      });
       setError(err.message || "Failed to activate VIP");
     } finally {
       setActivating(false);

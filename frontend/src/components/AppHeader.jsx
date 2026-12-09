@@ -277,6 +277,18 @@ export default function AppHeader({
   const handleExecuteSearch = (video, e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
     dispatchPauseAllMedia({ reason: "searchSelectVideo" });
+    if (video?.message_id) {
+      trackEvent("search_result_click", {
+        event_category: "discovery",
+        target_type: "video",
+        target_id: String(video.message_id),
+        metadata: {
+          query: (searchTerm || "").trim().slice(0, 120),
+          surface: `header_search_${tab}`,
+          submitted: hasSubmittedSearch,
+        },
+      });
+    }
     saveSearchHistory(searchTerm);
     searchScrollPosRef.current = overlayContentRef.current?.scrollTop || 0;
     isSearchOpenRef.current = false;
@@ -289,11 +301,23 @@ export default function AppHeader({
   const handleCreatorClick = (creatorOrUname, e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
     dispatchPauseAllMedia({ reason: "searchSelectCreator" });
+    const uname = typeof creatorOrUname === 'string' ? creatorOrUname : creatorOrUname?.username;
+    if (searchTerm.trim() && uname) {
+      trackEvent("search_result_click", {
+        event_category: "discovery",
+        target_type: "creator",
+        target_id: String(uname),
+        metadata: {
+          query: searchTerm.trim().slice(0, 120),
+          surface: `header_search_${tab}`,
+          submitted: hasSubmittedSearch,
+        },
+      });
+    }
     saveSearchHistory(searchTerm);
     searchScrollPosRef.current = overlayContentRef.current?.scrollTop || 0;
     isSearchOpenRef.current = false;
     setIsSearchOpen(false);
-    const uname = typeof creatorOrUname === 'string' ? creatorOrUname : creatorOrUname?.username;
     if (onCreatorClick) {
       onCreatorClick(uname);
     } else {

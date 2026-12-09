@@ -209,17 +209,34 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
       }
     };
 
+    let adOpenedAt = 0;
     const handleAdOpened = () => {
+      adOpenedAt = Date.now();
       setIsAdShowing(true);
       const activeVid = getActiveVideo();
       if (activeVid && !activeVid.paused) {
         try { activeVid.pause(); } catch (_) {}
       }
       localStorage.setItem("last_ad_timestamp", Date.now().toString());
+      trackEvent("ad_trigger", {
+        event_category: "ads",
+        target_type: "story_interstitial",
+        target_id: String(zoneId),
+        dedupMs: 1500,
+      });
     };
 
     const handleAdClosed = () => {
       setIsAdShowing(false);
+      if (adOpenedAt > 0) {
+        trackEvent("ad_close", {
+          event_category: "ads",
+          target_type: "story_interstitial",
+          target_id: String(zoneId),
+          duration_ms: Math.max(0, Date.now() - adOpenedAt),
+        });
+        adOpenedAt = 0;
+      }
       const activeVid = getActiveVideo();
       if (activeVid) {
         safePlay(activeVid);

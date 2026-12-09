@@ -11,6 +11,7 @@ import { parseGiftMessagePayload, formatStars } from "../utils/stars";
 import { GiftEmblem, StarAmount } from "./StarEmblems";
 import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
+import { trackEvent } from "../utils/behaviorTracker";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import {
@@ -554,6 +555,8 @@ export default function MessagesModal({
     [userId]
   );
 
+  const blockedPaywallRef = useRef("");
+
   const fetchThread = useCallback(
     async (partnerUname, incremental = false) => {
       const token = localStorage.getItem("token");
@@ -596,6 +599,18 @@ export default function MessagesModal({
           setCanMessage(Boolean(data.can_message));
           setRequiresSub(Boolean(data.requires_subscription));
           setBlockReason(data.reason || "");
+          if (data.requires_subscription && !data.can_message) {
+            const pKey = String(partnerUname).toLowerCase();
+            if (blockedPaywallRef.current !== pKey) {
+              blockedPaywallRef.current = pKey;
+              trackEvent("dm_paywall_blocked", {
+                event_category: "social",
+                target_type: "creator",
+                target_id: partnerUname,
+                dedupMs: 5000,
+              });
+            }
+          }
 
           const incoming = Array.isArray(data.messages) ? data.messages : [];
           if (incremental) {
@@ -1879,6 +1894,12 @@ export default function MessagesModal({
                         ) : sharedPost ? (
                           <div
                             onClick={() => {
+                              trackEvent("dm_shared_post_click", {
+                                event_category: "social",
+                                target_type: "video",
+                                target_id: String(sharedPost.message_id),
+                                metadata: { creator: sharedPost.creator_username || "" },
+                              });
                               window.dispatchEvent(
                                 new CustomEvent("openSharedVideo", {
                                   detail: { message_id: sharedPost.message_id }
@@ -2205,6 +2226,11 @@ export default function MessagesModal({
                     <button
                       type="button"
                       onClick={() => {
+                        trackEvent("dm_paywall_unlock_click", {
+                          event_category: "social",
+                          target_type: "creator",
+                          target_id: partner?.username || "",
+                        });
                         onOpenCreator(partner.username, { autoSubscribe: true });
                       }}
                       style={{

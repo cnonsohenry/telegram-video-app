@@ -13,6 +13,7 @@ import { promptLogin, promptEmailVerification, showToast } from "../utils/toast"
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuccess, zIndex = 1000080 }) {
   const handleSafeClose = useModalHistory(true, onClose, "creatorSubscribe");
@@ -40,6 +41,29 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
   const [unlocked, setUnlocked] = useState(false);
   const [error, setError] = useState("");
   const [showTopup, setShowTopup] = useState(false);
+  const unlockedRef = useRef(false);
+  const creatorHandleRef = useRef(creator?.username || "");
+  unlockedRef.current = unlocked;
+  creatorHandleRef.current = creator?.username || "";
+
+  useEffect(() => {
+    trackEvent("subscribe_modal_open", {
+      event_category: "monetization",
+      target_type: "creator_sub",
+      target_id: creator?.username || "creator",
+      value_num: Number(creator?.subscription_price || 0),
+      dedupMs: 2500,
+    });
+    return () => {
+      if (!unlockedRef.current) {
+        trackEvent("checkout_abandon", {
+          event_category: "monetization",
+          target_type: "creator_sub",
+          target_id: creatorHandleRef.current || "creator",
+        });
+      }
+    };
+  }, []);
 
   const cleanHandle = String(creator?.username || "").toLowerCase().replace(/^@/, "").trim();
   const rawAvatarUrl = cleanHandle === "naijaxxx"
@@ -81,6 +105,13 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
   }, [onClose]);
 
   const handleConfirmSubscribe = async () => {
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "creator_sub",
+      target_id: creator?.username || "creator",
+      value_num: starPrice,
+      metadata: { can_afford: canAfford, balance },
+    });
     if (!canAfford) {
       setShowTopup(true);
       return;
@@ -112,6 +143,12 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
       showToast(`Membership active for @${creator?.username}.`, "success");
       if (onSubscribeSuccess) onSubscribeSuccess();
     } catch (err) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "creator_sub",
+        target_id: creator?.username || "creator",
+        metadata: { message: err.message },
+      });
       setError(err.message || "Failed to unlock VIP");
     } finally {
       setSubmitting(false);

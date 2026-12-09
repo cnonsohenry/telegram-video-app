@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { APP_CONFIG } from "../config";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 import { warmGalleryThumbnails, scheduleIdlePrefetch } from "../utils/galleryPrefetch";
+import { trackEvent } from "../utils/behaviorTracker";
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
 const MAX_FEED_CACHE_ENTRIES = 12;
@@ -195,6 +196,14 @@ export function useVideos(currentCategory, limit = 12, enabled = true) {
 
         setHasMore(nextHasMore);
         setPage(nextPageNum);
+        if (!isNew && targetPage >= 2) {
+          trackEvent("feed_depth", {
+            event_category: "discovery",
+            target_type: "home",
+            target_id: String(currentCategory || "home"),
+            value_num: targetPage,
+          });
+        }
 
         // Immediately warm decoded thumbnails for this batch and pre-buffer the next page
         warmGalleryThumbnails(data.videos, { limit: 24 });

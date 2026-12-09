@@ -39,6 +39,8 @@ const EVENT_CAT_TONE = {
   discovery: "neutral",
   social: "accent",
   auth: "warning",
+  ads: "warning",
+  creator: "accent",
   moderation: "danger",
   preference: "neutral",
   navigation: "neutral",
@@ -580,6 +582,7 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [focusArea, setFocusArea] = useState("comprehensive");
+  const [intelLens, setIntelLens] = useState("overview");
   const [eventCatFilter, setEventCatFilter] = useState("");
   const [streamSearch, setStreamSearch] = useState("");
 
@@ -674,6 +677,15 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
   );
 
   const summary = data?.summary || {};
+  const intel = data?.telemetry_intelligence || {};
+  const authFunnel = intel.auth_otp_funnel || {};
+  const moneyFunnel = intel.monetization_funnel || {};
+  const adStats = intel.ad_telemetry || {};
+  const discCtr = intel.discovery_ctr || {};
+  const perfQoe = intel.performance_cdn_qoe || {};
+  const vitals = perfQoe.web_vitals || {};
+  const dmMetrics = intel.dm_paywall_metrics || {};
+  const creatorPipe = intel.creator_pipeline || {};
   const funnel = data?.conversion_funnel || [];
   const funnelMax = Math.max(1, ...funnel.map((f) => Number(f.count || 0)));
   const maxHour = Math.max(1, ...(data?.hourly_heatmap || []).map((h) => Number(h.events || 0)));
@@ -839,6 +851,360 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
               <span>Open Issues &amp; Support</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Telemetry Lens Switcher + Blind-Spot Growth Pulse Strip */}
+      <div style={{
+        ...cfStyles.card,
+        padding: "12px 16px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            {[
+              { id: "overview", label: "Overview & AI" },
+              { id: "funnels_ads", label: "Auth, Money & Ads" },
+              { id: "discovery_perf", label: "CTR, Web Vitals, CDN, DMs & Creators" },
+            ].map((tabOpt) => (
+              <button
+                key={tabOpt.id}
+                type="button"
+                onClick={() => setIntelLens(tabOpt.id)}
+                style={cfSegmentBtnStyle(intelLens === tabOpt.id)}
+              >
+                {tabOpt.label}
+              </button>
+            ))}
+          </div>
+          <span style={{ fontSize: "11.5px", color: CF.textMuted, fontFamily: CF.mono }}>
+            8-pillar real-user telemetry · click any lens above to inspect
+          </span>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: "10px" }}>
+          {[
+            {
+              label: "Impression CTR",
+              val: discCtr.card_impressions > 0 ? `${discCtr.impression_ctr_pct ?? 0}%` : "Collecting",
+              sub: `${Number(discCtr.card_impressions || 0).toLocaleString()} imp -> ${Number(discCtr.video_opens || 0).toLocaleString()} opens`,
+              lens: "discovery_perf",
+            },
+            {
+              label: "Search CTR & Depth",
+              val: `${discCtr.search_ctr_pct ?? 0}%`,
+              sub: `${Number(discCtr.search_result_clicks || 0).toLocaleString()} clicks · max p.${discCtr.max_feed_page || 1}`,
+              lens: "discovery_perf",
+            },
+            {
+              label: "Ad-Blocker & Ads",
+              val: adStats.adblock_probes > 0 ? `${adStats.adblock_rate_pct ?? 0}%` : "Collecting",
+              sub: `${Number(adStats.ad_triggers || 0).toLocaleString()} ad triggers · ${Number(adStats.adblock_probes || 0).toLocaleString()} probes`,
+              lens: "funnels_ads",
+            },
+            {
+              label: "Auth -> OTP Verified",
+              val: `${Number(authFunnel.email_verified || 0).toLocaleString()}`,
+              sub: `${Number(authFunnel.signup_complete || 0).toLocaleString()} signups · ${Number(authFunnel.otp_send_failed || 0) + Number(authFunnel.otp_verify_failed || 0)} OTP errs`,
+              lens: "funnels_ads",
+            },
+            {
+              label: "Web Vitals (p75 LCP)",
+              val: vitals.p75_lcp_ms ? `${vitals.p75_lcp_ms}ms` : "Collecting",
+              sub: `INP: ${vitals.p75_inp_ms ? `${vitals.p75_inp_ms}ms` : "—"} · CLS: ${vitals.avg_cls ?? "—"}`,
+              lens: "discovery_perf",
+            },
+            {
+              label: "DM Paywall & Uploads",
+              val: `${Number(dmMetrics.dm_paywall_blocked || 0).toLocaleString()} blocks`,
+              sub: `${Number(dmMetrics.dm_paywall_unlock_click || 0).toLocaleString()} unlocks · ${creatorPipe.upload_success_rate_pct ?? 0}% upl OK`,
+              lens: "discovery_perf",
+            },
+          ].map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              onClick={() => setIntelLens(p.lens)}
+              style={{
+                ...cfStyles.cardMuted,
+                padding: "11px 13px",
+                textAlign: "left",
+                cursor: "pointer",
+                border: `1px solid ${intelLens === p.lens ? CF.accentBorder : CF.borderSubtle}`,
+              }}
+            >
+              <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "600" }}>{p.label}</div>
+              <div style={{ fontSize: "17px", fontWeight: "700", color: CF.textPrimary, fontFamily: CF.mono, marginTop: "3px" }}>
+                {p.val}
+              </div>
+              <div style={{ fontSize: "10.5px", color: CF.textSecondary, marginTop: "3px" }}>{p.sub}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* LENS: AUTH, MONETIZATION & ADS DEEP-DIVE */}
+      {intelLens === "funnels_ads" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))", gap: "14px" }}>
+          <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+            <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+              Auth &amp; OTP Drop-Off Funnel
+            </h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+              {[
+                ["Age Gate Shown -> Entered / Left", `${Number(authFunnel.age_gate_view || 0)} -> ${Number(authFunnel.age_gate_enter || 0)} / ${Number(authFunnel.age_gate_leave || 0)}`, "neutral"],
+                ["Login Prompts Shown", authFunnel.login_prompt_shown, "neutral"],
+                ["Prompt CTA Clicked (Signup / Login)", authFunnel.login_prompt_cta, "accent"],
+                ["Prompt Dismissed", authFunnel.login_prompt_dismiss, "neutral"],
+                ["Signup Role Selected (Step 1)", authFunnel.auth_step_role || authFunnel.signup_start, "accent"],
+                ["Email & Password Step (Step 2)", authFunnel.auth_step_credentials, "accent"],
+                ["Username Step (Step 3)", authFunnel.auth_step_identity, "accent"],
+                ["Auth Modal Abandoned", authFunnel.auth_modal_abandon, "warning"],
+                ["Signups Completed", authFunnel.signup_complete, "success"],
+                ["Logins Succeeded / Failed", `${Number(authFunnel.login_success || 0)} / ${Number(authFunnel.login_failed || 0)}`, "neutral"],
+                ["OTP Modal Opened -> Code Sent", `${Number(authFunnel.otp_modal_open || 0)} -> ${Number(authFunnel.otp_code_sent || 0)}`, "accent"],
+                ["OTP Send Fail / Verify Fail", `${Number(authFunnel.otp_send_failed || 0)} / ${Number(authFunnel.otp_verify_failed || 0)}`, "danger"],
+                ["OTP Abandoned", authFunnel.otp_modal_abandon, "warning"],
+                ["Emails Verified", authFunnel.email_verified, "success"],
+              ].map(([lbl, val, tone]) => (
+                <div key={lbl} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "6px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
+                  <span style={{ color: CF.textSecondary }}>{lbl}</span>
+                  <span style={{ ...cfBadgeStyle(tone), fontFamily: CF.mono }}>
+                    {typeof val === "number" ? val.toLocaleString() : (val || 0)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+            <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+              Monetization &amp; Checkout Abandonment
+            </h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+              {[
+                ["VIP Paywall Views", moneyFunnel.paywall_view, "neutral"],
+                ["VIP Paywall Abandoned", moneyFunnel.paywall_abandon, "warning"],
+                ["Stars Store Opens", moneyFunnel.star_store_open, "accent"],
+                ["Creator Subscribe Modal Opens", moneyFunnel.subscribe_modal_open, "accent"],
+                ["Tip / Gift Modal Opens", moneyFunnel.tip_modal_open, "accent"],
+                ["PPV Unlock Modal Opens", moneyFunnel.ppv_modal_open, "accent"],
+                ["Checkout Starts (Tap Pay)", moneyFunnel.checkout_start, "accent"],
+                ["Checkout Abandoned", moneyFunnel.checkout_abandon, "danger"],
+                ["Checkout / Spend Errors", moneyFunnel.checkout_error, "danger"],
+                ["VIP Checkouts Completed", moneyFunnel.checkout_complete, "success"],
+                ["Subscriptions Created", moneyFunnel.subscription_created, "success"],
+                ["PPV Video Unlocks", moneyFunnel.video_unlock, "success"],
+                ["Tips / Gifts Sent", moneyFunnel.tip_sent, "success"],
+              ].map(([lbl, val, tone]) => (
+                <div key={lbl} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "6px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
+                  <span style={{ color: CF.textSecondary }}>{lbl}</span>
+                  <span style={{ ...cfBadgeStyle(tone), fontFamily: CF.mono }}>
+                    {Number(val || 0).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+            <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+              Ad Yield, Latency &amp; Ad-Blocker Rate
+            </h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+              {[
+                ["Total Ad Triggers", adStats.ad_triggers, "accent"],
+                ["Smartlink Opens", adStats.smartlink_triggers, "neutral"],
+                ["Story Interstitials (5968872)", adStats.story_interstitial_shows, "accent"],
+                ["Story Ads Closed", adStats.ad_closes, "neutral"],
+                ["Avg Story Ad Dwell", adStats.avg_story_ad_ms ? `${adStats.avg_story_ad_ms} ms` : "—", "neutral"],
+                ["Ad Returns (Tab Back)", adStats.ad_returns, "success"],
+                ["Avg Ad Return Latency", adStats.avg_ad_return_ms ? `${adStats.avg_ad_return_ms} ms` : "—", "neutral"],
+                ["Non-Exempt Probes", adStats.adblock_probes, "neutral"],
+                ["Ad-Blocker Detected", `${Number(adStats.adblock_detected_count || 0).toLocaleString()} (${adStats.adblock_rate_pct ?? 0}%)`, Number(adStats.adblock_rate_pct || 0) >= 25 ? "danger" : "warning"],
+              ].map(([lbl, val, tone]) => (
+                <div key={lbl} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "6px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
+                  <span style={{ color: CF.textSecondary }}>{lbl}</span>
+                  <span style={{ ...cfBadgeStyle(tone), fontFamily: CF.mono }}>
+                    {typeof val === "number" ? val.toLocaleString() : val}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LENS: DISCOVERY CTR, PERFORMANCE/CDN, DM PAYWALL & CREATOR PIPELINE */}
+      {intelLens === "discovery_perf" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))", gap: "14px" }}>
+            <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+              <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+                Feed Impression CTR &amp; Scroll Depth
+              </h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Thumbnail Impressions</span>
+                  <span style={{ fontFamily: CF.mono, fontWeight: "700" }}>{Number(discCtr.card_impressions || 0).toLocaleString()}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Video Opens / Overall CTR</span>
+                  <span style={{ ...cfBadgeStyle("success"), fontFamily: CF.mono }}>
+                    {Number(discCtr.video_opens || 0).toLocaleString()} ({discCtr.impression_ctr_pct ?? 0}%)
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Pagination Depth Events</span>
+                  <span style={{ fontFamily: CF.mono }}>
+                    {Number(discCtr.feed_depth_events || 0).toLocaleString()} · avg p.{discCtr.avg_feed_page ?? 1} / max p.{discCtr.max_feed_page ?? 1}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Search Executes -&gt; Result Clicks</span>
+                  <span style={{ ...cfBadgeStyle("accent"), fontFamily: CF.mono }}>
+                    {Number(discCtr.search_executes || 0).toLocaleString()} -&gt; {Number(discCtr.search_result_clicks || 0).toLocaleString()} ({discCtr.search_ctr_pct ?? 0}%)
+                  </span>
+                </div>
+                {(discCtr.by_surface || []).length > 0 && (
+                  <div style={{ marginTop: "6px", borderTop: `1px solid ${CF.borderSubtle}`, paddingTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", fontWeight: "700" }}>By Feed Surface</div>
+                    {discCtr.by_surface.map((s) => (
+                      <div key={s.surface} style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontFamily: CF.mono }}>
+                        <span style={{ color: CF.textPrimary }}>{s.surface}</span>
+                        <span style={{ color: CF.textSecondary }}>{Number(s.impressions).toLocaleString()} impressions</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+              <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+                DM Paywall Demand &amp; Creator Uploads
+              </h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+                {[
+                  ["Direct Messages Sent (Window)", dmMetrics.dm_messages_sent, "accent"],
+                  ["Creator Replies / Active Threads", `${Number(dmMetrics.creator_replies || 0)} / ${Number(dmMetrics.active_threads || 0)}`, "success"],
+                  ["DM Paywall Blocked Attempts", dmMetrics.dm_paywall_blocked, "warning"],
+                  ["DM Paywall Subscribe Clicks", dmMetrics.dm_paywall_unlock_click, "accent"],
+                  ["DM Shared Post Opens", dmMetrics.dm_shared_post_click, "success"],
+                  ["Creator Setup Opened -> KYC Submits", `${Number(creatorPipe.setup_opens || 0)} -> ${Number(creatorPipe.kyc_submits || 0)}`, "accent"],
+                  ["Creator KYC Errors", creatorPipe.kyc_errors, creatorPipe.kyc_errors > 0 ? "danger" : "neutral"],
+                  ["Upload Starts -> Completes", `${Number(creatorPipe.upload_starts || 0)} -> ${Number(creatorPipe.upload_completes || 0)} (${creatorPipe.upload_success_rate_pct ?? 0}%)`, "success"],
+                  ["Upload Errors / Cancels", `${Number(creatorPipe.upload_errors || 0)} / ${Number(creatorPipe.upload_cancels || 0)}`, creatorPipe.upload_errors > 0 ? "danger" : "neutral"],
+                  ["Avg Upload Duration", creatorPipe.avg_upload_duration_ms ? `${(creatorPipe.avg_upload_duration_ms / 1000).toFixed(1)}s` : "—", "neutral"],
+                ].map(([lbl, val, tone]) => (
+                  <div key={lbl} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "5px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
+                    <span style={{ color: CF.textSecondary }}>{lbl}</span>
+                    <span style={{ ...cfBadgeStyle(tone), fontFamily: CF.mono }}>
+                      {typeof val === "number" ? val.toLocaleString() : val}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+              <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+                Real-User Mobile Web Vitals
+              </h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Measured Page Sessions</span>
+                  <span style={{ fontFamily: CF.mono, fontWeight: "700" }}>{Number(vitals.samples || 0).toLocaleString()}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>LCP (Avg / p75)</span>
+                  <span style={{ ...cfBadgeStyle(vitals.p75_lcp_ms > 2500 ? "warning" : "success"), fontFamily: CF.mono }}>
+                    {vitals.avg_lcp_ms ? `${vitals.avg_lcp_ms}ms` : "—"} / {vitals.p75_lcp_ms ? `${vitals.p75_lcp_ms}ms` : "—"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>INP Latency (Avg / p75)</span>
+                  <span style={{ ...cfBadgeStyle(vitals.p75_inp_ms > 200 ? "warning" : "success"), fontFamily: CF.mono }}>
+                    {vitals.avg_inp_ms ? `${vitals.avg_inp_ms}ms` : "—"} / {vitals.p75_inp_ms ? `${vitals.p75_inp_ms}ms` : "—"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: CF.textSecondary }}>Cumulative Layout Shift (CLS)</span>
+                  <span style={{ ...cfBadgeStyle((vitals.avg_cls || 0) > 0.1 ? "warning" : "success"), fontFamily: CF.mono }}>
+                    {vitals.avg_cls ?? "—"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "14px" }}>
+            <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+              <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+                CDN / Storage Node QoE (R2 vs Stream vs Worker)
+              </h3>
+              {(perfQoe.by_storage_node || []).length === 0 ? (
+                <div style={{ fontSize: "12.5px", color: CF.textMuted }}>Collecting storage-tagged playback telemetry...</div>
+              ) : (
+                <table className="cf-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr>
+                      <th style={thS}>Node</th>
+                      <th style={thS}>TTFF Count</th>
+                      <th style={thS}>Avg TTFF</th>
+                      <th style={thS}>p95 TTFF</th>
+                      <th style={thS}>Stalls / Errs</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {perfQoe.by_storage_node.map((n) => (
+                      <tr key={n.storage_node} style={trS}>
+                        <td style={{ ...tdS, fontFamily: CF.mono, fontWeight: "700" }}>{n.storage_node}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{n.ttff_samples.toLocaleString()}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{n.avg_ttff_ms ? `${n.avg_ttff_ms}ms` : "—"}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{n.p95_ttff_ms ? `${n.p95_ttff_ms}ms` : "—"}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{n.stalls} / {n.errors}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div style={{ ...cfStyles.card, padding: "18px 20px" }}>
+              <h3 style={{ margin: "0 0 12px 0", fontSize: "14.5px", fontWeight: "700", color: CF.textPrimary }}>
+                Playback Speed by Network Effective Type
+              </h3>
+              {(perfQoe.by_network_type || []).length === 0 ? (
+                <div style={{ fontSize: "12.5px", color: CF.textMuted }}>Collecting connection-type telemetry...</div>
+              ) : (
+                <table className="cf-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr>
+                      <th style={thS}>Network</th>
+                      <th style={thS}>TTFF Count</th>
+                      <th style={thS}>Avg TTFF</th>
+                      <th style={thS}>Stalls</th>
+                      <th style={thS}>Errors</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {perfQoe.by_network_type.map((net) => (
+                      <tr key={net.effective_type} style={trS}>
+                        <td style={{ ...tdS, fontFamily: CF.mono, fontWeight: "700" }}>{net.effective_type}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{net.ttff_samples.toLocaleString()}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{net.avg_ttff_ms ? `${net.avg_ttff_ms}ms` : "—"}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{net.stalls}</td>
+                        <td style={{ ...tdS, fontFamily: CF.mono }}>{net.errors}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1128,7 +1494,9 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
               <option value="social">Social</option>
               <option value="monetization">Monetization Intent</option>
               <option value="conversion">Conversions</option>
-              <option value="auth">Auth</option>
+              <option value="auth">Auth &amp; OTP</option>
+              <option value="ads">Ads &amp; Ad-Blocker</option>
+              <option value="creator">Creator KYC &amp; Uploads</option>
               <option value="preference">Preferences</option>
               <option value="error">Errors &amp; Crashes</option>
               <option value="performance">Playback QoE</option>

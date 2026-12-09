@@ -12,6 +12,7 @@ import { showToast, promptLogin, promptEmailVerification } from "../utils/toast"
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { getNetworkBadge, getWalletDeepLink, getQrData, formatCountdown } from "../utils/cryptoHelpers";
+import { trackEvent } from "../utils/behaviorTracker";
 
 export default function StarStoreModal({
   user,
@@ -57,6 +58,39 @@ export default function StarStoreModal({
 
   const [senderName, setSenderName] = useState("");
   const [verifyingBank, setVerifyingBank] = useState(false);
+
+  const completedTopupRef = useRef(false);
+  const latestBundleRef = useRef(selectedBundle);
+  const latestCryptoRef = useRef(cryptoDetails);
+  const latestModeRef = useRef(paymentMode);
+  completedTopupRef.current = pollingStatus === "success";
+  latestBundleRef.current = selectedBundle;
+  latestCryptoRef.current = cryptoDetails;
+  latestModeRef.current = paymentMode;
+
+  useEffect(() => {
+    trackEvent("star_store_open", {
+      event_category: "monetization",
+      target_type: "star_pack",
+      target_id: recommended?.id || "store",
+      metadata: { shortfall: shortfall || 0 },
+      dedupMs: 2500,
+    });
+    return () => {
+      if (!completedTopupRef.current) {
+        trackEvent("checkout_abandon", {
+          event_category: "monetization",
+          target_type: "star_pack",
+          target_id: latestBundleRef.current?.id || "none",
+          metadata: {
+            bundle_selected: Boolean(latestBundleRef.current),
+            had_invoice: Boolean(latestCryptoRef.current),
+            payment_mode: latestModeRef.current || "none",
+          },
+        });
+      }
+    };
+  }, []);
 
   const fetchWallet = useCallback(async () => {
     const token = localStorage.getItem("token");
@@ -143,6 +177,13 @@ export default function StarStoreModal({
 
   const handleTelegramStarsPay = async () => {
     if (!selectedBundle || !tg?.openInvoice) return;
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "star_pack",
+      target_id: selectedBundle.id,
+      value_num: selectedBundle.price_usd,
+      metadata: { payment_method: "telegram_stars", stars: selectedBundle.stars },
+    });
     setTgInvoiceLoading(true);
     setError("");
     try {
@@ -177,10 +218,22 @@ export default function StarStoreModal({
           }
           await completeTopupSuccess(selectedBundle.stars);
         } else if (status === "failed") {
+          trackEvent("checkout_error", {
+            event_category: "monetization",
+            target_type: "star_pack",
+            target_id: selectedBundle.id,
+            metadata: { payment_method: "telegram_stars", status },
+          });
           setError("Telegram Stars checkout failed. Please try again.");
         }
       });
     } catch (err) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "star_pack",
+        target_id: selectedBundle?.id,
+        metadata: { payment_method: "telegram_stars", message: err.message },
+      });
       setError(err.message || "Telegram checkout unavailable");
     } finally {
       setTgInvoiceLoading(false);
@@ -189,6 +242,13 @@ export default function StarStoreModal({
 
   const handleSelectCoin = async (coinId) => {
     if (!selectedBundle) return;
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "star_pack",
+      target_id: selectedBundle.id,
+      value_num: selectedBundle.price_usd,
+      metadata: { payment_method: `crypto_${coinId}`, stars: selectedBundle.stars },
+    });
     setGenerating(true);
     setError("");
     setCountdown(1200);
@@ -213,9 +273,21 @@ export default function StarStoreModal({
       if (res.ok && data.success) {
         setCryptoDetails(data);
       } else {
+        trackEvent("checkout_error", {
+          event_category: "monetization",
+          target_type: "star_pack",
+          target_id: selectedBundle.id,
+          metadata: { payment_method: `crypto_${coinId}`, message: data.error },
+        });
         setError(data.error || "Failed to generate deposit address.");
       }
     } catch (_) {
+      trackEvent("checkout_error", {
+        event_category: "monetization",
+        target_type: "star_pack",
+        target_id: selectedBundle?.id,
+        metadata: { payment_method: `crypto_${coinId}`, message: "Network error" },
+      });
       setError("Network error contacting payment gateway.");
     } finally {
       setGenerating(false);
@@ -225,6 +297,13 @@ export default function StarStoreModal({
   const handleBankVerify = async (e) => {
     e.preventDefault();
     if (!selectedBundle || !senderName.trim()) return;
+    trackEvent("checkout_start", {
+      event_category: "monetization",
+      target_type: "star_pack",
+      target_id: selectedBundle.id,
+      value_num: selectedBundle.price_usd,
+      metadata: { payment_method: "bank_transfer", stars: selectedBundle.stars },
+    });
     setVerifyingBank(true);
     setError("");
     try {

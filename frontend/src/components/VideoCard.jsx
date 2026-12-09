@@ -14,6 +14,7 @@ import { isUserSubscribedToCreator } from "../utils/subscription";
 import { getPremiumVideoUnlockStars } from "../utils/stars";
 import { buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
 import { decodedThumbnailsCache, markThumbnailDecoded } from "../utils/galleryPrefetch";
+import { recordCardImpression } from "../utils/behaviorTracker";
 
 // Shared decoded image cache across prefetcher & cards for 0ms instant display without blink
 export const loadedThumbnailsCache = decodedThumbnailsCache;
@@ -254,13 +255,14 @@ function cleanupGlobalSpotlightListenersIfEmpty() {
   window.removeEventListener("pauseAllMedia", handleGlobalSpotlightPauseMedia);
 }
 
-function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyModalOpen = false, onCreatorClick }) {
+function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyModalOpen = false, onCreatorClick, surface = "home" }) {
   const cardRef = useRef(null);
   const frameRef = useRef(null);
   const thumbImgRef = useRef(null);
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const lastLoopSeekRef = useRef(0);
+  const hasRecordedImpressionRef = useRef(false);
   const instanceIdRef = useRef(`vc_${++nextSpotlightSeq}`);
   const [isHovered, setIsHovered] = useState(false);
   const isHoveredRef = useRef(false);
@@ -381,6 +383,10 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
       ([entry]) => {
         const nextVis = Boolean(entry.isIntersecting);
         isInViewportRef.current = nextVis;
+        if (nextVis && !hasRecordedImpressionRef.current && video?.message_id) {
+          hasRecordedImpressionRef.current = true;
+          recordCardImpression(video.message_id, surface, video.category || "general");
+        }
         setIsVisible((prev) => (prev === nextVis ? prev : nextVis));
       },
       { threshold: 0, rootMargin: "120px 0px" }
@@ -389,7 +395,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [surface, video?.message_id, video?.category]);
 
   const isEligibleForSpotlight = (showDetails || isHovered) && !isAnyModalOpen && (!isPremiumCard || isPremiumUnlocked) && !hasError && !failedPreviewKeys.has(videoKey) && Boolean(video.chat_id && video.message_id);
   const isEligibleRef = useRef(isEligibleForSpotlight);

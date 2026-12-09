@@ -562,17 +562,31 @@
           }
         }
         
+        function recordAgeGate(kind) {
+          try {
+            window.__nhmAgeGateQueue = window.__nhmAgeGateQueue || [];
+            window.__nhmAgeGateQueue.push(kind);
+            window.dispatchEvent(new CustomEvent('nhmAgeGate', { detail: kind }));
+          } catch (_) {}
+        }
+
         if (isVerified || isBot || isLegalPath) {
           ageGate.style.display = 'none';
           document.body.classList.remove('no-scroll');
         } else {
           ageGate.style.display = 'flex';
           ageGate.style.opacity = '1';
+          recordAgeGate('age_gate_view');
         }
       })();
 
       document.getElementById('btn-enter').addEventListener('click', () => {
         const ageGate = document.getElementById('age-gate');
+        try {
+          window.__nhmAgeGateQueue = window.__nhmAgeGateQueue || [];
+          window.__nhmAgeGateQueue.push('age_gate_enter');
+          window.dispatchEvent(new CustomEvent('nhmAgeGate', { detail: 'age_gate_enter' }));
+        } catch (_) {}
         
         localStorage.setItem('ageVerifiedTime', Date.now().toString());
         
@@ -595,7 +609,14 @@
       });
 
       document.getElementById('btn-telegram').addEventListener('click', () => {
-        window.location.href = 'https://t.me/+z-toLOLI2eVjMmYx';
+        try {
+          window.__nhmAgeGateQueue = window.__nhmAgeGateQueue || [];
+          window.__nhmAgeGateQueue.push('age_gate_leave');
+          window.dispatchEvent(new CustomEvent('nhmAgeGate', { detail: 'age_gate_leave' }));
+        } catch (_) {}
+        setTimeout(() => {
+          window.location.href = 'https://t.me/+z-toLOLI2eVjMmYx';
+        }, 60);
       });
     </script>
 

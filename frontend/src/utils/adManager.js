@@ -13,6 +13,7 @@
 import { APP_CONFIG } from "../config";
 import { isUserAdExempt, isSessionAdExempt } from "./subscription";
 import { adReturnWatcher } from "./adReturnWatcher";
+import { trackEvent } from "./behaviorTracker";
 
 const DEFAULT_SMARTLINK_URL = "https://auctionr.org/4/4ed8b051fe5dded5ce7bfe8c6bcda90f";
 
@@ -78,8 +79,21 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
     sessionStorage.setItem("just_saw_smartlink", "true");
 
     try {
+      const openedAt = Date.now();
+      trackEvent("ad_trigger", {
+        event_category: "ads",
+        target_type: "smartlink",
+        target_id: `freq_${nextCount}`,
+        metadata: { video_count: nextCount },
+      });
       openSmartlink();
       await adReturnWatcher();
+      trackEvent("ad_return", {
+        event_category: "ads",
+        target_type: "smartlink",
+        target_id: `freq_${nextCount}`,
+        duration_ms: Math.max(0, Date.now() - openedAt),
+      });
       return true;
     } catch (err) {
       console.warn("[AD MANAGER] Error during ad display:", err);
@@ -92,9 +106,22 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
     try {
       const opened = window.triggerExoClickPopunder(clickEvent);
       if (opened) {
+        const openedAt = Date.now();
+        trackEvent("ad_trigger", {
+          event_category: "ads",
+          target_type: "popunder",
+          target_id: "exoclick",
+          metadata: { video_count: nextCount },
+        });
         localStorage.setItem("last_ad_timestamp", now.toString());
         sessionStorage.setItem("just_saw_smartlink", "true");
         await adReturnWatcher();
+        trackEvent("ad_return", {
+          event_category: "ads",
+          target_type: "popunder",
+          target_id: "exoclick",
+          duration_ms: Math.max(0, Date.now() - openedAt),
+        });
         return true;
       }
     } catch (err) {
@@ -153,6 +180,11 @@ export function recordVastAdPlayed() {
   const now = Date.now().toString();
   localStorage.setItem("last_ad_timestamp", now);
   localStorage.setItem("last_vast_timestamp", now);
+  trackEvent("ad_trigger", {
+    event_category: "ads",
+    target_type: "vast",
+    target_id: "preroll",
+  });
 }
 
 /**

@@ -33,6 +33,18 @@ const EVENT_CATEGORY_MAP = {
   login_success: "auth",
   login_failed: "auth",
   login_prompt_shown: "auth",
+  login_prompt_cta: "auth",
+  login_prompt_dismiss: "auth",
+  auth_step_view: "auth",
+  auth_modal_abandon: "auth",
+  otp_modal_open: "auth",
+  otp_code_sent: "auth",
+  otp_send_failed: "auth",
+  otp_verify_failed: "auth",
+  otp_modal_abandon: "auth",
+  age_gate_view: "auth",
+  age_gate_enter: "auth",
+  age_gate_leave: "auth",
   email_verified: "auth",
   logout: "auth",
   video_open: "playback",
@@ -48,7 +60,10 @@ const EVENT_CATEGORY_MAP = {
   category_select: "discovery",
   search_open: "discovery",
   search_execute: "discovery",
+  search_result_click: "discovery",
   search_suggestion_click: "discovery",
+  card_impressions_batch: "discovery",
+  feed_depth: "discovery",
   trend_click: "discovery",
   discover_open: "discovery",
   creator_profile_view: "discovery",
@@ -82,16 +97,37 @@ const EVENT_CATEGORY_MAP = {
   dm_inbox_open: "social",
   dm_thread_open: "social",
   dm_sent: "social",
+  dm_paywall_blocked: "social",
+  dm_paywall_unlock_click: "social",
+  dm_shared_post_click: "social",
   notification_open: "social",
   paywall_view: "monetization",
+  paywall_abandon: "monetization",
   star_store_open: "monetization",
   subscribe_modal_open: "monetization",
   tip_modal_open: "monetization",
+  ppv_modal_open: "monetization",
   checkout_start: "monetization",
+  checkout_abandon: "monetization",
+  checkout_error: "monetization",
   checkout_complete: "conversion",
   subscription_created: "conversion",
   tip_sent: "conversion",
   star_spend: "conversion",
+  video_unlock: "conversion",
+  ad_trigger: "ads",
+  ad_close: "ads",
+  ad_return: "ads",
+  adblock_detected: "ads",
+  creator_setup_open: "creator",
+  creator_kyc_submit: "creator",
+  creator_kyc_error: "creator",
+  creator_upload_open: "creator",
+  creator_upload_file_selected: "creator",
+  creator_upload_start: "creator",
+  creator_upload_complete: "creator",
+  creator_upload_error: "creator",
+  creator_upload_cancel: "creator",
   report_submit: "moderation",
   js_error: "error",
   promise_error: "error",
@@ -101,6 +137,7 @@ const EVENT_CATEGORY_MAP = {
   upload_error: "error",
   playback_stall: "performance",
   playback_ttff: "performance",
+  web_vitals: "performance",
   feedback_submit: "support",
 };
 
@@ -878,6 +915,14 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
   const searchParams = [];
   const searchPred = buildRangePredicate("sh.created_at", win, searchParams);
 
+  const dmParams = [];
+  const dmPred = buildRangePredicate("dm.created_at", win, dmParams);
+
+  const boundedPerfParams = [...eventParams];
+  const boundedPerfPredSql = win.startAt
+    ? eventPred.sql
+    : `${eventPred.sql} AND e.created_at >= NOW() - INTERVAL '90 days'`;
+
   const recentFilterClauses = [eventPred.sql];
   const recentParams = [...eventParams];
   if (filters.eventType) {
@@ -915,6 +960,10 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
     geoDeviceTrafficRes,
     topUsersRes,
     recentEventsRes,
+    perfNodeNetRes,
+    metadataTelemetryRes,
+    surfaceImpRes,
+    dmStatsRes,
   ] = await Promise.all([
     // Single ultra-fast query over checkpointed hourly rollups (~thousands of rows instead of millions)
     pool.query(
@@ -936,8 +985,8 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
          COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type = 'video_complete'), 0)::int AS completes,
          COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type = 'video_skip'), 0)::int AS skips,
          COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type IN ('like','save','repost','share','comment_create','follow','download')), 0)::int AS engaged,
-         COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type IN ('paywall_view','star_store_open','subscribe_modal_open','tip_modal_open','checkout_start')), 0)::int AS intent,
-         COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type IN ('checkout_complete','subscription_created','tip_sent','star_spend')), 0)::int AS converted
+         COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type IN ('paywall_view','star_store_open','subscribe_modal_open','tip_modal_open','ppv_modal_open','checkout_start')), 0)::int AS intent,
+         COALESCE(SUM(r.events_count) FILTER (WHERE r.event_type IN ('checkout_complete','subscription_created','tip_sent','star_spend','video_unlock')), 0)::int AS converted
        FROM behavior_event_rollups r
        WHERE ${rollupPred.sql}
        GROUP BY GROUPING SETS (
@@ -1006,6 +1055,8 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
       `SELECT
          COALESCE(NULLIF(TRIM(sh.normalized_query), ''), LOWER(TRIM(sh.query_text))) AS query,
          COUNT(*)::int AS searches,
+         COUNT(*) FILTER (WHERE sh.results_count = 0)::int AS hist_zero_searches,
+         ROUND((AVG(sh.results_count::numeric) FILTER (WHERE sh.results_count IS NOT NULL))::numeric, 1)::float AS hist_avg_results,
          COUNT(DISTINCT COALESCE(sh.user_id::text, sh.viewer_id))::int AS unique_searchers,
          MAX(sh.created_at) AS last_searched
        FROM search_history sh
@@ -1013,7 +1064,7 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
          AND LENGTH(TRIM(COALESCE(sh.normalized_query, sh.query_text, ''))) >= 2
        GROUP BY 1
        ORDER BY searches DESC
-       LIMIT 20`,
+       LIMIT 25`,
       searchParams
     ),
     pool.query(
@@ -1131,12 +1182,119 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
        LIMIT 60`,
       recentParams
     ),
+    pool.query(
+      `WITH RecentPerf AS (
+         (
+           SELECT e.event_type, e.duration_ms, e.metadata
+           FROM user_activity_events e
+           WHERE ${boundedPerfPredSql}
+             AND e.event_type = 'playback_ttff'
+           ORDER BY e.created_at DESC
+           LIMIT 12000
+         )
+         UNION ALL
+         (
+           SELECT e.event_type, e.duration_ms, e.metadata
+           FROM user_activity_events e
+           WHERE ${boundedPerfPredSql}
+             AND e.event_type = 'playback_stall'
+           ORDER BY e.created_at DESC
+           LIMIT 3000
+         )
+         UNION ALL
+         (
+           SELECT e.event_type, e.duration_ms, e.metadata
+           FROM user_activity_events e
+           WHERE ${boundedPerfPredSql}
+             AND e.event_type = 'playback_error'
+           ORDER BY e.created_at DESC
+           LIMIT 3000
+         )
+       )
+       SELECT
+         GROUPING(COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'storage_node')), ''), 'untagged')) AS g_node,
+         GROUPING(COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'effective_type')), ''), 'unknown')) AS g_net,
+         COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'storage_node')), ''), 'untagged') AS storage_node,
+         COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'effective_type')), ''), 'unknown') AS effective_type,
+         COUNT(*) FILTER (WHERE e.event_type = 'playback_ttff')::int AS ttff_samples,
+         ROUND((AVG(NULLIF(e.duration_ms, 0)) FILTER (WHERE e.event_type = 'playback_ttff'))::numeric)::int AS avg_ttff_ms,
+         ROUND((PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY e.duration_ms) FILTER (WHERE e.event_type = 'playback_ttff' AND e.duration_ms > 0))::numeric)::int AS p95_ttff_ms,
+         COUNT(*) FILTER (WHERE e.event_type = 'playback_stall')::int AS stalls,
+         COUNT(*) FILTER (WHERE e.event_type = 'playback_error')::int AS errors
+       FROM RecentPerf e
+       GROUP BY GROUPING SETS (
+         (COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'storage_node')), ''), 'untagged')),
+         (COALESCE(NULLIF(LOWER(TRIM(e.metadata->>'effective_type')), ''), 'unknown'))
+       )`,
+      boundedPerfParams
+    ),
+    pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE e.event_type = 'web_vitals')::int AS vitals_samples,
+         ROUND((AVG(CASE WHEN (e.metadata->>'lcp_ms') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.metadata->>'lcp_ms')::double precision END) FILTER (WHERE e.event_type = 'web_vitals'))::numeric)::int AS avg_lcp_ms,
+         ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY CASE WHEN (e.metadata->>'lcp_ms') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.metadata->>'lcp_ms')::double precision END) FILTER (WHERE e.event_type = 'web_vitals' AND (e.metadata->>'lcp_ms') ~ '^[0-9]+(\\.[0-9]+)?$'))::numeric)::int AS p75_lcp_ms,
+         ROUND((AVG(CASE WHEN (e.metadata->>'cls') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.metadata->>'cls')::double precision END) FILTER (WHERE e.event_type = 'web_vitals'))::numeric, 3)::float AS avg_cls,
+         ROUND((AVG(CASE WHEN (e.metadata->>'inp_ms') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.metadata->>'inp_ms')::double precision END) FILTER (WHERE e.event_type = 'web_vitals'))::numeric)::int AS avg_inp_ms,
+         ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY CASE WHEN (e.metadata->>'inp_ms') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.metadata->>'inp_ms')::double precision END) FILTER (WHERE e.event_type = 'web_vitals' AND (e.metadata->>'inp_ms') ~ '^[0-9]+(\\.[0-9]+)?$'))::numeric)::int AS p75_inp_ms,
+         COUNT(*) FILTER (WHERE e.event_type = 'ad_trigger' AND e.target_type = 'smartlink')::int AS smartlink_triggers,
+         COUNT(*) FILTER (WHERE e.event_type = 'ad_trigger' AND e.target_type = 'story_interstitial')::int AS story_interstitial_triggers,
+         ROUND((AVG(NULLIF(e.duration_ms, 0)) FILTER (WHERE e.event_type = 'ad_close'))::numeric)::int AS avg_story_ad_ms,
+         ROUND((AVG(NULLIF(e.duration_ms, 0)) FILTER (WHERE e.event_type = 'ad_return'))::numeric)::int AS avg_ad_return_ms,
+         COUNT(*) FILTER (WHERE e.event_type = 'adblock_detected')::int AS adblock_probes,
+         COUNT(*) FILTER (WHERE e.event_type = 'adblock_detected' AND e.value_num = 1)::int AS adblock_detected_count,
+         COALESCE(SUM(COALESCE(e.value_num, 1)) FILTER (WHERE e.event_type = 'card_impressions_batch'), 0)::bigint AS total_card_impressions,
+         MIN(e.created_at) FILTER (WHERE e.event_type = 'card_impressions_batch') AS first_imp_at,
+         MAX(e.value_num) FILTER (WHERE e.event_type = 'feed_depth')::int AS max_feed_page,
+         ROUND((AVG(e.value_num) FILTER (WHERE e.event_type = 'feed_depth' AND e.value_num > 0))::numeric, 1)::float AS avg_feed_page,
+         COUNT(*) FILTER (WHERE e.event_type = 'auth_step_view' AND e.target_id = 'role')::int AS auth_step_role,
+         COUNT(*) FILTER (WHERE e.event_type = 'auth_step_view' AND e.target_id = 'credentials')::int AS auth_step_credentials,
+         COUNT(*) FILTER (WHERE e.event_type = 'auth_step_view' AND e.target_id = 'identity')::int AS auth_step_identity,
+         COUNT(*) FILTER (WHERE e.event_type = 'auth_step_view' AND e.target_id = 'login')::int AS auth_step_login,
+         ROUND((AVG(NULLIF(e.duration_ms, 0)) FILTER (WHERE e.event_type = 'creator_upload_complete'))::numeric)::int AS avg_upload_duration_ms
+       FROM user_activity_events e
+       WHERE ${eventPred.sql}
+         AND e.event_type IN (
+           'web_vitals','ad_trigger','ad_close','ad_return','adblock_detected',
+           'card_impressions_batch','feed_depth','auth_step_view','creator_upload_complete'
+         )`,
+      eventParams
+    ),
+    pool.query(
+      `SELECT
+         COALESCE(NULLIF(e.target_type, ''), 'home') AS surface,
+         COALESCE(SUM(COALESCE(e.value_num, 1)), 0)::bigint AS impressions
+       FROM user_activity_events e
+       WHERE ${eventPred.sql}
+         AND e.event_type = 'card_impressions_batch'
+       GROUP BY 1
+       ORDER BY impressions DESC
+       LIMIT 10`,
+      eventParams
+    ),
+    pool.query(
+      `SELECT
+         COUNT(*)::int AS total_dms,
+         COUNT(DISTINCT LEAST(dm.sender_id, dm.recipient_id) || ':' || GREATEST(dm.sender_id, dm.recipient_id))::int AS active_threads,
+         COUNT(*) FILTER (WHERE au.is_creator = TRUE)::int AS creator_messages
+       FROM direct_messages dm
+       LEFT JOIN app_users au ON au.id = dm.sender_id
+       WHERE ${dmPred.sql}`,
+      dmParams
+    ),
   ]);
 
   const rollupRows = rollupAggRes.rows || [];
   const coreSummaryRow = rollupRows.find(
     (r) => Number(r.g_type) === 1 && Number(r.g_day) === 1 && Number(r.g_hour) === 1 && Number(r.g_cat) === 1
   ) || {};
+
+  const allEventCounts = new Map();
+  for (const r of rollupRows) {
+    if (Number(r.g_type) === 0 && r.event_type) {
+      allEventCounts.set(r.event_type, (allEventCounts.get(r.event_type) || 0) + Number(r.total_events || 0));
+    }
+  }
+  const evCount = (name) => allEventCounts.get(name) || 0;
 
   const eventBreakdownRows = rollupRows
     .filter((r) => Number(r.g_type) === 0 && r.event_type)
@@ -1208,12 +1366,13 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
   const zeroMap = new Map(searchZeroRes.rows.map((r) => [r.query, r]));
   const combinedQueries = searchAggRes.rows.map((row) => {
     const z = zeroMap.get(row.query);
+    const zeroCount = Math.max(Number(row.hist_zero_searches || 0), z ? Number(z.zero_result_searches || 0) : 0);
     return {
       query: row.query,
       searches: row.searches,
       unique_searchers: row.unique_searchers,
-      zero_result_searches: z ? z.zero_result_searches : 0,
-      avg_results: z ? z.avg_results : null,
+      zero_result_searches: zeroCount,
+      avg_results: z ? z.avg_results : (row.hist_avg_results ?? null),
       last_searched: row.last_searched,
     };
   });
@@ -1299,6 +1458,180 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
     };
   });
 
+  const metaRow = metadataTelemetryRes.rows?.[0] || {};
+  const dmRow = dmStatsRes.rows?.[0] || {};
+  const perfNodes = (perfNodeNetRes.rows || [])
+    .filter((r) => Number(r.g_node) === 0)
+    .map((r) => ({
+      storage_node: r.storage_node,
+      ttff_samples: Number(r.ttff_samples || 0),
+      avg_ttff_ms: r.avg_ttff_ms !== null ? Number(r.avg_ttff_ms) : null,
+      p95_ttff_ms: r.p95_ttff_ms !== null ? Number(r.p95_ttff_ms) : null,
+      stalls: Number(r.stalls || 0),
+      errors: Number(r.errors || 0),
+    }))
+    .sort((a, b) => b.ttff_samples - a.ttff_samples);
+  const perfNetworks = (perfNodeNetRes.rows || [])
+    .filter((r) => Number(r.g_net) === 0)
+    .map((r) => ({
+      effective_type: r.effective_type,
+      ttff_samples: Number(r.ttff_samples || 0),
+      avg_ttff_ms: r.avg_ttff_ms !== null ? Number(r.avg_ttff_ms) : null,
+      stalls: Number(r.stalls || 0),
+      errors: Number(r.errors || 0),
+    }))
+    .sort((a, b) => b.ttff_samples - a.ttff_samples);
+
+  const surfaceCtr = (surfaceImpRes.rows || []).map((s) => ({
+    surface: s.surface,
+    impressions: Number(s.impressions || 0),
+    opens: 0,
+    ctr_pct: 0,
+  }));
+
+  const searchExecutes = evCount("search_execute");
+  const searchClicks = evCount("search_result_click") + evCount("search_suggestion_click");
+  const totalImpressions = Number(metaRow.total_card_impressions || 0);
+  let totalOpensInImpWindow = 0;
+  if (totalImpressions > 0 && metaRow.first_imp_at) {
+    const firstImpDate = new Date(metaRow.first_imp_at);
+    const isFreshImpWindow = Date.now() - firstImpDate.getTime() < 3 * 3600 * 1000;
+    const opensRes = isFreshImpWindow
+      ? await pool.query(
+          `SELECT COUNT(*)::int AS cnt FROM user_activity_events WHERE event_type = 'video_open' AND created_at >= $1`,
+          [firstImpDate]
+        )
+      : await pool.query(
+          `SELECT COALESCE(SUM(events_count), 0)::int AS cnt FROM behavior_event_rollups WHERE event_type = 'video_open' AND bucket_hour >= DATE_TRUNC('hour', $1::timestamptz)`,
+          [firstImpDate]
+        );
+    totalOpensInImpWindow = Number(opensRes.rows[0]?.cnt || 0);
+  }
+  const totalOpens = totalOpensInImpWindow;
+  const rawImpCtrPct = totalImpressions > 0 ? (totalOpens / totalImpressions) * 100 : 0;
+  const totalZeroSearches = zeroResultQueries.reduce((acc, q) => acc + Number(q.zero_result_searches || 0), 0);
+
+  const checkoutTotalPaid =
+    evCount("checkout_complete") +
+    evCount("subscription_created") +
+    evCount("tip_sent") +
+    evCount("video_unlock") +
+    evCount("star_spend");
+  const checkoutIntentTotal =
+    evCount("paywall_view") +
+    evCount("star_store_open") +
+    evCount("subscribe_modal_open") +
+    evCount("tip_modal_open") +
+    evCount("ppv_modal_open");
+
+  const adblockProbes = Number(metaRow.adblock_probes || 0);
+  const adblockDetected = Number(metaRow.adblock_detected_count || 0);
+  const uploadCompletes = evCount("creator_upload_complete");
+  const uploadStarts = evCount("creator_upload_start");
+  const uploadErrors = evCount("creator_upload_error") + evCount("upload_error");
+
+  const telemetryIntelligence = {
+    auth_otp_funnel: {
+      age_gate_view: evCount("age_gate_view"),
+      age_gate_enter: evCount("age_gate_enter"),
+      age_gate_leave: evCount("age_gate_leave"),
+      login_prompt_shown: evCount("login_prompt_shown"),
+      login_prompt_cta: evCount("login_prompt_cta"),
+      login_prompt_dismiss: evCount("login_prompt_dismiss"),
+      signup_start: evCount("signup_start"),
+      auth_step_role: Number(metaRow.auth_step_role || 0),
+      auth_step_credentials: Number(metaRow.auth_step_credentials || 0),
+      auth_step_identity: Number(metaRow.auth_step_identity || 0),
+      auth_step_login: Number(metaRow.auth_step_login || 0),
+      auth_modal_abandon: evCount("auth_modal_abandon"),
+      signup_complete: evCount("signup_complete"),
+      login_success: evCount("login_success"),
+      login_failed: evCount("login_failed"),
+      otp_modal_open: evCount("otp_modal_open"),
+      otp_code_sent: evCount("otp_code_sent"),
+      otp_send_failed: evCount("otp_send_failed"),
+      otp_verify_failed: evCount("otp_verify_failed"),
+      otp_modal_abandon: evCount("otp_modal_abandon"),
+      email_verified: evCount("email_verified"),
+    },
+    monetization_funnel: {
+      paywall_view: evCount("paywall_view"),
+      paywall_abandon: evCount("paywall_abandon"),
+      star_store_open: evCount("star_store_open"),
+      subscribe_modal_open: evCount("subscribe_modal_open"),
+      tip_modal_open: evCount("tip_modal_open"),
+      ppv_modal_open: evCount("ppv_modal_open"),
+      checkout_start: evCount("checkout_start"),
+      checkout_abandon: evCount("checkout_abandon"),
+      checkout_error: evCount("checkout_error"),
+      checkout_complete: evCount("checkout_complete"),
+      subscription_created: evCount("subscription_created"),
+      tip_sent: evCount("tip_sent"),
+      video_unlock: evCount("video_unlock"),
+      star_spend: evCount("star_spend"),
+      total_intent_opens: checkoutIntentTotal,
+      total_paid_conversions: checkoutTotalPaid,
+    },
+    ad_telemetry: {
+      ad_triggers: evCount("ad_trigger"),
+      smartlink_triggers: Number(metaRow.smartlink_triggers || 0),
+      story_interstitial_shows: Number(metaRow.story_interstitial_triggers || 0),
+      ad_closes: evCount("ad_close"),
+      avg_story_ad_ms: metaRow.avg_story_ad_ms !== null ? Number(metaRow.avg_story_ad_ms) : null,
+      ad_returns: evCount("ad_return"),
+      avg_ad_return_ms: metaRow.avg_ad_return_ms !== null ? Number(metaRow.avg_ad_return_ms) : null,
+      adblock_probes: adblockProbes,
+      adblock_detected_count: adblockDetected,
+      adblock_rate_pct: adblockProbes > 0 ? Number(((adblockDetected / adblockProbes) * 100).toFixed(1)) : 0,
+    },
+    discovery_ctr: {
+      search_executes: searchExecutes,
+      zero_result_searches: totalZeroSearches,
+      search_result_clicks: searchClicks,
+      search_ctr_pct: searchExecutes > 0 ? Number(((searchClicks / searchExecutes) * 100).toFixed(1)) : 0,
+      card_impressions: totalImpressions,
+      video_opens: totalOpens,
+      impression_ctr_pct: totalImpressions > 0 ? Number(Math.min(100, rawImpCtrPct).toFixed(2)) : 0,
+      feed_depth_events: evCount("feed_depth"),
+      max_feed_page: Number(metaRow.max_feed_page || 1),
+      avg_feed_page: Number(metaRow.avg_feed_page || 1),
+      by_surface: surfaceCtr,
+    },
+    performance_cdn_qoe: {
+      web_vitals: {
+        samples: Number(metaRow.vitals_samples || 0),
+        avg_lcp_ms: metaRow.avg_lcp_ms !== null ? Number(metaRow.avg_lcp_ms) : null,
+        p75_lcp_ms: metaRow.p75_lcp_ms !== null ? Number(metaRow.p75_lcp_ms) : null,
+        avg_cls: metaRow.avg_cls !== null ? Number(metaRow.avg_cls) : null,
+        avg_inp_ms: metaRow.avg_inp_ms !== null ? Number(metaRow.avg_inp_ms) : null,
+        p75_inp_ms: metaRow.p75_inp_ms !== null ? Number(metaRow.p75_inp_ms) : null,
+      },
+      by_storage_node: perfNodes,
+      by_network_type: perfNetworks,
+    },
+    dm_paywall_metrics: {
+      dm_messages_sent: Number(dmRow.total_dms || 0) || evCount("dm_sent"),
+      creator_replies: Number(dmRow.creator_messages || 0),
+      active_threads: Number(dmRow.active_threads || 0),
+      dm_paywall_blocked: evCount("dm_paywall_blocked"),
+      dm_paywall_unlock_click: evCount("dm_paywall_unlock_click"),
+      dm_shared_post_click: evCount("dm_shared_post_click"),
+    },
+    creator_pipeline: {
+      setup_opens: evCount("creator_setup_open"),
+      kyc_submits: evCount("creator_kyc_submit"),
+      kyc_errors: evCount("creator_kyc_error"),
+      upload_opens: evCount("creator_upload_open"),
+      upload_starts: uploadStarts,
+      upload_completes: uploadCompletes,
+      upload_errors: uploadErrors,
+      upload_cancels: evCount("creator_upload_cancel"),
+      avg_upload_duration_ms: metaRow.avg_upload_duration_ms !== null ? Number(metaRow.avg_upload_duration_ms) : null,
+      upload_success_rate_pct:
+        uploadStarts > 0 ? Number(((uploadCompletes / uploadStarts) * 100).toFixed(1)) : 0,
+    },
+  };
+
   return {
     window: win,
     summary: {
@@ -1316,6 +1649,7 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
     event_breakdown: eventBreakdownRows,
     category_engagement: categoryEngagement,
     conversion_funnel: conversionFunnel,
+    telemetry_intelligence: telemetryIntelligence,
     share_channels: shareChannelsRes.rows,
     search_intelligence: {
       top_queries: combinedQueries.slice(0, 15),
@@ -1753,6 +2087,7 @@ async function buildPlatformDigest(win, focusArea = "comprehensive") {
     event_breakdown: overview.event_breakdown.slice(0, 18),
     category_engagement: overview.category_engagement.slice(0, 12),
     conversion_funnel: overview.conversion_funnel,
+    telemetry_intelligence: overview.telemetry_intelligence,
     share_channels: overview.share_channels,
     search_intelligence: {
       top_queries: overview.search_intelligence.top_queries.slice(0, 12),

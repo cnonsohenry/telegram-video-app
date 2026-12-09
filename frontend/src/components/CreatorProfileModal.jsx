@@ -2052,6 +2052,7 @@ export default function CreatorProfileModal({
                           isAnyModalOpen={isMediaPaused}
                           onOpen={(vData, e) => handleVideoCardClick(vData, e)}
                           showDetails={false}
+                          surface="profile"
                         />
                       ))}
                       {loadingMoreVideos && activeGridVideos.length > 0 && (

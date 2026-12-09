@@ -230,6 +230,96 @@ const MEDIA_ERR_LABELS = {
   4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
 };
 
+export function getNetworkContext() {
+  if (typeof navigator === "undefined") return {};
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (!conn) return {};
+  const out = {};
+  if (conn.effectiveType) out.effective_type = String(conn.effectiveType).slice(0, 16);
+  if (Number.isFinite(Number(conn.downlink))) out.downlink_mbps = Number(conn.downlink);
+  if (typeof conn.saveData === "boolean") out.save_data = conn.saveData;
+  return out;
+}
+
+export function resolveStorageNode(videoOrUrl) {
+  const url =
+    typeof videoOrUrl === "string"
+      ? videoOrUrl
+      : String(videoOrUrl?.src || videoOrUrl?.video_url || videoOrUrl?.currentSrc || "");
+  const cfId = typeof videoOrUrl === "object" && videoOrUrl ? String(videoOrUrl.cloudflare_id || "") : "";
+
+  if (/videodelivery\.net|cloudflarestream\.com/i.test(url) || (cfId && cfId !== "none" && !cfId.startsWith("r2:"))) {
+    return "stream";
+  }
+  if (/r2\.cloudflarestorage\.com|bucket\.naijahomemade\.com|\.r2\.dev/i.test(url) || cfId.startsWith("r2:")) {
+    return "r2";
+  }
+  if (/workers\.dev|\/api\/stream|\/api\/videos\/stream|\/stream\?/i.test(url)) {
+    return "worker";
+  }
+  return url ? "other" : "unknown";
+}
+
+const seenImpressionIds = new Set();
+const pendingImpressions = new Map();
+let impressionTimer = null;
+
+export function flushCardImpressions({ immediate = false } = {}) {
+  if (impressionTimer) {
+    clearTimeout(impressionTimer);
+    impressionTimer = null;
+  }
+  if (pendingImpressions.size === 0) return;
+
+  const entries = Array.from(pendingImpressions.values());
+  pendingImpressions.clear();
+
+  for (const item of entries) {
+    trackEvent("card_impressions_batch", {
+      event_category: "discovery",
+      target_type: item.surface,
+      category: item.category,
+      value_num: item.count,
+      dedupMs: 0,
+      immediate,
+      metadata: {
+        count: item.count,
+        surface: item.surface,
+      },
+    });
+  }
+}
+
+export function recordCardImpression(messageId, surface = "home", category = "general") {
+  if (typeof window === "undefined" || !messageId) return;
+  if (window.location?.pathname?.startsWith("/admin")) return;
+
+  const idKey = String(messageId);
+  if (seenImpressionIds.has(idKey)) return;
+  if (seenImpressionIds.size >= 2500) {
+    seenImpressionIds.clear();
+  }
+  seenImpressionIds.add(idKey);
+
+  const cleanSurf = String(surface || "feed").toLowerCase().slice(0, 32);
+  const cleanCat = String(category || "general").toLowerCase().slice(0, 48);
+  const bucketKey = `${cleanSurf}|${cleanCat}`;
+  const existing = pendingImpressions.get(bucketKey);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    pendingImpressions.set(bucketKey, { surface: cleanSurf, category: cleanCat, count: 1 });
+  }
+
+  let totalPending = 0;
+  for (const v of pendingImpressions.values()) totalPending += v.count;
+  if (totalPending >= 24) {
+    flushCardImpressions({ immediate: false });
+  } else if (!impressionTimer) {
+    impressionTimer = setTimeout(() => flushCardImpressions({ immediate: false }), 8000);
+  }
+}
+
 export function reportPlaybackError({
   component = "Player",
   targetType = "video",
@@ -269,6 +359,8 @@ export function reportPlaybackError({
       code: errCode ? Number(errCode) : undefined,
       code_label: label,
       src_host: srcHost || undefined,
+      storage_node: resolveStorageNode({ src: rawSrc }),
+      ...getNetworkContext(),
       ready_state: typeof videoEl?.readyState === "number" ? videoEl.readyState : undefined,
       network_state: typeof videoEl?.networkState === "number" ? videoEl.networkState : undefined,
     },
@@ -504,19 +596,144 @@ export function initBehaviorTracker() {
     };
   }
 
+  // Lightweight passive Web Vitals + one-time non-intrusive Ad-Blocker probe
+  let lcpMs = 0;
+  let clsVal = 0;
+  let inpMs = 0;
+  let vitalsFlushed = false;
+  const perfObservers = [];
+
+  if (typeof PerformanceObserver === "function" && !window.location.pathname.startsWith("/admin")) {
+    try {
+      const lcpObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.startTime > lcpMs) lcpMs = entry.startTime;
+        }
+      });
+      lcpObs.observe({ type: "largest-contentful-paint", buffered: true });
+      perfObservers.push(lcpObs);
+    } catch {}
+
+    try {
+      const clsObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (!entry.hadRecentInput && Number.isFinite(entry.value)) {
+            clsVal += entry.value;
+          }
+        }
+      });
+      clsObs.observe({ type: "layout-shift", buffered: true });
+      perfObservers.push(clsObs);
+    } catch {}
+
+    try {
+      const inpObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (Number(entry.duration) > inpMs) inpMs = Number(entry.duration);
+        }
+      });
+      inpObs.observe({ type: "event", durationThreshold: 40, buffered: true });
+      perfObservers.push(inpObs);
+    } catch {}
+  }
+
+  const flushPerfAndImpressions = () => {
+    flushCardImpressions({ immediate: false });
+    if (!vitalsFlushed && (lcpMs > 0 || clsVal > 0 || inpMs > 0) && !window.location.pathname.startsWith("/admin")) {
+      vitalsFlushed = true;
+      trackEvent("web_vitals", {
+        event_category: "performance",
+        target_type: "page",
+        target_id: window.location.pathname || "/",
+        duration_ms: Math.round(lcpMs),
+        metadata: {
+          lcp_ms: lcpMs > 0 ? Math.round(lcpMs) : undefined,
+          cls: Number(clsVal.toFixed(3)),
+          inp_ms: inpMs > 0 ? Math.round(inpMs) : undefined,
+          device_memory: typeof navigator !== "undefined" ? navigator.deviceMemory : undefined,
+          ...getNetworkContext(),
+        },
+      });
+    }
+  };
+
+  const handlePerfVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      flushPerfAndImpressions();
+    }
+  };
+
+  let adblockTimer = null;
+  if (!window.location.pathname.startsWith("/admin")) {
+    adblockTimer = setTimeout(() => {
+      try {
+        const isExempt = typeof window.__nhmIsBootAdExempt === "function" && window.__nhmIsBootAdExempt();
+        if (isExempt) return;
+        const bait = document.createElement("div");
+        bait.className = "adsbox ad-banner pub_300x250 ad-unit";
+        bait.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:10px;height:10px;pointer-events:none;";
+        bait.innerHTML = "&nbsp;";
+        document.body?.appendChild(bait);
+        const cs = window.getComputedStyle(bait);
+        const domBlocked = bait.offsetHeight === 0 || cs.display === "none" || cs.visibility === "hidden";
+        bait.remove();
+        const providerMissing = typeof window.AdProvider === "undefined";
+        const isBlocked = Boolean(domBlocked || providerMissing);
+        trackEvent("adblock_detected", {
+          event_category: "ads",
+          target_type: "client",
+          target_id: isBlocked ? "blocked" : "clear",
+          value_num: isBlocked ? 1 : 0,
+          dedupMs: 12 * 3600 * 1000,
+          metadata: {
+            dom_blocked: domBlocked,
+            provider_missing: providerMissing,
+          },
+        });
+      } catch {}
+    }, 3000);
+  }
+
+  const emitAgeGate = (kind) => {
+    if (!kind || window.location.pathname.startsWith("/admin")) return;
+    trackEvent(kind, {
+      event_category: "auth",
+      target_type: "age_gate",
+      target_id: String(kind).replace(/^age_gate_/, ""),
+      dedupMs: 5000,
+    });
+  };
+  if (Array.isArray(window.__nhmAgeGateQueue) && window.__nhmAgeGateQueue.length > 0) {
+    const queued = window.__nhmAgeGateQueue.splice(0, 10);
+    for (const k of queued) emitAgeGate(k);
+  }
+  const handleAgeGateEvent = (e) => {
+    if (e?.detail) emitAgeGate(e.detail);
+  };
+
+  window.addEventListener("nhmAgeGate", handleAgeGateEvent);
   window.addEventListener("error", handleWindowError);
   window.addEventListener("unhandledrejection", handleUnhandledRejection);
   document.addEventListener("visibilitychange", handleVisibility);
+  document.addEventListener("visibilitychange", handlePerfVisibility);
   window.addEventListener("pagehide", handlePageHide);
+  window.addEventListener("pagehide", flushPerfAndImpressions);
   window.addEventListener("beforeunload", markUnloading);
   window.addEventListener("pageshow", handlePageShow);
 
   return () => {
     clearInterval(heartbeatInterval);
+    if (adblockTimer) clearTimeout(adblockTimer);
+    for (const obs of perfObservers) {
+      try { obs.disconnect(); } catch {}
+    }
+    window.removeEventListener("nhmAgeGate", handleAgeGateEvent);
     window.removeEventListener("error", handleWindowError);
     window.removeEventListener("unhandledrejection", handleUnhandledRejection);
     document.removeEventListener("visibilitychange", handleVisibility);
+    document.removeEventListener("visibilitychange", handlePerfVisibility);
     window.removeEventListener("pagehide", handlePageHide);
+    window.removeEventListener("pagehide", flushPerfAndImpressions);
     window.removeEventListener("beforeunload", markUnloading);
     window.removeEventListener("pageshow", handlePageShow);
     if (restoreFetch) restoreFetch();

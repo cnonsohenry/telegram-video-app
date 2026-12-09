@@ -3029,9 +3029,6 @@ app.get("/api/search", async (req, res) => {
     const currentUserId = viewer.userId || null;
 
     const cleanQ = q.replace(/^@/, "").trim();
-    if (page === 1 && cleanQ.length >= 2) {
-      recordSearchQuery(pool, viewer, cleanQ);
-    }
     const searchParam = `%${cleanQ}%`;
     const tokens = cleanQ.split(/\s+/).filter(w => w.length > 0);
 
@@ -3209,6 +3206,11 @@ app.get("/api/search", async (req, res) => {
     }
 
     if (page === 1 && cleanQ.length >= 2) {
+      const totalResultsCount = formattedCreators.length + formattedVideos.length;
+      recordSearchQuery(pool, viewer, cleanQ, {
+        resultsCount: totalResultsCount,
+        searchType: type,
+      });
       recordServerBehaviorEvent(pool, {
         req,
         userId: currentUserId,
@@ -3219,7 +3221,7 @@ app.get("/api/search", async (req, res) => {
         category: type,
         metadata: {
           query: cleanQ,
-          results_count: formattedCreators.length + formattedVideos.length,
+          results_count: totalResultsCount,
           creators_count: formattedCreators.length,
           videos_count: formattedVideos.length,
           page

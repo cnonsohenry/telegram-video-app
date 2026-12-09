@@ -23,7 +23,7 @@ import {
   getAuthAndViewerHeaders,
   pauseMediaElement
 } from "../utils/viewer";
-import { trackEvent, reportPlaybackError } from "../utils/behaviorTracker";
+import { trackEvent, reportPlaybackError, recordCardImpression, resolveStorageNode, getNetworkContext } from "../utils/behaviorTracker";
 import { recoverMediaElementWithR2Fallback, buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
 
 // Single-active feed autoplay coordinator: guarantees strictly one FeedPost plays at a time
@@ -898,6 +898,9 @@ function FeedPost({
     const playObserver = new IntersectionObserver(
       ([entry]) => {
         isInViewport = Boolean(entry.isIntersecting);
+        if (isInViewport && video?.message_id) {
+          recordCardImpression(video.message_id, "explore", video.category || "general");
+        }
       },
       { threshold: 0, rootMargin: "120px 0px" }
     );
@@ -1069,7 +1072,11 @@ function FeedPost({
           target_type: "video",
           target_id: String(video.message_id),
           category: video.category || "general",
-          metadata: { surface: "feed" },
+          metadata: {
+            surface: "explore",
+            storage_node: resolveStorageNode(activeVideoUrl || video),
+            ...getNetworkContext(),
+          },
           dedupMs: 5000
         });
       }

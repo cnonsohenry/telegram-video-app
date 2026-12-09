@@ -38,7 +38,7 @@ import {
   getAuthAndViewerHeaders,
   pauseMediaElement
 } from "../utils/viewer";
-import { trackEvent, reportClientIssue, reportPlaybackError } from "../utils/behaviorTracker";
+import { trackEvent, reportClientIssue, reportPlaybackError, resolveStorageNode, getNetworkContext } from "../utils/behaviorTracker";
 import { recoverMediaElementWithR2Fallback, safePlay } from "../utils/mediaFallback";
 
 export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, onCommentClick, onCreatorClick }) {
@@ -2734,7 +2734,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                     duration_ms: 12000,
                     value_num: 12000,
                     message: "Video stream stalled >12s",
-                    dedupMs: 15000
+                    dedupMs: 15000,
+                    metadata: {
+                      storage_node: resolveStorageNode(effectiveVideoUrl || video),
+                      is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
+                      ...getNetworkContext(),
+                    }
                   });
                 }, 7800);
               }, 4200);
@@ -2778,7 +2783,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                   category: video?.category,
                   duration_ms: ttff,
                   value_num: ttff,
-                  dedupMs: 5000
+                  dedupMs: 5000,
+                  metadata: {
+                    storage_node: resolveStorageNode(effectiveVideoUrl || video),
+                    is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
+                    ...getNetworkContext(),
+                  }
                 });
               }
             }}
