@@ -5,7 +5,8 @@ import {
   PlayCircle, Eye, PieChart, Activity, Star, Percent, Sparkles, CheckCircle, Heart, ExternalLink, DollarSign,
   Flag, ShieldAlert, BarChart3, Database, Layers, ArrowUpRight, Check,
   Radio, Music, Calendar, Play, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRightLeft,
-  FileText, MessageSquare, Send, Zap, Tag, Loader2, Download, FileDown, Bot, Brain
+  FileText, MessageSquare, Send, Zap, Tag, Loader2, Download, FileDown, Bot, Brain,
+  PanelLeftClose, PanelLeftOpen
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
@@ -49,6 +50,8 @@ const ADMIN_TAB_META = {
   moderation: { section: "Finance & Trust", title: "Incident Queue" }
 };
 
+const SidebarCollapsedCtx = React.createContext(false);
+
 export default function AdminDashboard({ user, onLogout }) {
   const [activeTab, setActiveTab] = useState(() => {
     if (typeof window !== "undefined") {
@@ -77,6 +80,49 @@ export default function AdminDashboard({ user, onLogout }) {
   
   // UI Overlays
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("admin_sidebar_collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 900 : false
+  );
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("admin_sidebar_collapsed", String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 900px)");
+    const onChange = (e) => setIsMobileViewport(Boolean(e.matches));
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b" && !isMobileViewport) {
+        const tag = (document.activeElement?.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        toggleSidebarCollapsed();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileViewport, toggleSidebarCollapsed]);
+  const isRailCollapsed = sidebarCollapsed && !isMobileViewport;
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null); 
   const [editingCreator, setEditingCreator] = useState(null);
@@ -1488,6 +1534,32 @@ export default function AdminDashboard({ user, onLogout }) {
 
         .hamburger-btn, .mobile-close-btn { display: none; background: transparent; border: none; color: ${CF.textPrimary}; cursor: pointer; padding: 6px; border-radius: 50%; }
         .mobile-overlay { display: none; pointer-events: none; }
+        .desktop-sidebar-toggle {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 30px;
+          border-radius: 8px;
+          background: transparent;
+          border: 1px solid transparent;
+          color: ${CF.textMuted};
+          cursor: pointer;
+          flex-shrink: 0;
+          transition: all 0.18s ${CF.ease};
+        }
+        .desktop-sidebar-toggle:hover {
+          background: rgba(255, 255, 255, 0.06);
+          color: ${CF.textPrimary};
+          border-color: ${CF.borderSubtle};
+        }
+        .admin-sidebar {
+          transition: width 0.24s ${CF.ease}, padding 0.24s ${CF.ease};
+        }
+        .admin-sidebar.collapsed {
+          width: 66px !important;
+          padding: 16px 10px !important;
+        }
         
         .admin-dashboard-root ::-webkit-scrollbar {
           display: block !important;
@@ -1537,8 +1609,9 @@ export default function AdminDashboard({ user, onLogout }) {
         }
 
         @media (max-width: 900px) {
-          .admin-sidebar { position: fixed !important; left: -100%; transition: left 0.26s ${CF.ease}; z-index: 999999; height: 100dvh; box-shadow: 16px 0 48px rgba(0,0,0,0.75); }
-          .admin-sidebar.open { left: 0; }
+          .admin-sidebar, .admin-sidebar.collapsed { position: fixed !important; left: -100%; width: 248px !important; padding: 18px 14px !important; transition: left 0.26s ${CF.ease}; z-index: 999999; height: 100dvh; box-shadow: 16px 0 48px rgba(0,0,0,0.75); }
+          .admin-sidebar.open, .admin-sidebar.collapsed.open { left: 0; }
+          .desktop-sidebar-toggle { display: none !important; }
           .hamburger-btn { display: inline-flex; align-items: center; justify-content: center; }
           .mobile-close-btn { display: inline-flex; align-items: center; justify-content: center; }
           .mobile-overlay.open { display: block; position: fixed; inset: 0; background: rgba(6,8,12,0.62); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); z-index: 999998; pointer-events: auto; }
@@ -1556,41 +1629,76 @@ export default function AdminDashboard({ user, onLogout }) {
       <div className={`mobile-overlay ${sidebarOpen ? 'open' : ''}`} onClick={() => setSidebarOpen(false)} />
 
       {/* Enterprise Cloudflare-style Control Plane Sidebar */}
-      <div className={`admin-sidebar ${sidebarOpen ? 'open' : ''}`} style={sidebarStyle}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", paddingBottom: "16px" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: "14px", borderBottom: `1px solid ${CF.borderSubtle}` }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-              <div style={{
-                width: "32px",
-                height: "32px",
-                borderRadius: "10px",
-                background: CF.accentBg,
-                border: `1px solid ${CF.accentBorder}`,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: CF.accent,
-                fontWeight: "700",
-                fontSize: "13px",
-                fontFamily: CF.mono
-              }}>
-                {(APP_CONFIG.appNamePrefix || "NH").slice(0, 2).toUpperCase()}
-              </div>
-              <div>
-                <div style={logoStyle}>
-                  {APP_CONFIG.appNamePrefix || "Naija"}
-                  <span style={{ color: CF.accent, marginLeft: "4px" }}>Console</span>
+      <SidebarCollapsedCtx.Provider value={isRailCollapsed}>
+      <div className={`admin-sidebar ${sidebarOpen ? 'open' : ''} ${isRailCollapsed ? 'collapsed' : ''}`} style={sidebarStyle}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "20px", overflowY: "auto", overflowX: "hidden", paddingBottom: "16px" }}>
+          <div style={{ display: "flex", justifyContent: isRailCollapsed ? "center" : "space-between", alignItems: "center", paddingBottom: "14px", borderBottom: `1px solid ${CF.borderSubtle}`, minHeight: "34px" }}>
+            {isRailCollapsed ? (
+              <button
+                type="button"
+                className="desktop-sidebar-toggle"
+                onClick={toggleSidebarCollapsed}
+                title="Expand navigation pane (Ctrl+B)"
+                aria-label="Expand left pane"
+                style={{
+                  width: "36px",
+                  height: "36px",
+                  borderRadius: "10px",
+                  background: CF.accentBg,
+                  border: `1px solid ${CF.accentBorder}`,
+                  color: CF.accent,
+                }}
+              >
+                <PanelLeftOpen size={17} />
+              </button>
+            ) : (
+              <>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                  <div style={{
+                    width: "32px",
+                    height: "32px",
+                    borderRadius: "10px",
+                    background: CF.accentBg,
+                    border: `1px solid ${CF.accentBorder}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: CF.accent,
+                    fontWeight: "700",
+                    fontSize: "13px",
+                    fontFamily: CF.mono,
+                    flexShrink: 0
+                  }}>
+                    {(APP_CONFIG.appNamePrefix || "NH").slice(0, 2).toUpperCase()}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={logoStyle}>
+                      {APP_CONFIG.appNamePrefix || "Naija"}
+                      <span style={{ color: CF.accent, marginLeft: "4px" }}>Console</span>
+                    </div>
+                    <div style={{ fontSize: "10px", color: CF.textMuted, fontWeight: "600", fontFamily: CF.mono, letterSpacing: "0.06em" }}>CONTROL PLANE</div>
+                  </div>
                 </div>
-                <div style={{ fontSize: "10px", color: CF.textMuted, fontWeight: "600", fontFamily: CF.mono, letterSpacing: "0.06em" }}>CONTROL PLANE</div>
-              </div>
-            </div>
-            <button className="mobile-close-btn" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
+                <div style={{ display: "flex", alignItems: "center", gap: "2px", flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="desktop-sidebar-toggle"
+                    onClick={toggleSidebarCollapsed}
+                    title="Collapse navigation pane (Ctrl+B)"
+                    aria-label="Collapse left pane"
+                  >
+                    <PanelLeftClose size={16} />
+                  </button>
+                  <button className="mobile-close-btn" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
+                </div>
+              </>
+            )}
           </div>
           
-          <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: isRailCollapsed ? "12px" : "18px" }}>
             {/* Section 1: Analytics & Telemetry */}
             <div>
-              <div style={navGroupLabelStyle}>Analytics & Telemetry</div>
+              <SidebarGroupLabel label="Analytics & Telemetry" />
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "overview" && !searchQuery} onClick={() => handleTabSwitch("overview")} icon={<LayoutDashboard size={15} />} label="Overview" />
                 <SidebarBtn
@@ -1654,7 +1762,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
             {/* Section 2: Operations & Directory */}
             <div>
-              <div style={navGroupLabelStyle}>Operations</div>
+              <SidebarGroupLabel label="Operations" />
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "creators" && !searchQuery} onClick={() => handleTabSwitch("creators")} icon={<Sparkles size={15} />} label="Creators & CRM" count={overview.total_creators} />
                 <SidebarBtn
@@ -1682,7 +1790,7 @@ export default function AdminDashboard({ user, onLogout }) {
 
             {/* Section 3: Finance & Trust */}
             <div>
-              <div style={navGroupLabelStyle}>Finance & Trust</div>
+              <SidebarGroupLabel label="Finance & Trust" />
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <SidebarBtn active={activeTab === "transactions" && !searchQuery} onClick={() => handleTabSwitch("transactions")} icon={<CreditCard size={15} />} label="Transactions" />
                 <SidebarBtn
@@ -1715,20 +1823,42 @@ export default function AdminDashboard({ user, onLogout }) {
         </div>
 
         <div style={{ borderTop: `1px solid ${CF.borderSubtle}`, paddingTop: "14px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", padding: "0 2px" }}>
-            <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}>
-              {user.username ? user.username.charAt(0).toUpperCase() : "A"}
-            </div>
-            <div style={{ overflow: "hidden", flex: 1 }}>
-              <div style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: CF.mono }}>
-                @{user.username}
+          {isRailCollapsed ? (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+              <div
+                title={`@${user.username} · Administrator`}
+                style={{ width: "34px", height: "34px", borderRadius: "50%", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono }}
+              >
+                {user.username ? user.username.charAt(0).toUpperCase() : "A"}
               </div>
-              <div style={{ fontSize: "11px", color: CF.textMuted }}>Administrator</div>
+              <button
+                onClick={onLogout}
+                title="Exit Console"
+                aria-label="Exit Console"
+                style={{ ...logoutBtnStyle, width: "40px", height: "36px", padding: 0, justifyContent: "center" }}
+              >
+                <LogOut size={15} />
+              </button>
             </div>
-          </div>
-          <button onClick={onLogout} style={logoutBtnStyle}><LogOut size={14} /> Exit Console</button>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", padding: "0 2px" }}>
+                <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: CF.accentBg, border: `1px solid ${CF.accentBorder}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "700", color: CF.accent, fontSize: "12px", fontFamily: CF.mono, flexShrink: 0 }}>
+                  {user.username ? user.username.charAt(0).toUpperCase() : "A"}
+                </div>
+                <div style={{ overflow: "hidden", flex: 1 }}>
+                  <div style={{ fontSize: "12px", fontWeight: "600", color: CF.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: CF.mono }}>
+                    @{user.username}
+                  </div>
+                  <div style={{ fontSize: "11px", color: CF.textMuted }}>Administrator</div>
+                </div>
+              </div>
+              <button onClick={onLogout} style={logoutBtnStyle}><LogOut size={14} /> Exit Console</button>
+            </>
+          )}
         </div>
       </div>
+      </SidebarCollapsedCtx.Provider>
 
       {/* Main Content Area */}
       <div className="admin-main-content" style={mainContentStyle}>
@@ -1737,6 +1867,15 @@ export default function AdminDashboard({ user, onLogout }) {
           <div className="header-title-group" style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", flex: 1, minWidth: 0 }}>
             <button className="hamburger-btn" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
               <Menu size={20} />
+            </button>
+            <button
+              type="button"
+              className="desktop-sidebar-toggle"
+              onClick={toggleSidebarCollapsed}
+              title={isRailCollapsed ? "Expand navigation pane (Ctrl+B)" : "Collapse navigation pane (Ctrl+B)"}
+              aria-label={isRailCollapsed ? "Expand left pane" : "Collapse left pane"}
+            >
+              {isRailCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
             </button>
             <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", minWidth: 0 }}>
               <span className="hide-on-mobile" style={{ color: CF.textMuted, fontWeight: "500" }}>NaijaHomemade</span>
@@ -4930,51 +5069,129 @@ const navGroupLabelStyle = {
   userSelect: "none"
 };
 
-const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "accent" }) => (
-  <button 
-    className="cf-nav-item"
-    onClick={onClick} 
-    style={{ 
-      display: "flex", 
-      alignItems: "center", 
-      justifyContent: "space-between",
-      width: "100%", 
-      padding: "9px 12px", 
-      borderRadius: "9999px", 
-      border: `1px solid ${active ? CF.accentBorder : "transparent"}`,
-      cursor: "pointer", 
-      fontSize: "13px", 
-      fontWeight: active ? "600" : "500", 
-      transition: `all 0.18s ${CF.ease}`, 
-      background: active ? CF.accentBg : "transparent", 
-      color: active ? CF.textPrimary : CF.textSecondary 
-    }}
-  >
-    <div style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
-      <span style={{ color: active ? CF.accent : CF.textMuted, display: "flex", flexShrink: 0 }}>{icon}</span>
-      <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
-    </div>
-    {badge ? (
-      <span style={{
-        background: badgeTone === "danger" ? CF.dangerBg : badgeTone === "success" ? CF.successBg : CF.accentBg,
-        border: `1px solid ${badgeTone === "danger" ? CF.dangerBorder : badgeTone === "success" ? CF.successBorder : CF.accentBorder}`,
-        color: badgeTone === "danger" ? CF.danger : badgeTone === "success" ? CF.success : CF.accent,
-        fontSize: "10px",
-        fontWeight: "600",
-        fontFamily: CF.mono,
-        padding: "2px 8px",
+const SidebarGroupLabel = ({ label }) => {
+  const collapsed = React.useContext(SidebarCollapsedCtx);
+  if (collapsed) {
+    return (
+      <div
+        aria-hidden="true"
+        style={{
+          width: "24px",
+          height: "1px",
+          background: CF.borderSubtle,
+          margin: "2px auto 8px auto"
+        }}
+      />
+    );
+  }
+  return <div style={navGroupLabelStyle}>{label}</div>;
+};
+
+const SidebarBtn = ({ active, onClick, icon, label, count, badge, badgeTone = "accent" }) => {
+  const collapsed = React.useContext(SidebarCollapsedCtx);
+  const tooltip = badge
+    ? `${label} · ${badge}`
+    : count !== undefined && count !== null
+      ? `${label} (${Number(count).toLocaleString()})`
+      : label;
+
+  if (collapsed) {
+    const dotColor = badgeTone === "danger"
+      ? CF.danger
+      : badgeTone === "warning"
+        ? CF.warning
+        : badgeTone === "success"
+          ? CF.success
+          : CF.accent;
+    return (
+      <button
+        className="cf-nav-item"
+        onClick={onClick}
+        title={tooltip}
+        aria-label={tooltip}
+        style={{
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "40px",
+          height: "40px",
+          margin: "0 auto",
+          padding: 0,
+          borderRadius: "12px",
+          border: `1px solid ${active ? CF.accentBorder : "transparent"}`,
+          cursor: "pointer",
+          transition: `all 0.18s ${CF.ease}`,
+          background: active ? CF.accentBg : "transparent",
+          color: active ? CF.accent : CF.textMuted
+        }}
+      >
+        <span style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</span>
+        {badge && (
+          <span
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              top: "6px",
+              right: "6px",
+              width: "6px",
+              height: "6px",
+              borderRadius: "50%",
+              background: dotColor,
+              boxShadow: `0 0 0 2px ${CF.bgSurface}`
+            }}
+          />
+        )}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      className="cf-nav-item"
+      onClick={onClick}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        width: "100%",
+        padding: "9px 12px",
         borderRadius: "9999px",
-        whiteSpace: "nowrap"
-      }}>
-        {badge}
-      </span>
-    ) : count !== undefined ? (
-      <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>
-        {Number(count).toLocaleString()}
-      </span>
-    ) : null}
-  </button>
-);
+        border: `1px solid ${active ? CF.accentBorder : "transparent"}`,
+        cursor: "pointer",
+        fontSize: "13px",
+        fontWeight: active ? "600" : "500",
+        transition: `all 0.18s ${CF.ease}`,
+        background: active ? CF.accentBg : "transparent",
+        color: active ? CF.textPrimary : CF.textSecondary
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
+        <span style={{ color: active ? CF.accent : CF.textMuted, display: "flex", flexShrink: 0 }}>{icon}</span>
+        <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+      </div>
+      {badge ? (
+        <span style={{
+          background: badgeTone === "danger" ? CF.dangerBg : badgeTone === "warning" ? CF.warningBg || CF.accentBg : badgeTone === "success" ? CF.successBg : CF.accentBg,
+          border: `1px solid ${badgeTone === "danger" ? CF.dangerBorder : badgeTone === "warning" ? CF.warningBorder || CF.accentBorder : badgeTone === "success" ? CF.successBorder : CF.accentBorder}`,
+          color: badgeTone === "danger" ? CF.danger : badgeTone === "warning" ? CF.warning : badgeTone === "success" ? CF.success : CF.accent,
+          fontSize: "10px",
+          fontWeight: "600",
+          fontFamily: CF.mono,
+          padding: "2px 8px",
+          borderRadius: "9999px",
+          whiteSpace: "nowrap"
+        }}>
+          {badge}
+        </span>
+      ) : count !== undefined && count !== null ? (
+        <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>
+          {Number(count).toLocaleString()}
+        </span>
+      ) : null}
+    </button>
+  );
+};
 
 const StatCard = ({ title, value, subtitle, icon }) => (
   <div className="admin-calm-card" style={{ background: CF.bgSurface, border: `1px solid ${CF.borderSubtle}`, borderRadius: "16px", padding: "18px 20px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
@@ -5051,7 +5268,7 @@ const EngagementCard = ({ title, count, delta24h, icon, onClick }) => (
 // Fluid/Flow Calm Enterprise Styles
 // -------------------------------------------------------------
 const dashboardContainerStyle = { display: "flex", height: "100%", maxHeight: "100%", width: "100vw", background: CF.bgCanvas, color: CF.textPrimary, position: "fixed", zIndex: 999999, top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden", fontFamily: CF.sans };
-const sidebarStyle = { width: "248px", height: "100%", background: CF.bgSurface, borderRight: `1px solid ${CF.borderSubtle}`, padding: "18px 14px", display: "flex", flexDirection: "column", justifyContent: "space-between", flexShrink: 0, overflowY: "auto" };
+const sidebarStyle = { width: "248px", height: "100%", background: CF.bgSurface, borderRight: `1px solid ${CF.borderSubtle}`, padding: "18px 14px", display: "flex", flexDirection: "column", justifyContent: "space-between", flexShrink: 0, overflowY: "auto", overflowX: "hidden" };
 const logoStyle = { margin: 0, fontSize: "14px", fontWeight: "600", letterSpacing: "-0.01em", color: CF.textPrimary, fontFamily: CF.display };
 const mainContentStyle = { flex: 1, display: "flex", flexDirection: "column", height: "100%", maxHeight: "100%", minHeight: 0, minWidth: 0, width: "100%", position: "relative", overflow: "hidden" };
 const topBarStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 24px", borderBottom: `1px solid ${CF.borderSubtle}`, background: CF.bgGlass, backdropFilter: "blur(18px)", WebkitBackdropFilter: "blur(18px)", minWidth: 0, flexShrink: 0, gap: "12px", zIndex: 20 };
