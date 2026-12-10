@@ -196,6 +196,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const manualMuteOverrideRef = useRef(false);
   const didAutoResumeRef = useRef(false);
   const didHandoffEnsureRef = useRef(false);
+  const hasLoopedOrSeekedRef = useRef(false);
   const sessionWatchSecRef = useRef(0);
   const playStartTsRef = useRef(null);
   const lastWatchBeaconTsRef = useRef(0);
@@ -756,11 +757,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   };
 
   const applyInitialResumeSeek = (videoEl, durSeconds = 0) => {
-    if (!videoEl || didAutoResumeRef.current) return false;
+    if (!videoEl || didAutoResumeRef.current || hasLoopedOrSeekedRef.current) return false;
     const handoffTime = Number(video?.initial_playback_time || 0);
     const dur = Number(durSeconds || videoEl.duration || latestDurRef.current || 0);
     if (handoffTime > 0.25 && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
       didAutoResumeRef.current = true;
+      didHandoffEnsureRef.current = true;
       try {
         videoEl.currentTime = handoffTime;
         setCurrentTime(handoffTime);
@@ -770,6 +772,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }
     if (dur >= 30) {
       didAutoResumeRef.current = true;
+      didHandoffEnsureRef.current = true;
       const savedPos = getSavedResumePosition(video.message_id, video.last_position_seconds);
       if (savedPos >= 5 && savedPos < dur * 0.9) {
         try {
@@ -787,8 +790,6 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
   useEffect(() => {
     quartilesFiredRef.current = { 25: false, 50: false, 75: false };
-    didAutoResumeRef.current = false;
-    didHandoffEnsureRef.current = false;
     hasManualZoomRef.current = false;
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
@@ -966,7 +967,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       const handoffTime = Number(video?.initial_playback_time || 0);
       const el = videoRef.current;
       const dur = Number(el?.duration || latestDurRef.current || 0);
-      if (!didHandoffEnsureRef.current && handoffTime > 0.25 && el && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
+      if (
+        !didHandoffEnsureRef.current &&
+        !hasLoopedOrSeekedRef.current &&
+        !adoptedRecordRef.current &&
+        handoffTime > 0.25 &&
+        el &&
+        (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))
+      ) {
         didHandoffEnsureRef.current = true;
         if (Math.abs(el.currentTime - handoffTime) > 1.2) {
           try {
@@ -994,6 +1002,13 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       setIsLoading(false);
       setHasPlaybackError(false);
       setIsPlaying(true);
+      if (!videoRef.current?.seeking) {
+        const curT = Number(videoRef.current?.currentTime || 0);
+        if (initialResumeTarget <= 0.25 || curT >= Math.max(0, initialResumeTarget - 1.2)) {
+          didAutoResumeRef.current = true;
+          didHandoffEnsureRef.current = true;
+        }
+      }
       if (!playStartTsRef.current) playStartTsRef.current = Date.now();
       if (!ttffReportedRef.current && playbackLoadStartRef.current > 0) {
         ttffReportedRef.current = true;
@@ -1024,7 +1039,22 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       flushWatchTelemetry(false, false);
     },
     onEnded: () => {
+      hasLoopedOrSeekedRef.current = true;
+      didAutoResumeRef.current = true;
+      didHandoffEnsureRef.current = true;
       flushWatchTelemetry(true, false);
+      const el = videoRef.current;
+      if (el && !isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
+        try {
+          if (hlsRef.current) {
+            hlsRef.current.startLoad(0);
+          }
+          el.currentTime = 0;
+          setCurrentTime(0);
+          latestPosRef.current = 0;
+          safePlay(el);
+        } catch (_) {}
+      }
     },
     onError: async (e) => {
       const videoEl = e.currentTarget || videoRef.current;
@@ -1070,6 +1100,10 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   };
 
   useLayoutEffect(() => {
+    didAutoResumeRef.current = false;
+    didHandoffEnsureRef.current = false;
+    hasLoopedOrSeekedRef.current = false;
+
     if (adoptedFallbackReleased) {
       setHasAdoptedVideo(false);
       return;
@@ -1090,6 +1124,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     setHasAdoptedVideo(true);
 
     const el = handoff.videoEl;
+    el.loop = true;
     videoRef.current = el;
     hlsRef.current = handoff.hlsInstance || null;
 
@@ -1548,11 +1583,18 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
   const handleTimeUpdate = () => {
     if (videoRef.current && !isDraggingRef.current) {
-      if (isLoading && videoRef.current.currentTime > 0) {
+      const curPos = Number(videoRef.current.currentTime || 0);
+      const prevPos = Number(latestPosRef.current || 0);
+      if (prevPos > 1.5 && curPos < 0.75) {
+        hasLoopedOrSeekedRef.current = true;
+        didAutoResumeRef.current = true;
+        didHandoffEnsureRef.current = true;
+      }
+      if (isLoading && curPos > 0) {
         setIsLoading(false);
       }
-      setCurrentTime(videoRef.current.currentTime);
-      latestPosRef.current = videoRef.current.currentTime;
+      setCurrentTime(curPos);
+      latestPosRef.current = curPos;
       if (videoRef.current.duration && Number.isFinite(videoRef.current.duration) && videoRef.current.duration !== duration) {
         setDuration(videoRef.current.duration);
         latestDurRef.current = videoRef.current.duration;
@@ -1591,6 +1633,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
     isDraggingRef.current = true;
     setIsDragging(true);
+    hasLoopedOrSeekedRef.current = true;
+    didAutoResumeRef.current = true;
+    didHandoffEnsureRef.current = true;
 
     const rect = progressBarRef.current.getBoundingClientRect();
     const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
