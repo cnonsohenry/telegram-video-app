@@ -19,15 +19,17 @@ import { copyToClipboard, promptLogin, showToast } from "../utils/toast";
 import { buildExternalShareTargets } from "../utils/shareChannels";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { trackEvent } from "../utils/behaviorTracker";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 
 export default function ShareSheetModal() {
   const [payload, setPayload] = useState(null);
+  const sharePresence = useMotionPresence(payload, MOTION_DURATIONS.sheet);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
-  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(payload), isDesktop);
+  const middlePaneRect = useDesktopMiddlePaneRect(Boolean(sharePresence.mounted), isDesktop);
   const [copied, setCopied] = useState(false);
 
   // Quick DM share state
@@ -128,24 +130,25 @@ export default function ShareSheetModal() {
     return () => clearTimeout(searchTimeoutRef.current);
   }, [dmSearch, payload]);
 
-  if (!payload) return null;
+  if (!sharePresence.mounted || !sharePresence.value) return null;
+  const activePayload = sharePresence.value;
 
-  const shareUrl = payload.url || (typeof window !== "undefined" ? window.location.href : "https://naijahomemade.com");
-  const shareTitle = payload.title || `${APP_CONFIG.appNamePrefix} ${APP_CONFIG.appNameSuffix}`;
-  const shareText = payload.text || shareTitle;
+  const shareUrl = activePayload.url || (typeof window !== "undefined" ? window.location.href : "https://naijahomemade.com");
+  const shareTitle = activePayload.title || `${APP_CONFIG.appNamePrefix} ${APP_CONFIG.appNameSuffix}`;
+  const shareText = activePayload.text || shareTitle;
 
   const notifyShared = (channel) => {
-    if (!payload.messageId) {
+    if (!activePayload.messageId) {
       trackEvent("share", {
-        target_type: payload.targetType || "content",
-        target_id: String(payload.targetId || shareUrl).slice(0, 140),
+        target_type: activePayload.targetType || "content",
+        target_id: String(activePayload.targetId || shareUrl).slice(0, 140),
         category: channel || "native",
         metadata: { channel: channel || "native", url: shareUrl }
       });
     }
-    if (typeof payload.onShared === "function") {
+    if (typeof activePayload.onShared === "function") {
       try {
-        payload.onShared(channel);
+        activePayload.onShared(channel);
       } catch (_) {}
     }
   };
@@ -172,12 +175,12 @@ export default function ShareSheetModal() {
     setSendingTo((prev) => ({ ...prev, [uname]: true }));
     try {
       const postMatch = String(shareUrl || "").match(/\/v\/([A-Za-z0-9_-]+)/);
-      const isSharedPost = Boolean(payload.messageId || (postMatch && postMatch[1]));
+      const isSharedPost = Boolean(activePayload.messageId || (postMatch && postMatch[1]));
       const cleanNote =
-        payload.title &&
-        payload.title !== shareUrl &&
-        !String(payload.title).startsWith("http")
-          ? String(payload.title).trim()
+        activePayload.title &&
+        activePayload.title !== shareUrl &&
+        !String(activePayload.title).startsWith("http")
+          ? String(activePayload.title).trim()
           : "";
 
       const payloadBody = isSharedPost
@@ -357,7 +360,9 @@ export default function ShareSheetModal() {
           : "0 -6px 24px rgba(0, 0, 0, 0.28)",
         color: "#f4f4f5",
         boxSizing: "border-box",
-        animation: "shareSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+        animation: sharePresence.isExiting
+          ? "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -423,14 +428,14 @@ export default function ShareSheetModal() {
             marginBottom: "14px"
           }}
         >
-          {(payload.thumbnailUrl || payload.avatarUrl) && (
+          {(activePayload.thumbnailUrl || activePayload.avatarUrl) && (
             <img
-              src={payload.thumbnailUrl || payload.avatarUrl}
+              src={activePayload.thumbnailUrl || activePayload.avatarUrl}
               alt=""
               style={{
                 width: "44px",
                 height: "44px",
-                borderRadius: payload.avatarUrl && !payload.thumbnailUrl ? "50%" : "10px",
+                borderRadius: activePayload.avatarUrl && !activePayload.thumbnailUrl ? "50%" : "10px",
                 objectFit: "cover",
                 flexShrink: 0,
                 backgroundColor: "#09090b"
@@ -460,7 +465,7 @@ export default function ShareSheetModal() {
                 marginTop: "2px"
               }}
             >
-              {payload.subtitle ? `${payload.subtitle} • ` : ""}
+              {activePayload.subtitle ? `${activePayload.subtitle} • ` : ""}
               {shareUrl.replace(/^https?:\/\//, "")}
             </div>
           </div>
@@ -736,7 +741,13 @@ export default function ShareSheetModal() {
         alignItems: "flex-end",
         justifyContent: isPlayerSideAnchor ? "center" : (isDesktop && middlePaneRect ? "flex-start" : "center"),
         overscrollBehavior: "contain",
-        touchAction: "none"
+        touchAction: "none",
+        pointerEvents: sharePresence.isExiting ? "none" : "auto",
+        animation: !isPlayerSideAnchor
+          ? (sharePresence.isExiting
+              ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+              : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+          : "none"
       }}
       onClick={(e) => {
         e.stopPropagation();

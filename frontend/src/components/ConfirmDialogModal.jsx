@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 
 export default function ConfirmDialogModal() {
   const [dialog, setDialog] = useState(null);
+  const presence = useMotionPresence(dialog, MOTION_DURATIONS.sheet);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 768 : false
   );
@@ -50,9 +52,9 @@ export default function ConfirmDialogModal() {
     return () => window.removeEventListener("keydown", onKey);
   }, [dialog, handleSafeCancel]);
 
-  if (!dialog) return null;
-
-  const isDestructive = Boolean(dialog.destructive);
+  if (!presence.mounted || !presence.value) return null;
+  const activeDialog = presence.value;
+  const isDestructive = Boolean(activeDialog.destructive);
 
   return createPortal(
     <div
@@ -68,7 +70,11 @@ export default function ConfirmDialogModal() {
         alignItems: isDesktop ? "center" : "flex-end",
         justifyContent: "center",
         overscrollBehavior: "contain",
-        touchAction: "none"
+        touchAction: "none",
+        pointerEvents: presence.isExiting ? "none" : "auto",
+        animation: presence.isExiting
+          ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -89,9 +95,13 @@ export default function ConfirmDialogModal() {
             : "0 -6px 24px rgba(0, 0, 0, 0.28)",
           color: "#f4f4f5",
           boxSizing: "border-box",
-          animation: isDesktop
-            ? "confirmFadeScale 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
-            : "slideUpModal 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+          animation: presence.isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
         }}
         onClick={(e) => e.stopPropagation()}
       >

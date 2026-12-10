@@ -19,8 +19,9 @@ const LEGAL_TABS = [
   { id: "2257", label: "2257 Compliance", shortLabel: "2257", charter: "Section 06 · 18 U.S.C. § 2257" }
 ];
 
-export default function LegalPages({ onBack, initialPage = "terms" }) {
+export default function LegalPages({ onBack, initialPage = "terms", isExiting = false }) {
   const [activePage, setActivePage] = useState(initialPage);
+  const [tabDirection, setTabDirection] = useState("initial");
   const [isDesktop, setIsDesktop] = useState(typeof window !== "undefined" ? window.innerWidth > 768 : true);
 
   const containerRef = useRef(null);
@@ -78,6 +79,11 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
   }, [activePage]);
 
   const handleTabSelect = (tabId) => {
+    const prevIdx = LEGAL_TABS.findIndex((t) => t.id === activePage);
+    const nextIdx = LEGAL_TABS.findIndex((t) => t.id === tabId);
+    if (prevIdx !== -1 && nextIdx !== -1 && prevIdx !== nextIdx) {
+      setTabDirection(nextIdx > prevIdx ? "forward" : "backward");
+    }
     setActivePage(tabId);
     window.history.replaceState(
       { ...(window.history.state || {}), legal: tabId }, 
@@ -104,7 +110,18 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
   };
 
   return (
-    <div ref={containerRef} className="legal-shell hide-scrollbar" style={containerStyle}>
+    <div
+      ref={containerRef}
+      className="legal-shell hide-scrollbar"
+      style={{
+        ...containerStyle,
+        pointerEvents: isExiting ? "none" : "auto",
+        boxShadow: "-12px 0 32px rgba(0, 0, 0, 0.48)",
+        animation: isExiting
+          ? "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+      }}
+    >
       {/* 🟢 ATELIER TOP HEADER BAR */}
       <header style={headerStyle}>
         <div style={headerInnerStyle}>
@@ -213,7 +230,16 @@ export default function LegalPages({ onBack, initialPage = "terms" }) {
           </div>
 
           {/* Editorial Article Content */}
-          <div className="legal-article-content selectable-text">
+          <div
+            key={`legal-${activePage}`}
+            className={`legal-article-content selectable-text${
+              tabDirection === "forward"
+                ? " nhm-sub-forward-in"
+                : tabDirection === "backward"
+                  ? " nhm-sub-backward-in"
+                  : ""
+            }`}
+          >
             {renderContent()}
           </div>
 

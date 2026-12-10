@@ -31,9 +31,11 @@ export default function PremiumUnlockModal({
   onClose,
   onUnlocked,
   onOpenCreator,
-  zIndex = 1000085
+  zIndex = 1000085,
+  isActive = true,
+  isExiting = false
 }) {
-  const handleSafeClose = useModalHistory(Boolean(video), onClose, "premiumUnlock");
+  const handleSafeClose = useModalHistory(Boolean(video && isActive), onClose, "premiumUnlock");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
@@ -287,7 +289,11 @@ export default function PremiumUnlockModal({
         ...anchorBoxStyle,
         alignItems: isAnchoredSheet ? "flex-end" : "center",
         padding: isAnchoredSheet ? 0 : "16px",
-        zIndex
+        zIndex,
+        pointerEvents: isExiting ? "none" : "auto",
+        animation: isExiting
+          ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }}
     >
       <div
@@ -298,7 +304,9 @@ export default function PremiumUnlockModal({
                 maxWidth: "100%",
                 borderRadius: "24px 24px 0 0",
                 borderBottom: "none",
-                animation: "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                animation: isExiting
+                  ? "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                  : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
               }
             : isDesktop
               ? {
@@ -306,12 +314,16 @@ export default function PremiumUnlockModal({
                   maxWidth: "440px",
                   borderTop: "none",
                   boxShadow: "0 18px 48px rgba(0, 0, 0, 0.56)",
-                  animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                  animation: isExiting
+                    ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                    : "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
                 }
               : {
                   borderRadius: "24px 24px 0 0",
                   paddingBottom: "env(safe-area-inset-bottom, 0px)",
-                  animation: "nhmCommentSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                  animation: isExiting
+                    ? "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                    : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
                 })
         }}
       >

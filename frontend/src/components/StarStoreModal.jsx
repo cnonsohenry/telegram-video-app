@@ -21,9 +21,11 @@ export default function StarStoreModal({
   shortfall = 0,
   recommendedBundleId = null,
   initialTab = "buy",
-  zIndex = 1000090
+  zIndex = 1000090,
+  isActive = true,
+  isExiting = false
 }) {
-  const handleSafeClose = useModalHistory(true, onClose, "starStore");
+  const handleSafeClose = useModalHistory(Boolean(isActive), onClose, "starStore");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
@@ -361,7 +363,17 @@ export default function StarStoreModal({
   const canTelegramStars = Boolean(tg?.openInvoice);
 
   return createPortal(
-    <div style={{ ...overlayStyle, zIndex }}>
+    <div
+      style={{
+        ...overlayStyle,
+        zIndex,
+        pointerEvents: isExiting ? "none" : "auto",
+        boxShadow: "-12px 0 32px rgba(0, 0, 0, 0.48)",
+        animation: isExiting
+          ? "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+      }}
+    >
       {/* Glassmorphic Header */}
       <header style={topNavStyle}>
         <button onClick={handleBack} style={backBtnStyle} aria-label="Back">

@@ -42,7 +42,7 @@ import { trackEvent, reportClientIssue, reportPlaybackError, resolveStorageNode,
 import { recoverMediaElementWithR2Fallback, safePlay } from "../utils/mediaFallback";
 import { adoptFeedMediaHandoff, peekFeedMediaHandoff, releaseFeedMediaHandoff } from "../utils/mediaHandoff";
 
-export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, onCommentClick, onCreatorClick }) {
+export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, isActive = true, isExiting = false, onCommentClick, onCreatorClick }) {
   const isCoveredByOverlayRef = useRef(isCoveredByOverlay);
   useEffect(() => {
     isCoveredByOverlayRef.current = isCoveredByOverlay;
@@ -2093,7 +2093,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }
   };
 
-  useScrollLock(Boolean(video) && isDesktop);
+  useScrollLock(Boolean(video) && isDesktop && Boolean(isActive));
 
   // Prevent background feed scrolling on mobile without mutating html height/overflow
   // (which would force a collapsed mobile browser address bar back open).
@@ -2703,12 +2703,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       ref={containerRef} 
       style={isDesktop ? {
         ...desktopOverlayStyle,
-        backgroundColor: hasRevealedHandoff ? desktopOverlayStyle.backgroundColor : "rgba(9, 9, 11, 0)",
+        pointerEvents: isExiting ? "none" : "auto",
+        backgroundColor: (!hasRevealedHandoff || isExiting) ? "rgba(9, 9, 11, 0)" : desktopOverlayStyle.backgroundColor,
         transition: "background-color 180ms ease-out",
         padding: viewportSize.height < 640 ? "10px 20px" : desktopOverlayStyle.padding
       } : {
         ...overlayStyle,
-        backgroundColor: hasRevealedHandoff ? overlayStyle.backgroundColor : "rgba(9, 9, 11, 0)",
+        pointerEvents: isExiting ? "none" : "auto",
+        backgroundColor: (!hasRevealedHandoff || isExiting) ? "rgba(9, 9, 11, 0)" : overlayStyle.backgroundColor,
         transition: "background-color 180ms ease-out"
       }} 
       onClick={handleClose}
@@ -2940,11 +2942,13 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           width: `${desktopFrameMetrics.stageWidth}px`,
           height: `${desktopFrameMetrics.stageHeight}px`,
           opacity: hasRevealedHandoff ? 1 : 0.92,
-          transition: "opacity 180ms ease-out"
+          transition: "opacity 180ms ease-out",
+          ...(isExiting ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
         } : {
           ...stageStyle,
           background: "transparent",
-          flexDirection: "column"
+          flexDirection: "column",
+          ...(isExiting ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
         }}
         onClick={(e) => e.stopPropagation()}
       >

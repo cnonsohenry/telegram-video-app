@@ -8,6 +8,7 @@ import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { trackEvent } from "../utils/behaviorTracker";
 
 export default function EmailVerificationModal({
@@ -19,6 +20,7 @@ export default function EmailVerificationModal({
   onVerified
 }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "emailVerification");
+  const presence = useMotionPresence(Boolean(isOpen), MOTION_DURATIONS.sheet);
 
   const [email, setEmail] = useState("");
   const [isEditingEmail, setIsEditingEmail] = useState(false);
@@ -126,7 +128,7 @@ export default function EmailVerificationModal({
     }
   }, [otpSent]);
 
-  if (!isOpen) return null;
+  if (!presence.mounted) return null;
 
   const getReasonConfig = () => {
     switch (reason) {
@@ -340,7 +342,11 @@ export default function EmailVerificationModal({
     <div 
       style={{
         ...overlayStyle,
-        alignItems: isDesktop ? "center" : "flex-end"
+        alignItems: isDesktop ? "center" : "flex-end",
+        pointerEvents: presence.isExiting ? "none" : "auto",
+        animation: presence.isExiting
+          ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }} 
       onClick={handleSafeClose}
     >
@@ -349,7 +355,13 @@ export default function EmailVerificationModal({
           ...cardStyle,
           borderRadius: isDesktop ? "22px" : "24px 24px 0 0",
           border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-          animation: isDesktop ? "promptFadeScale 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards" : "promptSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards"
+          animation: presence.isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
         }} 
         onClick={(e) => e.stopPropagation()}
       >

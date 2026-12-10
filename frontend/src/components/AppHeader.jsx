@@ -17,6 +17,7 @@ import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 import { APP_CONFIG } from "../config";
 import { getPostDisplayName } from "../utils/date";
 import { useScrollLock } from "../utils/scrollLock";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { getAuthAndViewerHeaders, dispatchPauseAllMedia } from "../utils/viewer";
 import { promptLogin } from "../utils/toast";
 import { getNextOverlayZIndex } from "../utils/zIndex";
@@ -99,6 +100,7 @@ export default function AppHeader({
   useEffect(() => {
     isSearchOpenRef.current = isSearchOpen;
   }, [isSearchOpen]);
+  const searchPresence = useMotionPresence(isSearchOpen, MOTION_DURATIONS.pop);
 
   const handleOpenSearch = () => {
     dispatchPauseAllMedia({ reason: "searchOpen" });
@@ -391,8 +393,22 @@ export default function AppHeader({
 
   return (
     <>
-      {isSearchOpen && createPortal(
-        <div style={{ ...searchOverlayStyle, zIndex: searchZIndex }}>
+      {searchPresence.mounted && createPortal(
+        <div
+          style={{
+            ...searchOverlayStyle,
+            zIndex: searchZIndex,
+            pointerEvents: searchPresence.isExiting ? "none" : "auto",
+            boxShadow: !isDesktop ? "-12px 0 32px rgba(0, 0, 0, 0.48)" : undefined,
+            animation: searchPresence.isExiting
+              ? (isDesktop
+                  ? "nhmDesktopPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                  : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+              : (isDesktop
+                  ? "nhmDesktopPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                  : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+          }}
+        >
           <div style={overlayHeaderStyle}>
             <button onClick={handleCloseSearch} style={searchBackBtnStyle} title="Back" aria-label="Back">
               <ArrowLeft size={28} strokeWidth={2.7} color="#f4f4f5" />

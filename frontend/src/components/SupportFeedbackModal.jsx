@@ -4,6 +4,7 @@ import { X, CheckCircle2, Loader2, AlertCircle, ShieldCheck } from "lucide-react
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { getNextOverlayZIndex } from "../utils/zIndex";
 import { getAuthAndViewerHeaders, getViewerId } from "../utils/viewer";
@@ -28,6 +29,7 @@ export default function SupportFeedbackModal({
   initialContext = null,
 }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "supportFeedback");
+  const presence = useMotionPresence(Boolean(isOpen), MOTION_DURATIONS.sheet);
   const [modalZIndex, setModalZIndex] = useState(1000260);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 768 : false
@@ -61,7 +63,7 @@ export default function SupportFeedbackModal({
     }
   }, [isOpen, initialCategory, user?.email]);
 
-  if (!isOpen) return null;
+  if (!presence.mounted) return null;
 
   const trimmedMsg = message.trim();
   const canSubmit = trimmedMsg.length >= 4 && !submitting;
@@ -129,6 +131,10 @@ export default function SupportFeedbackModal({
         justifyContent: "center",
         padding: isDesktop ? "18px" : "0",
         boxSizing: "border-box",
+        pointerEvents: presence.isExiting ? "none" : "auto",
+        animation: presence.isExiting
+          ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) handleSafeClose();
@@ -149,9 +155,13 @@ export default function SupportFeedbackModal({
           overflow: "hidden",
           color: "#e5e7eb",
           boxShadow: isDesktop ? "0 18px 44px rgba(0, 0, 0, 0.48)" : "0 -8px 28px rgba(0, 0, 0, 0.38)",
-          animation: isDesktop
-            ? "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
-            : "nhmSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)",
+          animation: presence.isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
         }}
       >
         {!isDesktop && (

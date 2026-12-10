@@ -40,6 +40,8 @@ export default function FollowListModal({
   followingCount = 0,
   isOwner = false,
   currentUser = null,
+  isActive = true,
+  isExiting = false,
   onClose,
   onTabChange,
   onSelectUser,
@@ -59,7 +61,7 @@ export default function FollowListModal({
   const [privateMessage, setPrivateMessage] = useState(initialCached?.privateMessage || "");
   const [totalCount, setTotalCount] = useState(initialCached?.totalCount ?? 0);
   const [pendingActionIds, setPendingActionIds] = useState({});
-  useScrollLock(true);
+  useScrollLock(Boolean(isActive));
 
   // Responsive desktop detection (standard breakpoint: 1024px)
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -474,7 +476,21 @@ export default function FollowListModal({
   );
 
   return createPortal(
-    <div style={{ ...styles.pageContainer, zIndex }}>
+    <div
+      style={{
+        ...styles.pageContainer,
+        zIndex,
+        pointerEvents: isExiting ? "none" : "auto",
+        boxShadow: !isDesktop ? "-12px 0 32px rgba(0, 0, 0, 0.48)" : undefined,
+        animation: isExiting
+          ? (isDesktop
+              ? "nhmDesktopPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+              : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+          : (isDesktop
+              ? "nhmDesktopPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+              : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+      }}
+    >
       {isDesktop ? (
         /* 🌟 DESKTOP 3-PANE MODULAR LAYOUT (Twitter/X Inspired) */
         <div style={styles.desktopContainerStyle}>

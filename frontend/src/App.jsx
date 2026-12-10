@@ -9,7 +9,10 @@ import {
 } from "./components/AtelierIdentity";
 import TapLiveEffect from "./components/TapLiveEffect";
 import { useAdZapper } from "./hooks/useAdZapper";
+import { useMotionPresence, MOTION_DURATIONS } from "./hooks/useMotionPresence";
 import { ShieldCheck } from "lucide-react";
+
+const TAB_ORDER = { home: 0, explore: 1, profile: 2, admin: 3 };
 
 /**
  * Retries transient mobile dynamic import() failures before surfacing to ErrorBoundary,
@@ -166,6 +169,29 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalConfig, setAuthModalConfig] = useState({ mode: "welcome", accountType: "member" });
   const showAuthModalRef = useRef(false);
+  const [animatingTab, setAnimatingTab] = useState(null);
+  const animatingTabTimerRef = useRef(null);
+
+  const triggerTabMotion = useCallback((fromTab, toTab) => {
+    if (!fromTab || !toTab || fromTab === toTab) return;
+    const fromIdx = TAB_ORDER[fromTab] ?? 1;
+    const toIdx = TAB_ORDER[toTab] ?? 1;
+    const dir = toIdx >= fromIdx ? "forward" : "backward";
+    if (animatingTabTimerRef.current) {
+      clearTimeout(animatingTabTimerRef.current);
+    }
+    setAnimatingTab({ tab: toTab, dir });
+    animatingTabTimerRef.current = setTimeout(() => {
+      animatingTabTimerRef.current = null;
+      setAnimatingTab(null);
+    }, 230);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (animatingTabTimerRef.current) clearTimeout(animatingTabTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     showAuthModalRef.current = showAuthModal;
@@ -434,6 +460,7 @@ export default function App() {
     const prevTab = activeTabRef.current;
     if (prevTab !== tabName) {
       saveMobileTabScroll(prevTab);
+      triggerTabMotion(prevTab, tabName);
     }
     if (typeof window !== "undefined" && window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
       updateLockedScrollY(tabScrollPositionsRef.current[tabName] || 0);
@@ -747,7 +774,9 @@ export default function App() {
       // 6. If search overlay or profile follow list was open, their popstate listeners handle it
       if (state.searchOpen || state.profileFollowList) {
         if (state.tab && state.tab !== activeTabRef.current) {
-          saveMobileTabScroll(activeTabRef.current);
+          const prevPopTab = activeTabRef.current;
+          saveMobileTabScroll(prevPopTab);
+          triggerTabMotion(prevPopTab, state.tab);
           if (window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
             updateLockedScrollY(tabScrollPositionsRef.current[state.tab] || 0);
           }
@@ -764,8 +793,10 @@ export default function App() {
       const targetTab = state.tab || params.get("tab") || (params.get("admin") === "true" ? "admin" : "home");
 
       if (targetTab !== activeTabRef.current) {
+        const prevPopTab = activeTabRef.current;
         dispatchPauseAllMedia({ reason: "popstateTabSwitch" });
-        saveMobileTabScroll(activeTabRef.current);
+        saveMobileTabScroll(prevPopTab);
+        triggerTabMotion(prevPopTab, targetTab);
         if (window.innerWidth <= 1024 && isBackgroundScrollLocked()) {
           updateLockedScrollY(tabScrollPositionsRef.current[targetTab] || 0);
         }
@@ -778,7 +809,7 @@ export default function App() {
 
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [getNextZIndex, restoreMobileTabScroll, saveMobileTabScroll]);
+  }, [getNextZIndex, restoreMobileTabScroll, saveMobileTabScroll, triggerTabMotion]);
 
   // 🟢 Seamless in-app legal page navigation
   const handleOpenLegal = useCallback((pageId) => {
@@ -1496,8 +1527,11 @@ export default function App() {
     }
   }, [isAdFreeZone]);
 
+  const videoPresence = useMotionPresence(activeVideo, MOTION_DURATIONS.playerExit);
+
   const hasFullscreenOverlay = Boolean(
     activeVideo ||
+    videoPresence.mounted ||
     activeCommentVideo ||
     showPaywall ||
     activeLegalPage ||
@@ -1536,6 +1570,35 @@ export default function App() {
   );
   const isPlayerCoveredByOverlay = hasHigherOverlayAbove(videoZIndex, { skipKey: "video" });
   const isCreatorCoveredByOverlay = hasHigherOverlayAbove(creatorZIndex, { skipKey: "creator", includeComment: true });
+
+  const paywallPresence = useMotionPresence(Boolean(showPaywall && isLoggedIn), MOTION_DURATIONS.push);
+  const legalPresence = useMotionPresence(activeLegalPage, MOTION_DURATIONS.pop);
+  const discoverPresence = useMotionPresence(Boolean(showDiscoverCreators), MOTION_DURATIONS.pop);
+  const creatorPresence = useMotionPresence(viewingCreator, MOTION_DURATIONS.pop);
+  const messagesPresence = useMotionPresence(
+    messagesModalState.isOpen && isLoggedIn ? messagesModalState : null,
+    MOTION_DURATIONS.pop
+  );
+  const notificationsPresence = useMotionPresence(
+    Boolean(showNotificationsModal && isLoggedIn),
+    MOTION_DURATIONS.pop
+  );
+  const starStorePresence = useMotionPresence(
+    starStoreState.isOpen && isLoggedIn ? starStoreState : null,
+    MOTION_DURATIONS.push
+  );
+  const premiumUnlockPresence = useMotionPresence(
+    premiumUnlockState.isOpen && premiumUnlockState.video ? premiumUnlockState : null,
+    MOTION_DURATIONS.card
+  );
+  const onboardingPresence = useMotionPresence(
+    Boolean(showOnboardingModal && isLoggedIn),
+    MOTION_DURATIONS.card
+  );
+  const authPresence = useMotionPresence(
+    Boolean(showAuthModal && !isLoggedIn),
+    MOTION_DURATIONS.card
+  );
 
   const [isGlobalScrollLocked, setIsGlobalScrollLocked] = useState(() => isBackgroundScrollLocked());
 
@@ -1988,6 +2051,11 @@ export default function App() {
       > 
         <div
           data-home-slide-container="true"
+          className={
+            isMobileViewport && animatingTab?.tab === "home"
+              ? (animatingTab.dir === "forward" ? "nhm-tab-forward-in" : "nhm-tab-backward-in")
+              : undefined
+          }
           style={isMobileViewport ? {
             display: activeTab === "home" ? "block" : "none",
             width: "100%"
@@ -2014,15 +2082,22 @@ export default function App() {
           )}
         </div>
 
-        <div style={isMobileViewport ? {
-          display: activeTab === "explore" ? "block" : "none",
-          width: "100%"
-        } : { 
-          ...slideContainerStyle,
-          transform: activeTab === "explore" ? "translateX(0)" : (activeTab === "home" ? "translateX(100%)" : "translateX(-100%)"),
-          opacity: activeTab === "explore" ? 1 : 0,
-          pointerEvents: activeTab === "explore" ? "auto" : "none"
-        }}>
+        <div
+          className={
+            isMobileViewport && animatingTab?.tab === "explore"
+              ? (animatingTab.dir === "forward" ? "nhm-tab-forward-in" : "nhm-tab-backward-in")
+              : undefined
+          }
+          style={isMobileViewport ? {
+            display: activeTab === "explore" ? "block" : "none",
+            width: "100%"
+          } : { 
+            ...slideContainerStyle,
+            transform: activeTab === "explore" ? "translateX(0)" : (activeTab === "home" ? "translateX(100%)" : "translateX(-100%)"),
+            opacity: activeTab === "explore" ? 1 : 0,
+            pointerEvents: activeTab === "explore" ? "auto" : "none"
+          }}
+        >
           {(visitedTabs.explore || activeTab === "explore") && (
             <Suspense fallback={<div style={{ minHeight: "100svh", background: "#09090b" }} />}>
               <Explore 
@@ -2041,15 +2116,22 @@ export default function App() {
           )}
         </div>
         
-        <div style={isMobileViewport ? {
-          display: activeTab === "profile" ? "block" : "none",
-          width: "100%"
-        } : { 
-          ...slideContainerStyle,
-          transform: activeTab === "profile" ? "translateX(0)" : "translateX(100%)",
-          opacity: activeTab === "profile" ? 1 : 0,
-          pointerEvents: activeTab === "profile" ? "auto" : "none"
-        }}>
+        <div
+          className={
+            isMobileViewport && animatingTab?.tab === "profile"
+              ? (animatingTab.dir === "forward" ? "nhm-tab-forward-in" : "nhm-tab-backward-in")
+              : undefined
+          }
+          style={isMobileViewport ? {
+            display: activeTab === "profile" ? "block" : "none",
+            width: "100%"
+          } : { 
+            ...slideContainerStyle,
+            transform: activeTab === "profile" ? "translateX(0)" : "translateX(100%)",
+            opacity: activeTab === "profile" ? 1 : 0,
+            pointerEvents: activeTab === "profile" ? "auto" : "none"
+          }}
+        >
           {(visitedTabs.profile || activeTab === "profile") && (
             <Suspense fallback={<div style={{ minHeight: "100svh", background: "#09090b" }} />}>
               {isLoggedIn ? (
@@ -2242,27 +2324,35 @@ export default function App() {
         </nav>
       )}
 
-      {showPaywall && isLoggedIn && (
+      {paywallPresence.mounted && (
         <Suspense fallback={null}>
-          <PaywallModal user={user} onClose={handleClosePaywall} zIndex={paywallZIndex} />
-        </Suspense>
-      )}
-
-      {activeLegalPage && (
-        <Suspense fallback={null}>
-          <LegalPages 
-            initialPage={activeLegalPage} 
-            onBack={handleCloseLegal} 
+          <PaywallModal
+            user={user}
+            onClose={handleClosePaywall}
+            zIndex={paywallZIndex}
+            isActive={!paywallPresence.isExiting}
+            isExiting={paywallPresence.isExiting}
           />
         </Suspense>
       )}
 
-      {activeVideo && (() => {
+      {legalPresence.mounted && legalPresence.value && (
+        <Suspense fallback={null}>
+          <LegalPages
+            initialPage={legalPresence.value}
+            onBack={handleCloseLegal}
+            isExiting={legalPresence.isExiting}
+          />
+        </Suspense>
+      )}
+
+      {videoPresence.mounted && videoPresence.value && (() => {
+        const renderedVideo = videoPresence.value;
         let resolvedNextVideo = null;
         try {
           const list = typeof window !== "undefined" ? window.__activeVideoPlaylist : null;
           if (Array.isArray(list) && list.length > 1) {
-            const idx = list.findIndex((item) => String(item?.message_id) === String(activeVideo?.message_id));
+            const idx = list.findIndex((item) => String(item?.message_id) === String(renderedVideo?.message_id));
             if (idx !== -1) {
               for (let j = idx + 1; j < list.length; j++) {
                 if (list[j]?.video_url) {
@@ -2274,15 +2364,25 @@ export default function App() {
           }
         } catch (_) {}
         const playerOverlay = (
-          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: activeVideo?.handoff_id ? "transparent" : "var(--bg-color)" }}>
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: videoZIndex,
+              background: (renderedVideo?.handoff_id || videoPresence.isExiting) ? "transparent" : "var(--bg-color)",
+              pointerEvents: videoPresence.isExiting ? "none" : "auto"
+            }}
+          >
             <Suspense fallback={null}>
-              <FullscreenPlayer 
-                video={activeVideo}
+              <FullscreenPlayer
+                video={renderedVideo}
                 nextVideo={resolvedNextVideo}
-                currentUser={user} 
-                onClose={handleCloseVideo} 
+                currentUser={user}
+                onClose={handleCloseVideo}
                 isDesktop={window.innerWidth > 1024}
                 isCoveredByOverlay={isPlayerCoveredByOverlay}
+                isActive={!videoPresence.isExiting}
+                isExiting={videoPresence.isExiting}
                 onCommentClick={handleOpenComments}
                 onCreatorClick={handleOpenCreator}
               />
@@ -2306,10 +2406,11 @@ export default function App() {
       )}
 
       {/* 🌟 DISCOVER CREATORS MODAL */}
-      {showDiscoverCreators && (
+      {discoverPresence.mounted && (
         <Suspense fallback={null}>
           <DiscoverCreatorsModal 
-            isOpen={showDiscoverCreators}
+            isOpen={!discoverPresence.isExiting}
+            isExiting={discoverPresence.isExiting}
             currentUser={user}
             onClose={handleCloseDiscoverCreators}
             onCreatorClick={(uname, options) => {
@@ -2322,10 +2423,10 @@ export default function App() {
       )}
 
       {/* 🟢 CREATOR PROFILE MODAL */}
-      {viewingCreator && (
+      {creatorPresence.mounted && creatorPresence.value && (
         <Suspense fallback={null}>
           <CreatorProfileModal 
-            creatorUsername={viewingCreator} 
+            creatorUsername={creatorPresence.value} 
             currentUser={user} 
             autoOpenSubscribe={creatorAutoSubscribe}
             onClose={handleCloseCreator} 
@@ -2334,17 +2435,20 @@ export default function App() {
             onSubscriptionUpdated={refreshUser}
             onCommentClick={handleOpenComments}
             isCoveredByOverlay={isCreatorCoveredByOverlay}
+            isActive={!creatorPresence.isExiting}
+            isExiting={creatorPresence.isExiting}
             zIndex={creatorZIndex}
           />
         </Suspense>
       )}
 
       {/* 🟢 DIRECT MESSAGES MODAL */}
-      {messagesModalState.isOpen && Boolean(isLoggedIn) && (
+      {messagesPresence.mounted && Boolean(isLoggedIn) && (
         <Suspense fallback={null}>
           <MessagesModal
-            isOpen={true}
-            initialPartner={messagesModalState.partner}
+            isOpen={!messagesPresence.isExiting}
+            isExiting={messagesPresence.isExiting}
+            initialPartner={messagesPresence.value?.partner || null}
             currentUser={user}
             onClose={handleCloseMessages}
             onOpenCreator={(uname, opts) => handleOpenCreator(uname, opts)}
@@ -2354,10 +2458,11 @@ export default function App() {
       )}
 
       {/* 🟢 IN-APP NOTIFICATIONS MODAL */}
-      {showNotificationsModal && Boolean(isLoggedIn) && (
+      {notificationsPresence.mounted && Boolean(isLoggedIn) && (
         <Suspense fallback={null}>
           <NotificationsModal
-            isOpen={true}
+            isOpen={!notificationsPresence.isExiting}
+            isExiting={notificationsPresence.isExiting}
             onClose={() => setShowNotificationsModal(false)}
             zIndex={notificationsZIndex}
           />
@@ -2365,13 +2470,15 @@ export default function App() {
       )}
 
       {/* ⭐ TELEGRAM-STYLE STARS STORE MODAL */}
-      {starStoreState.isOpen && Boolean(isLoggedIn) && (
+      {starStorePresence.mounted && starStorePresence.value && Boolean(isLoggedIn) && (
         <Suspense fallback={null}>
           <StarStoreModal
             user={user}
-            initialTab={starStoreState.initialTab}
-            shortfall={starStoreState.shortfall}
-            recommendedBundleId={starStoreState.recommendedBundleId}
+            initialTab={starStorePresence.value.initialTab}
+            shortfall={starStorePresence.value.shortfall}
+            recommendedBundleId={starStorePresence.value.recommendedBundleId}
+            isActive={!starStorePresence.isExiting}
+            isExiting={starStorePresence.isExiting}
             onClose={() => setStarStoreState((prev) => ({ ...prev, isOpen: false }))}
             onSuccess={() => refreshUser()}
             zIndex={starStoreZIndex}
@@ -2380,22 +2487,26 @@ export default function App() {
       )}
 
       {/* 🔓 QUICK PER-VIDEO STAR UNLOCK MODAL (2-5 Stars or Monthly VIP) */}
-      {premiumUnlockState.isOpen && Boolean(premiumUnlockState.video) && (
+      {premiumUnlockPresence.mounted && premiumUnlockPresence.value?.video && (
         <Suspense fallback={null}>
           <PremiumUnlockModal
-            video={premiumUnlockState.video}
+            video={premiumUnlockPresence.value.video}
             user={user}
+            isActive={!premiumUnlockPresence.isExiting}
+            isExiting={premiumUnlockPresence.isExiting}
             onClose={() => setPremiumUnlockState((prev) => ({ ...prev, isOpen: false, video: null }))}
             onUnlocked={(unlockedVid) => {
-              if (premiumUnlockState.onUnlocked) {
-                premiumUnlockState.onUnlocked(unlockedVid);
+              const fn = premiumUnlockPresence.value?.onUnlocked;
+              if (fn) {
+                fn(unlockedVid);
               } else {
                 handleOpenVideo(unlockedVid);
               }
             }}
             onOpenCreator={(uname, opts) => {
-              if (premiumUnlockState.onOpenCreator) {
-                premiumUnlockState.onOpenCreator(uname, opts);
+              const fn = premiumUnlockPresence.value?.onOpenCreator;
+              if (fn) {
+                fn(uname, opts);
               } else {
                 handleOpenCreator(uname, opts || { autoSubscribe: true });
               }
@@ -2406,10 +2517,11 @@ export default function App() {
       )}
 
       {/* 🟢 INTERESTS ONBOARDING MODAL */}
-      {showOnboardingModal && Boolean(isLoggedIn) && (
+      {onboardingPresence.mounted && Boolean(isLoggedIn) && (
         <Suspense fallback={null}>
           <InterestOnboardingModal
-            isOpen={true}
+            isOpen={!onboardingPresence.isExiting}
+            isExiting={onboardingPresence.isExiting}
             user={user}
             onClose={() => setShowOnboardingModal(false)}
             onSaved={(updatedSettings) => {
@@ -2424,18 +2536,16 @@ export default function App() {
       <ConfirmDialogModal />
       <ShareSheetModal />
 
-      {feedbackSheetState && (
-        <Suspense fallback={null}>
-          <SupportFeedbackModal
-            isOpen={true}
-            user={user}
-            initialCategory={feedbackSheetState.category}
-            initialSummary={feedbackSheetState.summary}
-            initialContext={feedbackSheetState.context}
-            onClose={() => setFeedbackSheetState(null)}
-          />
-        </Suspense>
-      )}
+      <Suspense fallback={null}>
+        <SupportFeedbackModal
+          isOpen={Boolean(feedbackSheetState)}
+          user={user}
+          initialCategory={feedbackSheetState?.category || "other"}
+          initialSummary={feedbackSheetState?.summary || ""}
+          initialContext={feedbackSheetState?.context || null}
+          onClose={() => setFeedbackSheetState(null)}
+        />
+      </Suspense>
 
       {/* 🟢 APP-NATIVE LOGIN PROMPT MODAL */}
       <LoginPromptModal 
@@ -2467,10 +2577,22 @@ export default function App() {
       />
 
       {/* 🟢 TOP-LEVEL AUTH MODAL (ALWAYS ON TOP OF PLAYERS AND MODALS) */}
-      {showAuthModal && !isLoggedIn && (
+      {authPresence.mounted && !isLoggedIn && (
         createPortal(
           <div 
-            style={{ position: "fixed", inset: 0, zIndex: TIER2_Z.AUTH_MODAL }}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: TIER2_Z.AUTH_MODAL,
+              pointerEvents: authPresence.isExiting ? "none" : "auto",
+              animation: authPresence.isExiting
+                ? (isMobileViewport
+                    ? "nhmSheetDown 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                    : "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+                : (isMobileViewport
+                    ? "nhmSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                    : "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <Suspense fallback={null}>

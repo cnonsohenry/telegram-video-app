@@ -153,6 +153,7 @@ function formatShortTime(ts) {
 
 export default function MessagesModal({
   isOpen,
+  isExiting = false,
   initialPartner = null,
   currentUser = null,
   onClose,
@@ -163,7 +164,7 @@ export default function MessagesModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  useScrollLock(Boolean(isOpen));
+  useScrollLock(Boolean(isOpen && !isExiting));
 
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
@@ -358,7 +359,9 @@ export default function MessagesModal({
         clearTimeout(closeFallbackTimerRef.current);
         closeFallbackTimerRef.current = null;
       }
-      resetInternalState();
+      if (!isExiting) {
+        resetInternalState();
+      }
       return;
     }
 
@@ -1075,7 +1078,7 @@ export default function MessagesModal({
         height: isDesktop ? "100%" : "100dvh",
         ...dmMobileBox,
         zIndex,
-        backgroundColor: isDesktop ? "rgba(5, 6, 8, 0.58)" : "#09090b",
+        backgroundColor: isDesktop ? "rgba(5, 6, 8, 0.58)" : "transparent",
         backdropFilter: isDesktop ? "blur(6px)" : "none",
         WebkitBackdropFilter: isDesktop ? "blur(6px)" : "none",
         display: "flex",
@@ -1084,7 +1087,10 @@ export default function MessagesModal({
         overflow: "hidden",
         overscrollBehavior: "contain",
         touchAction: isDesktop ? "auto" : "none",
-        animation: isDesktop ? "dmBackdropFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards" : "none"
+        pointerEvents: isExiting ? "none" : "auto",
+        animation: isDesktop
+          ? (isExiting ? "nhmBackdropOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards" : "nhmBackdropIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+          : "none"
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -1103,18 +1109,22 @@ export default function MessagesModal({
           backgroundSize: partner ? "380px 380px" : undefined,
           border: isDesktop ? "1px solid rgba(255, 255, 255, 0.06)" : "none",
           borderRadius: isDesktop ? "22px" : "0",
-          boxShadow: isDesktop ? "0 20px 56px rgba(0, 0, 0, 0.52)" : "none",
+          boxShadow: isDesktop ? "0 20px 56px rgba(0, 0, 0, 0.52)" : "-12px 0 32px rgba(0, 0, 0, 0.48)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
           overscrollBehavior: "contain",
           touchAction: "pan-y",
           color: "#f4f4f5",
-          animation: isDesktop
-            ? "dmDesktopModalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
-            : dmViewport.keyboardOpen
-              ? "none"
-              : "dmMobileModalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
+          animation: isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : dmViewport.keyboardOpen
+                  ? "none"
+                  : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
         }}
         onClick={(e) => e.stopPropagation()}
       >

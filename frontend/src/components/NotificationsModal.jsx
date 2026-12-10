@@ -14,11 +14,12 @@ const notifFilterCache = new Map();
 
 export default function NotificationsModal({
   isOpen,
+  isExiting = false,
   onClose,
   zIndex = 1000180
 }) {
-  const handleSafeClose = useModalHistory(Boolean(isOpen), onClose, "notificationsModal");
-  useScrollLock(Boolean(isOpen));
+  const handleSafeClose = useModalHistory(Boolean(isOpen && !isExiting), onClose, "notificationsModal");
+  useScrollLock(Boolean(isOpen && !isExiting));
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
@@ -185,7 +186,7 @@ export default function NotificationsModal({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen && !isExiting) return null;
 
   return createPortal(
     <div
@@ -194,7 +195,7 @@ export default function NotificationsModal({
         inset: 0,
         height: isDesktop ? "100%" : "100dvh",
         zIndex,
-        backgroundColor: isDesktop ? "rgba(5, 6, 8, 0.58)" : "#09090b",
+        backgroundColor: isDesktop ? "rgba(5, 6, 8, 0.58)" : "transparent",
         backdropFilter: isDesktop ? "blur(6px)" : "none",
         WebkitBackdropFilter: isDesktop ? "blur(6px)" : "none",
         display: "flex",
@@ -202,7 +203,10 @@ export default function NotificationsModal({
         justifyContent: "center",
         overflow: "hidden",
         overscrollBehavior: "contain",
-        animation: isDesktop ? "notifBackdropIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards" : "none"
+        pointerEvents: isExiting ? "none" : "auto",
+        animation: isDesktop
+          ? (isExiting ? "nhmBackdropOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards" : "nhmBackdropIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+          : "none"
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -218,15 +222,19 @@ export default function NotificationsModal({
           backgroundColor: isDesktop ? "#111215" : "#09090b",
           border: isDesktop ? "1px solid rgba(255, 255, 255, 0.06)" : "none",
           borderRadius: isDesktop ? "22px" : "0",
-          boxShadow: isDesktop ? "0 20px 56px rgba(0, 0, 0, 0.52)" : "none",
+          boxShadow: isDesktop ? "0 20px 56px rgba(0, 0, 0, 0.52)" : "-12px 0 32px rgba(0, 0, 0, 0.48)",
           color: "#f4f4f5",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
           overscrollBehavior: "contain",
-          animation: isDesktop
-            ? "notifDesktopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
-            : "notifMobileIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
+          animation: isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
         }}
       >
         {/* Top Bar */}

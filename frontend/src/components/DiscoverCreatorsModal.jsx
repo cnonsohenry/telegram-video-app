@@ -20,6 +20,7 @@ let memoryCachedCreators = null;
 
 export default function DiscoverCreatorsModal({ 
   isOpen, 
+  isExiting = false,
   onClose, 
   currentUser, 
   onCreatorClick,
@@ -58,7 +59,7 @@ export default function DiscoverCreatorsModal({
   const [loadingFollowMap, setLoadingFollowMap] = useState({});
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 768);
   const isFirstSearchRef = useRef(true);
-  useScrollLock(Boolean(isOpen));
+  useScrollLock(Boolean(isOpen && !isExiting));
 
   // Resize listener
   useEffect(() => {
@@ -283,12 +284,32 @@ export default function DiscoverCreatorsModal({
     });
   }, [creators, selectedCategory, searchQuery]);
 
-  if (!isOpen) return null;
+  if (!isOpen && !isExiting) return null;
 
   const modalContent = (
-    <div style={{ ...backdropStyle, zIndex: zIndex || 1000060 }} onClick={handleSafeClose}>
+    <div
+      style={{
+        ...backdropStyle,
+        zIndex: zIndex || 1000060,
+        pointerEvents: isExiting ? "none" : "auto",
+        animation: isExiting
+          ? (isDesktop ? "nhmBackdropOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards" : "none")
+          : (isDesktop ? "nhmBackdropIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards" : "none")
+      }}
+      onClick={handleSafeClose}
+    >
       <div 
-        style={isDesktop ? desktopModalStyle : mobileModalStyle} 
+        style={{
+          ...(isDesktop ? desktopModalStyle : mobileModalStyle),
+          boxShadow: !isDesktop ? "-12px 0 32px rgba(0, 0, 0, 0.48)" : desktopModalStyle.boxShadow,
+          animation: isExiting
+            ? (isDesktop
+                ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+            : (isDesktop
+                ? "nhmCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Fixed Header: ONLY Back button, Title and Close button */}

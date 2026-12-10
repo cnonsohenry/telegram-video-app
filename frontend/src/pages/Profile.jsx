@@ -29,6 +29,7 @@ import DesktopLeftSidebar from "../components/DesktopLeftSidebar";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
 import PullToRefresh from "../components/PullToRefresh";
 import { useVideos } from "../hooks/useVideos";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 
@@ -259,6 +260,17 @@ export default function Profile({
   useEffect(() => {
     followListTabRef.current = followListTab;
   }, [followListTab]);
+
+  const settingsPresence = useMotionPresence(currentView === "settings", MOTION_DURATIONS.pop);
+  const followListPresence = useMotionPresence(
+    followListTab && user?.username ? followListTab : null,
+    MOTION_DURATIONS.pop
+  );
+  const previewCreatorPresence = useMotionPresence(
+    showPreviewModal && user?.username ? user.username : null,
+    MOTION_DURATIONS.pop
+  );
+  const discoverPresence = useMotionPresence(Boolean(showDiscoverModal), MOTION_DURATIONS.pop);
 
   const handleOpenFollowList = useCallback((tab) => {
     setFollowListZIndex(getNextOverlayZIndex());
@@ -1085,96 +1097,6 @@ export default function Profile({
     }
   };
 
-  if (currentView === "settings") {
-    return (
-      <>
-        <SettingsView 
-          user={user}
-          creatorStats={creatorStats}
-          onBack={handleCloseSettings} 
-          onLogout={onLogout}
-          onOpenEditProfile={() => setShowEditModal(true)}
-          onOpenCreatorStudio={() => setShowStudioModal(true)}
-          onOpenFanView={() => {
-            if (user?.username) {
-              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: user.username }));
-            }
-          }}
-          onOpenBecomeCreator={() => setShowSetupModal(true)}
-          onOpenUpload={() => {
-            setUploadDefaultCategory(activeTab === "premium" ? "premium" : "community");
-            setShowUploadModal(true);
-          }}
-          onShareProfile={handleShareProfile}
-          onUpdateUser={handleUpdateSuccess}
-        />
-
-        {/* 🌟 MODALS ACCESSIBLE DIRECTLY FROM SETTINGS */}
-        {showEditModal && (
-          <EditProfileModal 
-            user={user}
-            onClose={() => setShowEditModal(false)}
-            onOpenCreatorSetup={() => setShowSetupModal(true)}
-            onUpdateSuccess={(updatedUser, shouldClose = true) => {
-              handleUpdateSuccess(updatedUser);
-              if (shouldClose) setShowEditModal(false);
-            }}
-          />
-        )}
-
-        {showSetupModal && (
-          <CreatorSetupModal 
-            user={user}
-            onClose={() => setShowSetupModal(false)}
-            onSetupSuccess={(updatedUser, meta) => {
-              handleUpdateSuccess(updatedUser);
-              if (meta?.completed) {
-                setShowSetupModal(false);
-                if (meta?.action === "upload") {
-                  setUploadDefaultCategory(Number(updatedUser?.subscription_price || 0) > 0 ? "premium" : "community");
-                  setShowUploadModal(true);
-                } else if (meta?.action === "studio") {
-                  setShowStudioModal(true);
-                }
-              }
-            }}
-          />
-        )}
-
-        {showPreviewModal && user?.username && (
-          <CreatorProfileModal 
-            creatorUsername={user.username}
-            currentUser={user}
-            onClose={() => setShowPreviewModal(false)}
-            onVideoClick={handleOpenVideo}
-            setShowPaywall={setShowPaywall}
-          />
-        )}
-
-        {showStudioModal && (
-          <CreatorStudioModal 
-            isOpen={showStudioModal}
-            onClose={() => setShowStudioModal(false)}
-            user={user}
-            onUpdateUser={(updated) => {
-              handleUpdateSuccess(updated);
-            }}
-          />
-        )}
-
-        {showUploadModal && (
-          <CreatorUploadModal 
-            isOpen={showUploadModal}
-            onClose={() => setShowUploadModal(false)}
-            onSuccess={handleUploadSuccess}
-            defaultCategory={uploadDefaultCategory}
-            user={user}
-          />
-        )}
-      </>
-    );
-  }
-
   const formatStat = (num) => {
     const n = Number(num) || 0;
     return Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n);
@@ -1717,7 +1639,7 @@ export default function Profile({
         }}>
           
           {activeGroup && (
-            <div style={groupHeaderStyle}>
+            <div key={`pgrp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
               <button onClick={handleCloseGroup} style={backButtonStyle}>
                 <ArrowLeft size={24} strokeWidth={2.6} color="#f4f4f5" />
                 <span>Back to profile</span>
@@ -2344,16 +2266,44 @@ export default function Profile({
         </div>
       )}
 
+      {/* 🌟 SETTINGS OVERLAY (Preserves Profile underneath for smooth forward/back motion) */}
+      {settingsPresence.mounted && (
+        <SettingsView
+          user={user}
+          creatorStats={creatorStats}
+          isActive={!settingsPresence.isExiting}
+          isExiting={settingsPresence.isExiting}
+          onBack={handleCloseSettings}
+          onLogout={onLogout}
+          onOpenEditProfile={() => setShowEditModal(true)}
+          onOpenCreatorStudio={() => setShowStudioModal(true)}
+          onOpenFanView={() => {
+            if (user?.username) {
+              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: user.username }));
+            }
+          }}
+          onOpenBecomeCreator={() => setShowSetupModal(true)}
+          onOpenUpload={() => {
+            setUploadDefaultCategory(activeTab === "premium" ? "premium" : "community");
+            setShowUploadModal(true);
+          }}
+          onShareProfile={handleShareProfile}
+          onUpdateUser={handleUpdateSuccess}
+        />
+      )}
+
       {/* 🌟 FOLLOWERS / FOLLOWING LIST MODAL */}
-      {followListTab && user?.username && (
+      {followListPresence.mounted && followListPresence.value && user?.username && (
         <FollowListModal
           username={user.username}
           displayName={user.display_name || user.username}
-          initialTab={followListTab}
+          initialTab={followListPresence.value}
           followersCount={followersCount}
           followingCount={followingCount}
           isOwner={true}
           currentUser={user}
+          isActive={!followListPresence.isExiting}
+          isExiting={followListPresence.isExiting}
           zIndex={followListZIndex}
           onClose={handleCloseFollowList}
           onTabChange={handleFollowListTabChange}
@@ -2416,10 +2366,12 @@ export default function Profile({
       )}
 
       {/* 🌟 CREATOR FAN PREVIEW MODAL */}
-      {showPreviewModal && user?.username && (
+      {previewCreatorPresence.mounted && previewCreatorPresence.value && (
         <CreatorProfileModal 
-          creatorUsername={user.username}
+          creatorUsername={previewCreatorPresence.value}
           currentUser={user}
+          isActive={!previewCreatorPresence.isExiting}
+          isExiting={previewCreatorPresence.isExiting}
           onClose={() => setShowPreviewModal(false)}
           onVideoClick={handleOpenVideo}
           setShowPaywall={setShowPaywall}
@@ -2459,9 +2411,10 @@ export default function Profile({
       )}
 
       {/* 🌟 DISCOVER CREATORS MODAL */}
-      {showDiscoverModal && (
+      {discoverPresence.mounted && (
         <DiscoverCreatorsModal 
-          isOpen={showDiscoverModal}
+          isOpen={!discoverPresence.isExiting}
+          isExiting={discoverPresence.isExiting}
           currentUser={user}
           onClose={() => setShowDiscoverModal(false)}
           onCreatorClick={(uname) => {

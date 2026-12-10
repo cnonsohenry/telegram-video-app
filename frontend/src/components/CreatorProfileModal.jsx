@@ -34,6 +34,7 @@ import { isUserSubscribedToCreator } from "../utils/subscription";
 import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks } from "../utils/bioLinks";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { useScrollLock } from "../utils/scrollLock";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { 
@@ -69,6 +70,8 @@ export default function CreatorProfileModal({
   onSubscriptionUpdated,
   onCommentClick,
   isCoveredByOverlay = false,
+  isActive = true,
+  isExiting = false,
   zIndex
 }) {
   const normalizedTarget = String(creatorUsername || "").toLowerCase().replace(/^@/, "").trim();
@@ -86,6 +89,7 @@ export default function CreatorProfileModal({
     const st = window.history.state || {};
     return (st.creatorFollowList && st.creatorFollowListUser === normalizedTarget) ? st.creatorFollowList : null;
   });
+  const followListPresence = useMotionPresence(followListTab, MOTION_DURATIONS.pop);
   const followListTabRef = useRef(followListTab);
   useEffect(() => {
     followListTabRef.current = followListTab;
@@ -159,7 +163,15 @@ export default function CreatorProfileModal({
   const [avatarShareCopied, setAvatarShareCopied] = useState(false);
   const [previewImgMeta, setPreviewImgMeta] = useState({ width: 0, height: 0, isSvg: false });
   const avatarLightboxRef = useRef(null);
-  useScrollLock(true);
+  useScrollLock(Boolean(isActive));
+  const [navPushSeq, setNavPushSeq] = useState(0);
+  const prevTargetRef = useRef(normalizedTarget);
+  useEffect(() => {
+    if (prevTargetRef.current && prevTargetRef.current !== normalizedTarget) {
+      setNavPushSeq((s) => s + 1);
+    }
+    prevTargetRef.current = normalizedTarget;
+  }, [normalizedTarget]);
   const handleCloseAvatarPreview = useModalHistory(showAvatarPreview, () => setShowAvatarPreview(false), "avatarPreview");
   const mobileScrollRef = useRef(null);
   const desktopScrollRef = useRef(null);
@@ -1976,7 +1988,7 @@ export default function CreatorProfileModal({
                   boxSizing: "border-box"
                 }}>
                   {activeGroup && (
-                    <div style={groupHeaderStyle}>
+                    <div key={`grp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
                       <button type="button" onClick={handleCloseGroup} style={groupBackBtnStyle}>
                         <ArrowLeft size={20} strokeWidth={2.4} color="#f4f4f5" />
                         <span>Back to profile</span>
@@ -2083,11 +2095,21 @@ export default function CreatorProfileModal({
 
   const profileModalContent = (
     <div
+      key={`creator-shell-${navPushSeq}`}
       ref={!isDesktop ? mobileScrollRef : null}
       onScroll={!isDesktop ? handleProfileScroll : undefined}
       style={{
         ...containerStyle,
         zIndex: zIndex || 1000040,
+        pointerEvents: isExiting ? "none" : "auto",
+        boxShadow: !isDesktop ? "-12px 0 32px rgba(0, 0, 0, 0.48)" : undefined,
+        animation: isExiting
+          ? (isDesktop
+              ? "nhmDesktopPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+              : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+          : (isDesktop
+              ? "nhmDesktopPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+              : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"),
         overflow: isDesktop ? "hidden" : undefined,
         overflowY: isDesktop ? "hidden" : "auto",
         overflowX: "clip",
@@ -2429,15 +2451,17 @@ export default function CreatorProfileModal({
       )}
 
       {/* 👥 FOLLOWERS / FOLLOWING LIST MODAL */}
-      {followListTab && (
+      {followListPresence.mounted && followListPresence.value && (
         <FollowListModal
           username={creatorData?.username || creatorUsername}
           displayName={creatorData?.display_name || creatorUsername}
-          initialTab={followListTab}
+          initialTab={followListPresence.value}
           followersCount={followersCount}
           followingCount={followingCount}
           currentUser={currentUser}
           isOwner={isOwner}
+          isActive={!followListPresence.isExiting}
+          isExiting={followListPresence.isExiting}
           zIndex={subOverlayZIndex}
           onClose={handleCloseFollowList}
           onTabChange={handleFollowListTabChange}

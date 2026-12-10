@@ -21,12 +21,13 @@ const INTEREST_OPTIONS = [
 
 export default function InterestOnboardingModal({
   isOpen,
+  isExiting = false,
   onClose,
   user = null,
   onSaved = null,
   zIndex = 1000320
 }) {
-  const handleSafeClose = useModalHistory(Boolean(isOpen), onClose, "interestOnboarding");
+  const handleSafeClose = useModalHistory(Boolean(isOpen && !isExiting), onClose, "interestOnboarding");
   const [step, setStep] = useState(1);
   const [selectedCats, setSelectedCats] = useState(() =>
     Array.isArray(user?.settings?.preferred_categories)
@@ -146,7 +147,7 @@ export default function InterestOnboardingModal({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen && !isExiting) return null;
 
   return createPortal(
     <div
@@ -161,7 +162,11 @@ export default function InterestOnboardingModal({
         alignItems: "center",
         justifyContent: "center",
         padding: "16px",
-        boxSizing: "border-box"
+        boxSizing: "border-box",
+        pointerEvents: isExiting ? "none" : "auto",
+        animation: isExiting
+          ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) persistPreferences(true);
@@ -183,7 +188,10 @@ export default function InterestOnboardingModal({
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          gap: "16px"
+          gap: "16px",
+          animation: isExiting
+            ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+            : "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
         }}
       >
         {/* Header */}

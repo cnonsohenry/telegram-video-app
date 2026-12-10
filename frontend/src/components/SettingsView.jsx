@@ -36,6 +36,7 @@ import { AtelierShareGlyph } from "./AtelierIdentity";
 import { showToast, promptEmailVerification, openShareSheet, showConfirm, openFeedbackSheet } from "../utils/toast";
 import { trackEvent } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
+import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { notifyPlaybackPrefsChanged, getAuthAndViewerHeaders } from "../utils/viewer";
 import AccountSecurityModals from "./AccountSecurityModals";
 import { formatStars, starsToUsd, openStarStoreModal } from "../utils/stars";
@@ -55,35 +56,52 @@ export default function SettingsView({
   onOpenBecomeCreator,
   onOpenUpload,
   onShareProfile,
-  onUpdateUser
+  onUpdateUser,
+  isActive = true,
+  isExiting = false
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [activeSubView, setActiveSubView] = useState(null); // 'account' | 'privacy' | 'notifications' | 'media' | 'subscriptions' | 'about'
+  const [subViewDir, setSubViewDir] = useState("initial");
+  const prevSubViewRef = useRef(null);
   const [accountModalType, setAccountModalType] = useState(null); // null | 'username' | 'password'
   const handleCloseAccountModal = useModalHistory(
-    Boolean(accountModalType),
+    Boolean(accountModalType && isActive),
     () => setAccountModalType(null),
     "settingsAccountEdit"
   );
   const [showSearchModal, setShowSearchModal] = useState(false);
+  const searchPresence = useMotionPresence(Boolean(showSearchModal && isActive), MOTION_DURATIONS.pop);
   const [searchQuery, setSearchQuery] = useState("");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
 
   const searchInputRef = useRef(null);
 
+  useEffect(() => {
+    const prev = prevSubViewRef.current;
+    if (prev && !activeSubView) {
+      setSubViewDir("backward");
+    } else if (!prev && activeSubView) {
+      setSubViewDir("forward");
+    } else if (prev && activeSubView && prev !== activeSubView) {
+      setSubViewDir("forward");
+    }
+    prevSubViewRef.current = activeSubView;
+  }, [activeSubView]);
+
   // Back Button integration for modals & sub-views in Settings
   const handleCloseLogoutConfirm = useModalHistory(
-    showLogoutConfirm,
+    Boolean(showLogoutConfirm && isActive),
     () => setShowLogoutConfirm(false),
     "logoutConfirm"
   );
   const handleCloseSubView = useModalHistory(
-    Boolean(activeSubView),
+    Boolean(activeSubView && isActive),
     () => setActiveSubView(null),
     "settingsModal"
   );
   const handleCloseSearchModal = useModalHistory(
-    showSearchModal,
+    Boolean(showSearchModal && isActive),
     () => {
       setShowSearchModal(false);
       setSearchQuery("");
@@ -571,7 +589,16 @@ export default function SettingsView({
   };
 
   return createPortal(
-    <div style={containerStyle}>
+    <div
+      style={{
+        ...containerStyle,
+        pointerEvents: isExiting ? "none" : "auto",
+        boxShadow: "-12px 0 32px rgba(0, 0, 0, 0.48)",
+        animation: isExiting
+          ? "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+          : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+      }}
+    >
       {/* TOP NAVIGATION HEADER */}
       <div style={navBarStyle}>
         <button
@@ -590,7 +617,14 @@ export default function SettingsView({
         <div style={innerWrapperStyle}>
           {!activeSubView ? (
             /* ==================== MAIN INSTAGRAM SETTINGS VIEW ==================== */
-            <div key="settings-main" style={{ animation: "settingsFadeSlideIn 0.18s ease-out" }}>
+            <div
+              key="settings-main"
+              style={{
+                animation: subViewDir === "backward"
+                  ? "nhmSubBackwardIn 200ms cubic-bezier(0.22, 1, 0.36, 1)"
+                  : "settingsFadeSlideIn 0.18s ease-out"
+              }}
+            >
               {/* Search Bar Pill */}
               <div style={{ padding: "6px 16px 14px 16px" }}>
                 <button
@@ -846,7 +880,7 @@ export default function SettingsView({
               key={`sub-${activeSubView}`}
               style={{
                 padding: "8px 0 36px 0",
-                animation: "settingsPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+                animation: "nhmSubForwardIn 200ms cubic-bezier(0.22, 1, 0.36, 1)"
               }}
             >
               {activeSubView === "account" && (
@@ -1251,13 +1285,17 @@ export default function SettingsView({
       </div>
 
       {/* ==================== INSTAGRAM-STYLE SEARCH SETTINGS MODAL ==================== */}
-      {showSearchModal && (
+      {searchPresence.mounted && (
         <div
           style={{
             ...searchModalBackdropStyle,
-            backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.36)" : "#09090b",
+            backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.36)" : "transparent",
             backdropFilter: "none",
-            WebkitBackdropFilter: "none"
+            WebkitBackdropFilter: "none",
+            pointerEvents: searchPresence.isExiting ? "none" : "auto",
+            animation: isDesktop
+              ? (searchPresence.isExiting ? "nhmBackdropOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards" : "nhmBackdropIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
+              : "none"
           }}
           onClick={() => {
             if (isDesktop) handleCloseSearchModal();
@@ -1271,13 +1309,17 @@ export default function SettingsView({
               backgroundColor: isDesktop ? "#0e0f13" : "#0a0b0d",
               border: "none",
               borderRadius: isDesktop ? "24px" : "0",
-              boxShadow: isDesktop ? "0 28px 80px rgba(0, 0, 0, 0.88)" : "none",
+              boxShadow: isDesktop ? "0 28px 80px rgba(0, 0, 0, 0.88)" : "-12px 0 32px rgba(0, 0, 0, 0.48)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
-              animation: isDesktop
-                ? "settingsSearchPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
-                : "settingsPushIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)"
+              animation: searchPresence.isExiting
+                ? (isDesktop
+                    ? "nhmCardOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
+                    : "nhmNavPopOut 190ms cubic-bezier(0.32, 0.72, 0, 1) forwards")
+                : (isDesktop
+                    ? "nhmCardIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                    : "nhmNavPushIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards")
             }}
             onClick={(e) => e.stopPropagation()}
           >
