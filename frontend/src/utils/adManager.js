@@ -38,15 +38,14 @@ function hasPendingAuthExemption(user) {
 }
 
 /**
- * Check if the user is eligible for an ad and triggers either Adsterra Smartlink
- * or ExoClick Popunder (both strictly gated to video-open taps and bypassed for
- * VIP / Subscriber / Creator / Admin accounts).
- * Returns true if an ad was displayed, false if skipped.
+ * Evaluates pre-open external ad triggers synchronously on tap so video opens with zero
+ * microtask delay when no Smartlink/Popunder opened.
+ * Returns { opened: boolean, waitPromise: Promise<boolean> | null }.
  */
-export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
+export function evaluateAndTriggerPreOpenAd(user, clickEvent = null) {
   // 1. VIP / Subscriber / Creator / Admin Exemption
   if (hasPendingAuthExemption(user)) {
-    return false;
+    return { opened: false, waitPromise: null };
   }
 
   // 2. Increment global video watch count
@@ -58,7 +57,7 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
   // 3. Respect initial ad-free grace period (first N videos free)
   const initialFree = Number(APP_CONFIG?.ads?.initialFreeVideos) || 2;
   if (nextCount <= initialFree) {
-    return false;
+    return { opened: false, waitPromise: null };
   }
 
   // 4. Shared Cooldown time check (prevents rapid-fire popups if browsing quickly)
@@ -68,7 +67,7 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
   const now = Date.now();
   const cooldownMs = getMinCooldownMs();
   if (!isNaN(lastAdTime) && lastAdTime > 0 && (now - lastAdTime) < cooldownMs) {
-    return false;
+    return { opened: false, waitPromise: null };
   }
 
   // 5. Adsterra Smartlink Frequency check (e.g. video #6, #12, #18)
@@ -87,17 +86,19 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
         metadata: { video_count: nextCount },
       });
       openSmartlink();
-      await adReturnWatcher();
-      trackEvent("ad_return", {
-        event_category: "ads",
-        target_type: "smartlink",
-        target_id: `freq_${nextCount}`,
-        duration_ms: Math.max(0, Date.now() - openedAt),
+      const waitPromise = adReturnWatcher().then(() => {
+        trackEvent("ad_return", {
+          event_category: "ads",
+          target_type: "smartlink",
+          target_id: `freq_${nextCount}`,
+          duration_ms: Math.max(0, Date.now() - openedAt),
+        });
+        return true;
       });
-      return true;
+      return { opened: true, waitPromise };
     } catch (err) {
       console.warn("[AD MANAGER] Error during ad display:", err);
-      return false;
+      return { opened: false, waitPromise: null };
     }
   }
 
@@ -115,21 +116,40 @@ export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
         });
         localStorage.setItem("last_ad_timestamp", now.toString());
         sessionStorage.setItem("just_saw_smartlink", "true");
-        await adReturnWatcher();
-        trackEvent("ad_return", {
-          event_category: "ads",
-          target_type: "popunder",
-          target_id: "exoclick",
-          duration_ms: Math.max(0, Date.now() - openedAt),
+        const waitPromise = adReturnWatcher().then(() => {
+          trackEvent("ad_return", {
+            event_category: "ads",
+            target_type: "popunder",
+            target_id: "exoclick",
+            duration_ms: Math.max(0, Date.now() - openedAt),
+          });
+          return true;
         });
-        return true;
+        return { opened: true, waitPromise };
       }
     } catch (err) {
       console.warn("[AD MANAGER] ExoClick popunder error:", err);
     }
   }
 
-  return false;
+  return { opened: false, waitPromise: null };
+}
+
+/**
+ * Check if the user is eligible for an ad and triggers either Adsterra Smartlink
+ * or ExoClick Popunder (both strictly gated to video-open taps and bypassed for
+ * VIP / Subscriber / Creator / Admin accounts).
+ * Returns true if an ad was displayed, false if skipped.
+ */
+export async function triggerSmartlinkIfEligible(user, clickEvent = null) {
+  const { waitPromise } = evaluateAndTriggerPreOpenAd(user, clickEvent);
+  if (!waitPromise) return false;
+  try {
+    return await waitPromise;
+  } catch (err) {
+    console.warn("[AD MANAGER] Error waiting for ad return:", err);
+    return false;
+  }
 }
 
 /**

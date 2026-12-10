@@ -56,7 +56,8 @@ const SupportFeedbackModal = lazyWithRetry(() => import("./components/SupportFee
 import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isSessionAdExempt, syncStoredUnlocksFromUser } from "./utils/subscription";
 import { openPremiumUnlockModal } from "./utils/stars";
-import { triggerSmartlinkIfEligible, syncVipAdFreeState } from "./utils/adManager";
+import { evaluateAndTriggerPreOpenAd, syncVipAdFreeState } from "./utils/adManager";
+import { clearUnadoptedFeedMediaHandoff } from "./utils/mediaHandoff";
 import { showToast, promptLogin, promptEmailVerification } from "./utils/toast";
 import { isBackgroundScrollLocked, acquireScrollLock, getLockedScrollY, updateLockedScrollY } from "./utils/scrollLock";
 import { claimAnonymousViewer, getAuthAndViewerHeaders, dispatchPauseAllMedia } from "./utils/viewer";
@@ -1873,12 +1874,17 @@ export default function App() {
 
   const handleOpenVideo = async (video, clickEvent = null) => {
     setVideoZIndex(getNextZIndex());
+    let pendingHandoffId = video?.handoff_id || null;
     try {
       if (video.category === "premium" || video.is_premium) {
         const creatorPrice = video.subscription_price !== undefined ? Number(video.subscription_price) : null;
         const hasFee = creatorPrice === null ? true : creatorPrice > 0;
         const hasAccess = Boolean(video.is_subscribed || video.is_unlocked || !hasFee || isUserSubscribedToCreator(user, video));
         if (!hasAccess) {
+          if (pendingHandoffId) {
+            clearUnadoptedFeedMediaHandoff(pendingHandoffId);
+            pendingHandoffId = null;
+          }
           const creatorHandle = getVideoCreatorHandle(video);
           openPremiumUnlockModal({
             video,
@@ -1888,21 +1894,32 @@ export default function App() {
           return;
         }
       } else {
-        // Free video from Explore or Creator profile: check ad eligibility (Smartlink or ExoClick popunder)
-        await triggerSmartlinkIfEligible(user, clickEvent);
+        // Free video from Explore or Creator profile: check ad eligibility synchronously first
+        const adResult = evaluateAndTriggerPreOpenAd(user, clickEvent);
+        if (adResult.opened && adResult.waitPromise) {
+          if (pendingHandoffId) {
+            clearUnadoptedFeedMediaHandoff(pendingHandoffId);
+            pendingHandoffId = null;
+          }
+          dispatchPauseAllMedia({ reason: "openVideoAd" });
+          await adResult.waitPromise;
+        }
       }
 
       activeCommentVideoRef.current = null;
       setActiveCommentVideo(null);
       setIsSearchModalOpen(false);
-      // Pause background media synchronously on opening full player without clobbering target stream URL
+      // Pause other background media synchronously without breaking any handed-off video element
       dispatchPauseAllMedia({ reason: "openVideo" });
       setVideoZIndex(getNextZIndex());
 
       const headers = getAuthAndViewerHeaders();
 
       if (video.video_url) {
-        setActiveVideo({ ...video, video_url: video.video_url });
+        const nextVideoPayload = pendingHandoffId
+          ? { ...video, video_url: video.video_url, handoff_id: pendingHandoffId }
+          : { ...video, video_url: video.video_url, handoff_id: undefined };
+        setActiveVideo(nextVideoPayload);
         // Non-blocking view increment ping
         if (video.chat_id && video.message_id) {
           fetch(
@@ -1913,8 +1930,12 @@ export default function App() {
         return;
       }
 
+      if (pendingHandoffId) {
+        clearUnadoptedFeedMediaHandoff(pendingHandoffId);
+        pendingHandoffId = null;
+      }
       // Fallback for legacy Telegram-worker or gated premium items without pre-resolved URL
-      setActiveVideo({ ...video, video_url: null });
+      setActiveVideo({ ...video, video_url: null, handoff_id: undefined });
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}`, { headers });
       if (!res.ok) {
         const errPayload = await res.json().catch(() => null);
@@ -1923,9 +1944,12 @@ export default function App() {
       const data = await res.json();
       
       if (data.video_url) {
-        setActiveVideo({ ...video, video_url: data.video_url });
+        setActiveVideo({ ...video, video_url: data.video_url, handoff_id: undefined });
       }
     } catch (e) { 
+      if (pendingHandoffId) {
+        clearUnadoptedFeedMediaHandoff(pendingHandoffId);
+      }
       setActiveVideo(null);
       showToast(`🚨 Playback Error: ${e.message}`, "error"); 
     }
@@ -2250,7 +2274,7 @@ export default function App() {
           }
         } catch (_) {}
         const playerOverlay = (
-          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: "var(--bg-color)" }}>
+          <div style={{ position: "fixed", inset: 0, zIndex: videoZIndex, background: activeVideo?.handoff_id ? "transparent" : "var(--bg-color)" }}>
             <Suspense fallback={null}>
               <FullscreenPlayer 
                 video={activeVideo}

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Heart, MessageCircle, Eye, Play, Lock, 
-  ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2, Volume2, VolumeX 
+  ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2, Volume2, VolumeOff 
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
@@ -16,6 +16,7 @@ import { AtelierStarUnlockTag, AtelierShareGlyph } from "./AtelierIdentity";
 import { StarMark } from "./StarEmblems";
 import { loadedThumbnailsCache } from "./VideoCard";
 import { cacheVideoDimensions } from "../utils/videoDimensions";
+import { createFeedMediaHandoff } from "../utils/mediaHandoff";
 import {
   getPlaybackPrefs,
   reportWatchProgress,
@@ -783,8 +784,12 @@ function FeedPost({
   };
 
   const containerRef = useRef(null);
+  const feedVideoSlotRef = useRef(null);
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
+  const videoListenersCleanupRef = useRef(null);
+  const isLoanedToFullscreenRef = useRef(false);
+  const suppressResetOnReturnRef = useRef(false);
   const feedCandidateIdRef = useRef(`fp_${++nextFeedCandidateSeq}`);
   const isPlayingRef = useRef(isPlaying);
   const isAnyModalOpenRef = useRef(isAnyModalOpen);
@@ -796,7 +801,9 @@ function FeedPost({
     isPlayingRef.current = isPlaying;
     isAnyModalOpenRef.current = isAnyModalOpen;
     if (isAnyModalOpen) {
-      pauseMediaElement(videoRef.current);
+      if (!isLoanedToFullscreenRef.current) {
+        pauseMediaElement(videoRef.current);
+      }
       if (currentActiveFeedId === feedCandidateIdRef.current) {
         currentActiveFeedId = null;
       }
@@ -967,6 +974,7 @@ function FeedPost({
           .catch(() => {});
       }
     } else if (!isNear && !isPlaying) {
+      if (isLoanedToFullscreenRef.current) return () => { cancelled = true; };
       // Offscreen memory & decoder cleanup only when scrolled well past (>500px)
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -985,9 +993,137 @@ function FeedPost({
     return () => { cancelled = true; };
   }, [isNear, isPlaying, isUnlocked, shouldAutoplayFeed, video.chat_id, video.message_id, video.video_url, videoUrl]);
 
+  const activeTargetItem = isAlbum ? (albumVideos[0] || video) : video;
+  const activeTargetItemRef = useRef(activeTargetItem);
+  activeTargetItemRef.current = activeTargetItem;
+
+  const styleFeedVideoElement = (el, albumMode) => {
+    if (!el) return;
+    el.style.width = "100%";
+    el.style.height = "100%";
+    el.style.maxHeight = albumMode ? "" : "560px";
+    el.style.objectFit = "cover";
+    el.style.objectPosition = "center";
+    el.style.borderRadius = "inherit";
+    el.style.display = "block";
+    el.style.transform = "none";
+    el.style.opacity = "1";
+    el.style.userSelect = "none";
+    el.style.webkitUserSelect = "none";
+    el.style.webkitTouchCallout = "none";
+  };
+
+  const detachFeedVideoListeners = () => {
+    if (videoListenersCleanupRef.current) {
+      try { videoListenersCleanupRef.current(); } catch (_) {}
+      videoListenersCleanupRef.current = null;
+    }
+  };
+
+  const attachFeedVideoListeners = (el) => {
+    detachFeedVideoListeners();
+    if (!el) return;
+    const onLoadedMeta = (ev) => handleMediaLoad(ev, activeTargetItemRef.current);
+    const onLoadedData = () => setVideoFrameReady(true);
+    const onPlaying = () => setVideoFrameReady(true);
+    const onErr = (ev) => handleFeedVideoError(ev, isAlbum ? "FeedPostAlbum" : "FeedPost", activeTargetItemRef.current);
+    const onCtx = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+    const onDrag = (ev) => ev.preventDefault();
+
+    el.addEventListener("loadedmetadata", onLoadedMeta);
+    el.addEventListener("loadeddata", onLoadedData);
+    el.addEventListener("playing", onPlaying);
+    el.addEventListener("error", onErr);
+    el.addEventListener("contextmenu", onCtx);
+    el.addEventListener("dragstart", onDrag);
+
+    videoListenersCleanupRef.current = () => {
+      el.removeEventListener("loadedmetadata", onLoadedMeta);
+      el.removeEventListener("loadeddata", onLoadedData);
+      el.removeEventListener("playing", onPlaying);
+      el.removeEventListener("error", onErr);
+      el.removeEventListener("contextmenu", onCtx);
+      el.removeEventListener("dragstart", onDrag);
+    };
+  };
+
+  // Mount & manage unmanaged <video> inside feedVideoSlotRef so FullscreenPlayer can adopt & return it seamlessly
+  useEffect(() => {
+    const slot = feedVideoSlotRef.current;
+    if (!isUnlocked || !shouldAutoplayFeed || !slot) {
+      if (!isLoanedToFullscreenRef.current) {
+        detachFeedVideoListeners();
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        if (videoRef.current) {
+          pauseMediaElement(videoRef.current, { detach: true });
+          if (videoRef.current.parentElement === slot) {
+            try { slot.removeChild(videoRef.current); } catch (_) {}
+          }
+          videoRef.current = null;
+        }
+      }
+      return;
+    }
+
+    if (isLoanedToFullscreenRef.current) {
+      return;
+    }
+
+    let el = videoRef.current;
+    if (!el) {
+      el = document.createElement("video");
+      el.referrerPolicy = "no-referrer-when-downgrade";
+      el.muted = Boolean(isMutedRef.current);
+      el.loop = true;
+      el.playsInline = true;
+      el.disablePictureInPicture = true;
+      el.disableRemotePlayback = true;
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      el.setAttribute("controlsList", "nodownload noplaybackrate noremoteplayback");
+      styleFeedVideoElement(el, isAlbum);
+      slot.appendChild(el);
+      videoRef.current = el;
+      attachFeedVideoListeners(el);
+    } else {
+      styleFeedVideoElement(el, isAlbum);
+      if (el.parentElement !== slot) {
+        slot.appendChild(el);
+      }
+      if (!videoListenersCleanupRef.current) {
+        attachFeedVideoListeners(el);
+      }
+    }
+
+    return () => {
+      if (isLoanedToFullscreenRef.current) return;
+      detachFeedVideoListeners();
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (videoRef.current) {
+        const currentEl = videoRef.current;
+        pauseMediaElement(currentEl, { detach: true });
+        if (currentEl.parentElement) {
+          try { currentEl.parentElement.removeChild(currentEl); } catch (_) {}
+        }
+        videoRef.current = null;
+      }
+    };
+  }, [isUnlocked, shouldAutoplayFeed, isAlbum, video.message_id]);
+
   // Attach HLS or video src only when actively playing & thumbnail already loaded (avoids competing with thumbnail JPEGs)
   useEffect(() => {
+    if (isLoanedToFullscreenRef.current) return;
     const el = videoRef.current;
+    if (el) {
+      el.preload = canAttachVideoStream ? "auto" : "none";
+      el.muted = Boolean(isMutedRef.current);
+    }
     if (!el || !canAttachVideoStream) {
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -1052,9 +1188,13 @@ function FeedPost({
         el.muted = Boolean(isMutedRef.current);
         safePlay(el);
       }
+      return () => {
+        el.removeEventListener('canplay', handleCanPlay);
+      };
     }
 
     return () => {
+      if (isLoanedToFullscreenRef.current) return;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1064,10 +1204,12 @@ function FeedPost({
 
   // Control playback & feed dwell watch telemetry
   useEffect(() => {
+    if (isLoanedToFullscreenRef.current) return;
     const el = videoRef.current;
     if (!el || !activeVideoUrl || !shouldAutoplayFeed) return;
 
     if (isPlaying && !isAnyModalOpen && !document.hidden && canAttachVideoStream) {
+      suppressResetOnReturnRef.current = false;
       wasPlayingForMuteRef.current = true;
       el.muted = Boolean(isMutedRef.current);
       if (!playStartedAtRef.current) {
@@ -1131,7 +1273,7 @@ function FeedPost({
           });
         }
       }
-      if (!isPlaying) {
+      if (!isPlaying && !isAnyModalOpen && !suppressResetOnReturnRef.current) {
         try {
           el.currentTime = 0;
         } catch (e) {}
@@ -1141,15 +1283,82 @@ function FeedPost({
 
   const openFeedVideoFullscreen = (targetItem, e, includeLiveTime = true) => {
     if (!onVideoClick) return;
+    const el = videoRef.current;
     const livePos =
-      includeLiveTime && videoRef.current
-        ? Number(videoRef.current.currentTime || 0)
+      includeLiveTime && el
+        ? Number(el.currentTime || 0)
         : 0;
+
+    const nw = Number(el?.videoWidth || targetItem?._naturalWidth || thumbImgRef.current?.naturalWidth || 0);
+    const nh = Number(el?.videoHeight || targetItem?._naturalHeight || thumbImgRef.current?.naturalHeight || 0);
+    if (nw > 0 && nh > 0) {
+      cacheVideoDimensions(targetItem, nw, nh);
+    }
+
+    let handoffId = null;
+    const canAdoptLive = Boolean(
+      includeLiveTime &&
+      el &&
+      el.readyState >= 2 &&
+      (el.currentSrc || el.src) &&
+      !isLoanedToFullscreenRef.current
+    );
+
+    if (canAdoptLive) {
+      const boxEl = feedVideoSlotRef.current || containerRef.current || el;
+      const sourceRect = boxEl?.getBoundingClientRect ? boxEl.getBoundingClientRect() : null;
+      detachFeedVideoListeners();
+      isLoanedToFullscreenRef.current = true;
+      videoRef.current = null;
+      const loanedHls = hlsRef.current;
+      hlsRef.current = null;
+
+      handoffId = createFeedMediaHandoff({
+        messageId: targetItem?.message_id ?? targetItem?.id,
+        videoEl: el,
+        hlsInstance: loanedHls,
+        videoUrl: activeVideoUrl || targetItem?.video_url,
+        sourceRect,
+        dims: nw > 0 && nh > 0 ? { width: nw, height: nh } : null,
+        onReturnToFeed: (returnedEl, returnedHls) => {
+          isLoanedToFullscreenRef.current = false;
+          if (!returnedEl) return;
+          const returnSlot = feedVideoSlotRef.current;
+          if (returnSlot && returnSlot.isConnected) {
+            suppressResetOnReturnRef.current = true;
+            try { returnedEl.pause(); } catch (_) {}
+            returnedEl.muted = true;
+            isMutedRef.current = true;
+            setIsMuted(true);
+            styleFeedVideoElement(returnedEl, isAlbum);
+            returnedEl.preload = "auto";
+            if (returnedEl.parentElement !== returnSlot) {
+              returnSlot.appendChild(returnedEl);
+            }
+            videoRef.current = returnedEl;
+            hlsRef.current = returnedHls || null;
+            attachFeedVideoListeners(returnedEl);
+            if (returnedEl.readyState >= 2) {
+              setVideoFrameReady(true);
+            }
+            setTimeout(() => {
+              suppressResetOnReturnRef.current = false;
+            }, 280);
+            return;
+          }
+          try { if (returnedHls) returnedHls.destroy(); } catch (_) {}
+          pauseMediaElement(returnedEl, { detach: true });
+        },
+      });
+    }
+
     onVideoClick(
       {
         ...targetItem,
+        ...(nw > 0 && nh > 0 ? { _naturalWidth: nw, _naturalHeight: nh } : {}),
         video_url: includeLiveTime ? (activeVideoUrl || targetItem.video_url) : targetItem.video_url,
         initial_playback_time: Number.isFinite(livePos) && livePos > 0.25 ? livePos : 0,
+        ...(handoffId ? { handoff_id: handoffId } : {}),
       },
       e
     );
@@ -1201,22 +1410,22 @@ function FeedPost({
         width: "34px",
         height: "34px",
         borderRadius: "9999px",
-        background: "rgba(9, 9, 11, 0.78)",
-        border: "1px solid rgba(255, 255, 255, 0.16)",
+        background: "rgba(9, 9, 11, 0.22)",
+        border: "1px solid rgba(255, 255, 255, 0.2)",
         color: "#f4f4f5",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         cursor: "pointer",
         padding: 0,
-        boxShadow: "0 4px 12px rgba(0, 0, 0, 0.4)",
+        boxShadow: "0 2px 8px rgba(0, 0, 0, 0.28)",
         touchAction: "manipulation",
         WebkitTapHighlightColor: "transparent",
         ...extraStyle
       }}
     >
       {isMuted ? (
-        <VolumeX size={16} strokeWidth={2.1} color="#f4f4f5" />
+        <VolumeOff size={16} strokeWidth={2.1} color="#f4f4f5" />
       ) : (
         <Volume2 size={16} strokeWidth={2.1} color="#f4f4f5" />
       )}
@@ -1680,13 +1889,11 @@ function FeedPost({
                     </div>
                   )}
                   {idx === 0 && isUnlocked && shouldAutoplayFeed && (
-                    <video 
-                      ref={videoRef} 
-                      referrerPolicy="no-referrer-when-downgrade"
+                    <div
+                      ref={feedVideoSlotRef}
                       style={{
                         width: "100%",
                         height: "100%",
-                        objectFit: "cover",
                         borderRadius: "inherit",
                         display: "block",
                         position: "absolute",
@@ -1695,23 +1902,11 @@ function FeedPost({
                         opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
                         transition: "opacity 0.2s ease",
                         pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
+                        overflow: "hidden",
                         userSelect: "none",
                         WebkitUserSelect: "none",
                         WebkitTouchCallout: "none"
-                      }} 
-                      muted={isMuted}
-                      loop 
-                      playsInline 
-                      controlsList="nodownload noplaybackrate noremoteplayback"
-                      disablePictureInPicture
-                      disableRemotePlayback
-                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                      onDragStart={(e) => e.preventDefault()}
-                      preload={canAttachVideoStream ? "auto" : "none"} 
-                      onLoadedMetadata={(e) => handleMediaLoad(e, item)}
-                      onLoadedData={() => setVideoFrameReady(true)}
-                      onPlaying={() => setVideoFrameReady(true)}
-                      onError={(e) => handleFeedVideoError(e, "FeedPostAlbum", item)}
+                      }}
                     />
                   )}
 
@@ -1938,14 +2133,12 @@ function FeedPost({
 
             {/* Video preview layered smoothly on top of image once thumbnail & first frame are ready */}
             {isUnlocked && shouldAutoplayFeed && (
-              <video 
-                ref={videoRef} 
-                referrerPolicy="no-referrer-when-downgrade"
-                style={{ 
-                  width: "100%", 
-                  height: "100%", 
-                  maxHeight: "560px", 
-                  objectFit: "cover", 
+              <div
+                ref={feedVideoSlotRef}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  maxHeight: "560px",
                   borderRadius: "inherit",
                   display: "block",
                   position: "absolute",
@@ -1954,23 +2147,11 @@ function FeedPost({
                   opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
                   pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
                   transition: "opacity 0.2s ease",
-                  userSelect: "none", 
-                  WebkitUserSelect: "none", 
-                  WebkitTouchCallout: "none" 
-                }} 
-                muted={isMuted}
-                loop 
-                playsInline 
-                controlsList="nodownload noplaybackrate noremoteplayback"
-                disablePictureInPicture
-                disableRemotePlayback
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                onDragStart={(e) => e.preventDefault()}
-                preload={canAttachVideoStream ? "auto" : "none"} 
-                onLoadedMetadata={handleMediaLoad}
-                onLoadedData={() => setVideoFrameReady(true)}
-                onPlaying={() => setVideoFrameReady(true)}
-                onError={(e) => handleFeedVideoError(e, "FeedPost", video)}
+                  overflow: "hidden",
+                  userSelect: "none",
+                  WebkitUserSelect: "none",
+                  WebkitTouchCallout: "none"
+                }}
               />
             )}
 

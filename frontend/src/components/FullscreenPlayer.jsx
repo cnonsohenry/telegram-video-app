@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { 
   X, ArrowLeft, Play, Pause, Loader2, Maximize, Minimize, 
@@ -40,6 +40,7 @@ import {
 } from "../utils/viewer";
 import { trackEvent, reportClientIssue, reportPlaybackError, resolveStorageNode, getNetworkContext } from "../utils/behaviorTracker";
 import { recoverMediaElementWithR2Fallback, safePlay } from "../utils/mediaFallback";
+import { adoptFeedMediaHandoff, peekFeedMediaHandoff, releaseFeedMediaHandoff } from "../utils/mediaHandoff";
 
 export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, onCommentClick, onCreatorClick }) {
   const isCoveredByOverlayRef = useRef(isCoveredByOverlay);
@@ -47,28 +48,47 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     isCoveredByOverlayRef.current = isCoveredByOverlay;
   }, [isCoveredByOverlay]);
   const videoRef = useRef(null);
+  const adoptedSlotRef = useRef(null);
+  const fallbackVideoRef = useRef(null);
+  const adoptedRecordRef = useRef(null);
+  const lastAdoptedElRef = useRef(null);
+  const desktopTheaterStageRef = useRef(null);
+  const desktopVideoPaneRef = useRef(null);
+  const stageTransformRef = useRef(null);
   const containerRef = useRef(null);
   const sidePaneRef = useRef(null);
   const desktopContentScrollRef = useRef(null);
   const hlsRef = useRef(null);
   useSmoothWheelScroll(desktopContentScrollRef, { enabled: isDesktop });
-  
+
+  const initialHandoffPeek = peekFeedMediaHandoff(video?.handoff_id, video?.message_id);
+  const initialWillPlayVast = shouldPlayVastAd(currentUser);
+  if (initialHandoffPeek?.dims?.width > 0 && initialHandoffPeek?.dims?.height > 0) {
+    cacheVideoDimensions(video, initialHandoffPeek.dims.width, initialHandoffPeek.dims.height);
+  }
+  const initialSeededDims = initialHandoffPeek?.dims || getCachedVideoDimensions(video);
+  const initialResumeTarget = Number(video?.initial_playback_time || 0);
+
   // VAST Pre-roll States
-  const [adState, setAdState] = useState(() => shouldPlayVastAd(currentUser) ? "loading" : "finished");
+  const [adState, setAdState] = useState(() => initialWillPlayVast ? "loading" : "finished");
   const [adData, setAdData] = useState(null);
   const [adCountdown, setAdCountdown] = useState(5);
   const [adCanSkip, setAdCanSkip] = useState(false);
   const [fallbackVideoUrl, setFallbackVideoUrl] = useState(null);
+  const [adoptedFallbackReleased, setAdoptedFallbackReleased] = useState(false);
+  const [hasAdoptedVideo, setHasAdoptedVideo] = useState(() => Boolean(initialHandoffPeek));
+  const [hasRevealedHandoff, setHasRevealedHandoff] = useState(() => !initialHandoffPeek?.sourceRect);
   const activeVideoMsgIdRef = useRef(video?.message_id);
   const effectiveVideoUrl = fallbackVideoUrl || video?.video_url || null;
 
   useEffect(() => {
     activeVideoMsgIdRef.current = video?.message_id;
     setFallbackVideoUrl(null);
+    setAdoptedFallbackReleased(false);
     if (videoRef.current?.dataset?.r2FallbackAttemptedFor) {
       delete videoRef.current.dataset.r2FallbackAttemptedFor;
     }
-  }, [video?.message_id, video?.video_url]);
+  }, [video?.message_id, video?.video_url, video?.handoff_id]);
   const [isAdMuted, setIsAdMuted] = useState(false);
   const [adCurrentTime, setAdCurrentTime] = useState(0);
   const [adDuration, setAdDuration] = useState(0);
@@ -82,25 +102,34 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   });
 
   // Video States
-  const [isPlaying, setIsPlaying] = useState(false); 
-  const [isLoading, setIsLoading] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(() =>
+    Boolean(initialHandoffPeek && !initialWillPlayVast && initialHandoffPeek.videoEl && !initialHandoffPeek.videoEl.paused)
+  );
+  const [isLoading, setIsLoading] = useState(() => !(initialHandoffPeek && !initialWillPlayVast));
+  const [isAwaitingInitialSeek, setIsAwaitingInitialSeek] = useState(() =>
+    Boolean(!initialHandoffPeek && initialResumeTarget > 0.25)
+  );
   const [hasPlaybackError, setHasPlaybackError] = useState(false);
   const waitingTimerRef = useRef(null);
   const stallReportTimerRef = useRef(null);
   const playbackLoadStartRef = useRef(0);
   const ttffReportedRef = useRef(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(() =>
+    Number(initialHandoffPeek?.currentTime || (initialResumeTarget > 0.25 ? initialResumeTarget : 0))
+  );
+  const [duration, setDuration] = useState(() =>
+    Number(initialHandoffPeek?.videoEl?.duration || video?.duration || 0)
+  );
   const [isZoomed, setIsZoomed] = useState(() =>
-    isDesktop ? true : shouldMaximizeVideoOnMobile(getCachedVideoDimensions(video), isDesktop)
+    isDesktop ? true : shouldMaximizeVideoOnMobile(initialSeededDims, isDesktop)
   );
   const [isAspectReady, setIsAspectReady] = useState(() =>
-    isDesktop || Boolean(getCachedVideoDimensions(video))
+    isDesktop || Boolean(initialSeededDims)
   );
   const [isRotated, setIsRotated] = useState(false);
   const hasManualZoomRef = useRef(false);
-  const videoNaturalDimsRef = useRef(getCachedVideoDimensions(video) || { width: 0, height: 0 });
-  const [mediaDims, setMediaDims] = useState(() => getCachedVideoDimensions(video) || { width: 0, height: 0 });
+  const videoNaturalDimsRef = useRef(initialSeededDims || { width: 0, height: 0 });
+  const [mediaDims, setMediaDims] = useState(() => initialSeededDims || { width: 0, height: 0 });
   const [viewportSize, setViewportSize] = useState(() =>
     typeof window !== "undefined"
       ? { width: window.innerWidth, height: window.innerHeight }
@@ -170,8 +199,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const sessionWatchSecRef = useRef(0);
   const playStartTsRef = useRef(null);
   const lastWatchBeaconTsRef = useRef(0);
-  const latestPosRef = useRef(0);
-  const latestDurRef = useRef(Number(video?.duration || 0)); 
+  const latestPosRef = useRef(Number(initialHandoffPeek?.currentTime || (initialResumeTarget > 0.25 ? initialResumeTarget : 0)));
+  const latestDurRef = useRef(Number(initialHandoffPeek?.videoEl?.duration || video?.duration || 0)); 
   
   // Action States
   const [copied, setCopied] = useState(false); 
@@ -534,15 +563,24 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   };
 
   useEffect(() => {
-    setIsLoading(true);
-    setCurrentTime(0);
-    setDuration(0);
-    setIsPlaying(false);
+    const activeHandoffMatch = !adoptedFallbackReleased && Boolean(
+      adoptedRecordRef.current || peekFeedMediaHandoff(video?.handoff_id, video?.message_id)
+    );
+    const willPlayVast = shouldPlayVastAd(currentUser);
+    const resumeTarget = Number(video?.initial_playback_time || 0);
+
+    if (!activeHandoffMatch || willPlayVast) {
+      setIsLoading(true);
+      setCurrentTime(resumeTarget > 0.25 ? resumeTarget : 0);
+      setDuration(Number(video?.duration || 0));
+      setIsPlaying(false);
+    }
+    setIsAwaitingInitialSeek(!activeHandoffMatch && resumeTarget > 0.25);
     setShowMenu(false); 
 
     let isMounted = true;
 
-    if (shouldPlayVastAd(currentUser)) {
+    if (willPlayVast) {
       setAdState("loading");
       setAdData(null);
       adTrackedRef.current = {
@@ -755,14 +793,23 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
     lastWatchBeaconTsRef.current = 0;
-    latestPosRef.current = 0;
-    latestDurRef.current = Number(video?.duration || 0);
+    const handoffMatch = !adoptedFallbackReleased
+      ? peekFeedMediaHandoff(video?.handoff_id, video?.message_id)
+      : null;
+    const preservedCurrent = handoffMatch
+      ? Number(handoffMatch.currentTime || video?.initial_playback_time || 0)
+      : (initialResumeTarget > 0.25 ? initialResumeTarget : 0);
+    latestPosRef.current = preservedCurrent;
+    latestDurRef.current = Number(handoffMatch?.videoEl?.duration || video?.duration || 0);
     if (!manualMuteOverrideRef.current) {
       isMutedRef.current = false;
       setIsMuted(false);
     }
 
-    const knownDims = getCachedVideoDimensions(video);
+    if (handoffMatch?.dims?.width > 0 && handoffMatch?.dims?.height > 0) {
+      cacheVideoDimensions(video, handoffMatch.dims.width, handoffMatch.dims.height);
+    }
+    const knownDims = handoffMatch?.dims || getCachedVideoDimensions(video);
     if (knownDims) {
       videoNaturalDimsRef.current = knownDims;
       setMediaDims(knownDims);
@@ -812,13 +859,488 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     return () => {
       flushWatchTelemetry(false, true);
       pauseMediaElement(currentAdEl, { detach: true });
-      pauseMediaElement(currentVideoEl, { detach: true });
+      if (currentVideoEl && currentVideoEl !== lastAdoptedElRef.current) {
+        pauseMediaElement(currentVideoEl, { detach: true });
+      }
     };
   }, [video?.message_id]);
 
+  const videoDomHandlersRef = useRef({});
+  videoDomHandlersRef.current = {
+    onTimeUpdate: () => {
+      if (waitingTimerRef.current) {
+        clearTimeout(waitingTimerRef.current);
+        waitingTimerRef.current = null;
+      }
+      if (stallReportTimerRef.current) {
+        clearTimeout(stallReportTimerRef.current);
+        stallReportTimerRef.current = null;
+      }
+      handleTimeUpdate();
+    },
+    onLoadedMetadata: () => {
+      const nw = videoRef.current?.videoWidth || 0;
+      const nh = videoRef.current?.videoHeight || 0;
+      if (nw > 0 && nh > 0) {
+        syncAutoZoom(nw, nh);
+      }
+      if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
+        const dur = videoRef.current.duration;
+        setDuration(dur);
+        latestDurRef.current = dur;
+        applyInitialResumeSeek(videoRef.current, dur);
+      }
+    },
+    onSeeked: () => {
+      setIsAwaitingInitialSeek(false);
+    },
+    onWaiting: () => {
+      if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
+      waitingTimerRef.current = setTimeout(() => {
+        setIsLoading(true);
+      }, 220);
+      if (stallReportTimerRef.current) clearTimeout(stallReportTimerRef.current);
+      stallReportTimerRef.current = setTimeout(async () => {
+        const stallingEl = videoRef.current;
+        const activeMsgId = video?.message_id;
+        if (!stallingEl || stallingEl.paused || stallingEl.ended || stallingEl.readyState >= 3) {
+          return;
+        }
+        if (stallingEl.readyState < 2) {
+          const recovered = await recoverMediaElementWithR2Fallback({
+            element: stallingEl,
+            currentUrl: effectiveVideoUrl,
+            chatId: video?.chat_id,
+            messageId: activeMsgId,
+            onRecovered: (signedUrl) => {
+              if (activeVideoMsgIdRef.current === activeMsgId) {
+                setAdoptedFallbackReleased(true);
+                setIsLoading(true);
+                setHasPlaybackError(false);
+                setFallbackVideoUrl(signedUrl);
+              }
+            },
+          });
+          if (recovered) return;
+        }
+        stallReportTimerRef.current = setTimeout(() => {
+          const elNow = videoRef.current;
+          if (!elNow || elNow.paused || elNow.ended || elNow.readyState >= 3) return;
+          if (activeVideoMsgIdRef.current !== activeMsgId) return;
+          reportClientIssue("playback_stall", {
+            event_category: "performance",
+            target_type: "video",
+            target_id: activeMsgId,
+            category: video?.category,
+            component: "FullscreenPlayer",
+            duration_ms: 12000,
+            value_num: 12000,
+            message: "Video stream stalled >12s",
+            dedupMs: 15000,
+            metadata: {
+              storage_node: resolveStorageNode(effectiveVideoUrl || video),
+              is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
+              ...getNetworkContext(),
+            }
+          });
+        }, 7800);
+      }, 4200);
+    },
+    onLoadedData: () => {
+      const nw = videoRef.current?.videoWidth || 0;
+      const nh = videoRef.current?.videoHeight || 0;
+      if (nw > 0 && nh > 0 && (videoNaturalDimsRef.current.width !== nw || videoNaturalDimsRef.current.height !== nh)) {
+        syncAutoZoom(nw, nh);
+      }
+      if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      if (!videoRef.current?.seeking) {
+        setIsAwaitingInitialSeek(false);
+      }
+      setIsLoading(false);
+      setHasPlaybackError(false);
+    },
+    onCanPlay: () => {
+      if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      const handoffTime = Number(video?.initial_playback_time || 0);
+      const el = videoRef.current;
+      const dur = Number(el?.duration || latestDurRef.current || 0);
+      if (!didHandoffEnsureRef.current && handoffTime > 0.25 && el && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
+        didHandoffEnsureRef.current = true;
+        if (Math.abs(el.currentTime - handoffTime) > 1.2) {
+          try {
+            el.currentTime = handoffTime;
+            setCurrentTime(handoffTime);
+            latestPosRef.current = handoffTime;
+          } catch (_) {}
+        }
+      }
+      if (!el?.seeking) {
+        setIsAwaitingInitialSeek(false);
+      }
+      setIsLoading(false);
+      setHasPlaybackError(false);
+    },
+    onCanPlayThrough: () => {
+      if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      setIsLoading(false);
+    },
+    onPlaying: () => {
+      if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      setIsAwaitingInitialSeek(false);
+      setIsLoading(false);
+      setHasPlaybackError(false);
+      setIsPlaying(true);
+      if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+      if (!ttffReportedRef.current && playbackLoadStartRef.current > 0) {
+        ttffReportedRef.current = true;
+        const ttff = Math.min(30000, Math.max(0, Date.now() - playbackLoadStartRef.current));
+        trackEvent("playback_ttff", {
+          event_category: "performance",
+          target_type: "video",
+          target_id: video?.message_id,
+          category: video?.category,
+          duration_ms: ttff,
+          value_num: ttff,
+          dedupMs: 5000,
+          metadata: {
+            storage_node: resolveStorageNode(effectiveVideoUrl || video),
+            is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
+            ...getNetworkContext(),
+          }
+        });
+      }
+    },
+    onPlay: () => {
+      setIsPlaying(true);
+      if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+    },
+    onPause: () => {
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      setIsPlaying(false);
+      flushWatchTelemetry(false, false);
+    },
+    onEnded: () => {
+      flushWatchTelemetry(true, false);
+    },
+    onError: async (e) => {
+      const videoEl = e.currentTarget || videoRef.current;
+      if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+      const errCode = videoEl?.error?.code;
+      const activeMsgId = video?.message_id;
+      const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || effectiveVideoUrl;
+
+      if (!currentSrc || Number(errCode) === 1) {
+        setIsLoading(false);
+        return;
+      }
+
+      const recovered = await recoverMediaElementWithR2Fallback({
+        element: videoEl,
+        currentUrl: currentSrc,
+        chatId: video?.chat_id,
+        messageId: activeMsgId,
+        onRecovered: (signedUrl) => {
+          if (activeVideoMsgIdRef.current === activeMsgId) {
+            setAdoptedFallbackReleased(true);
+            setIsLoading(true);
+            setHasPlaybackError(false);
+            setFallbackVideoUrl(signedUrl);
+          }
+        },
+      });
+      if (recovered) return;
+
+      console.warn("[Player] Video error event:", errCode, currentSrc);
+      setIsLoading(false);
+      if (activeVideoMsgIdRef.current === activeMsgId && errCode && Number(errCode) !== 1) {
+        setHasPlaybackError(true);
+      }
+      reportPlaybackError({
+        component: "FullscreenPlayer",
+        targetType: "video",
+        targetId: activeMsgId,
+        category: video?.category,
+        videoEl
+      });
+    },
+  };
+
+  useLayoutEffect(() => {
+    if (adoptedFallbackReleased) {
+      setHasAdoptedVideo(false);
+      return;
+    }
+
+    const slot = adoptedSlotRef.current;
+    const handoff = adoptFeedMediaHandoff(video?.handoff_id, video?.message_id);
+    if (!slot || !handoff?.videoEl) {
+      setHasAdoptedVideo(false);
+      setHasRevealedHandoff(true);
+      return;
+    }
+
+    adoptedRecordRef.current = handoff;
+    lastAdoptedElRef.current = handoff.videoEl;
+    didAutoResumeRef.current = true;
+    didHandoffEnsureRef.current = true;
+    setHasAdoptedVideo(true);
+
+    const el = handoff.videoEl;
+    videoRef.current = el;
+    hlsRef.current = handoff.hlsInstance || null;
+
+    el.style.width = "100%";
+    el.style.height = "100%";
+    el.style.maxHeight = "none";
+    el.style.borderRadius = "0";
+    el.style.objectFit = isZoomed ? "cover" : "contain";
+    el.style.objectPosition = "center";
+    el.style.transition = "transform 0.3s ease";
+    el.style.transform = isRotated ? "rotate(90deg)" : "none";
+    el.style.display = adState === "playing" ? "none" : "block";
+    el.style.opacity = "1";
+    el.style.pointerEvents = "none";
+    el.style.userSelect = "none";
+    el.style.webkitUserSelect = "none";
+    el.style.webkitTouchCallout = "none";
+
+    if (el.parentElement !== slot) {
+      slot.appendChild(el);
+    }
+
+    const nw = el.videoWidth || handoff.dims?.width || 0;
+    const nh = el.videoHeight || handoff.dims?.height || 0;
+    if (nw > 0 && nh > 0) {
+      syncAutoZoom(nw, nh);
+    }
+    const dur = Number(el.duration || video?.duration || 0);
+    if (Number.isFinite(dur) && dur > 0) {
+      setDuration(dur);
+      latestDurRef.current = dur;
+    }
+    const cur = Number(el.currentTime || handoff.currentTime || 0);
+    if (Number.isFinite(cur) && cur > 0) {
+      setCurrentTime(cur);
+      latestPosRef.current = cur;
+    }
+
+    const onTimeUpdate = (ev) => videoDomHandlersRef.current.onTimeUpdate?.(ev);
+    const onLoadedMetadata = (ev) => videoDomHandlersRef.current.onLoadedMetadata?.(ev);
+    const onSeeked = (ev) => videoDomHandlersRef.current.onSeeked?.(ev);
+    const onWaiting = (ev) => videoDomHandlersRef.current.onWaiting?.(ev);
+    const onLoadedData = (ev) => videoDomHandlersRef.current.onLoadedData?.(ev);
+    const onCanPlay = (ev) => videoDomHandlersRef.current.onCanPlay?.(ev);
+    const onCanPlayThrough = (ev) => videoDomHandlersRef.current.onCanPlayThrough?.(ev);
+    const onPlaying = (ev) => videoDomHandlersRef.current.onPlaying?.(ev);
+    const onPlay = (ev) => videoDomHandlersRef.current.onPlay?.(ev);
+    const onPause = (ev) => videoDomHandlersRef.current.onPause?.(ev);
+    const onEnded = (ev) => videoDomHandlersRef.current.onEnded?.(ev);
+    const onError = (ev) => videoDomHandlersRef.current.onError?.(ev);
+
+    el.addEventListener("timeupdate", onTimeUpdate);
+    el.addEventListener("loadedmetadata", onLoadedMetadata);
+    el.addEventListener("seeked", onSeeked);
+    el.addEventListener("waiting", onWaiting);
+    el.addEventListener("loadeddata", onLoadedData);
+    el.addEventListener("canplay", onCanPlay);
+    el.addEventListener("canplaythrough", onCanPlayThrough);
+    el.addEventListener("playing", onPlaying);
+    el.addEventListener("play", onPlay);
+    el.addEventListener("pause", onPause);
+    el.addEventListener("ended", onEnded);
+    el.addEventListener("error", onError);
+
+    playbackLoadStartRef.current = Date.now();
+    if (!initialWillPlayVast) {
+      setIsLoading(false);
+      setHasPlaybackError(false);
+      setIsAspectReady(true);
+      setIsAwaitingInitialSeek(false);
+      el.muted = Boolean(isMutedRef.current);
+      if (el.paused) {
+        const p = el.play();
+        if (p !== undefined) {
+          p.then(() => {
+            if (!isCoveredByOverlayRef.current && !document.hidden) {
+              setIsPlaying(true);
+              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+            } else {
+              pauseMediaElement(el);
+              setIsPlaying(false);
+            }
+          }).catch((err) => {
+            if (err?.name === "NotAllowedError" && !el.muted && !isCoveredByOverlayRef.current && !document.hidden) {
+              el.muted = true;
+              isMutedRef.current = true;
+              setIsMuted(true);
+              const mp = el.play();
+              if (mp !== undefined) {
+                mp.then(() => {
+                  setIsPlaying(true);
+                  if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+                }).catch(() => {
+                  setIsPlaying(false);
+                  setShowControls(true);
+                });
+              }
+            }
+          });
+        }
+      } else {
+        setIsPlaying(true);
+        if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+      }
+      if (!ttffReportedRef.current) {
+        ttffReportedRef.current = true;
+        trackEvent("playback_ttff", {
+          event_category: "performance",
+          target_type: "video",
+          target_id: video?.message_id,
+          category: video?.category,
+          duration_ms: 0,
+          value_num: 0,
+          dedupMs: 5000,
+          metadata: {
+            storage_node: resolveStorageNode(handoff.videoUrl || video),
+            is_hls: Boolean(handoff.videoUrl?.includes(".m3u8")),
+            is_adopted_handoff: true,
+            ...getNetworkContext(),
+          }
+        });
+      }
+    } else {
+      try { el.pause(); } catch (_) {}
+      el.muted = true;
+      setIsPlaying(false);
+    }
+
+    // Smooth GPU FLIP expand animation from inline FeedPost bounds -> Fullscreen target
+    let flipCleanupTimer = null;
+    let rafFlipId = null;
+    const prefersReduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const src = handoff.sourceRect;
+    const animTarget = isDesktop ? desktopTheaterStageRef.current : stageTransformRef.current;
+    const measureTarget = isDesktop
+      ? (desktopVideoPaneRef.current || desktopTheaterStageRef.current)
+      : stageTransformRef.current;
+
+    if (!prefersReduced && src && src.width > 24 && src.height > 24 && animTarget && measureTarget) {
+      const dst = measureTarget.getBoundingClientRect();
+      if (dst.width > 24 && dst.height > 24) {
+        const rawScale = isDesktop
+          ? Math.max(0.74, Math.min(0.96, src.width / dst.width))
+          : Math.max(0.45, Math.min(1, src.width / dst.width));
+        const dxRaw = (src.left + src.width / 2) - (dst.left + dst.width / 2);
+        const dyRaw = (src.top + src.height / 2) - (dst.top + dst.height / 2);
+        const dx = isDesktop ? dxRaw * 0.55 : dxRaw;
+        const dy = isDesktop ? dyRaw * 0.55 : dyRaw;
+
+        animTarget.style.transition = "none";
+        animTarget.style.willChange = "transform";
+        animTarget.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${rawScale.toFixed(4)})`;
+        setHasRevealedHandoff(false);
+        void animTarget.offsetWidth;
+
+        rafFlipId = requestAnimationFrame(() => {
+          setHasRevealedHandoff(true);
+          animTarget.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+          animTarget.style.transform = "translate3d(0, 0, 0) scale(1)";
+          flipCleanupTimer = setTimeout(() => {
+            if (animTarget) {
+              animTarget.style.transition = "";
+              animTarget.style.transform = "";
+              animTarget.style.willChange = "auto";
+            }
+          }, 240);
+        });
+      } else {
+        setHasRevealedHandoff(true);
+      }
+    } else {
+      setHasRevealedHandoff(true);
+    }
+
+    return () => {
+      if (rafFlipId) cancelAnimationFrame(rafFlipId);
+      if (flipCleanupTimer) clearTimeout(flipCleanupTimer);
+      if (animTarget) {
+        animTarget.style.transition = "";
+        animTarget.style.transform = "";
+        animTarget.style.willChange = "auto";
+      }
+      el.removeEventListener("timeupdate", onTimeUpdate);
+      el.removeEventListener("loadedmetadata", onLoadedMetadata);
+      el.removeEventListener("seeked", onSeeked);
+      el.removeEventListener("waiting", onWaiting);
+      el.removeEventListener("loadeddata", onLoadedData);
+      el.removeEventListener("canplay", onCanPlay);
+      el.removeEventListener("canplaythrough", onCanPlayThrough);
+      el.removeEventListener("playing", onPlaying);
+      el.removeEventListener("play", onPlay);
+      el.removeEventListener("pause", onPause);
+      el.removeEventListener("ended", onEnded);
+      el.removeEventListener("error", onError);
+
+      flushWatchTelemetry(false, true);
+      if (videoRef.current === el) videoRef.current = null;
+      if (hlsRef.current === handoff.hlsInstance) hlsRef.current = null;
+      adoptedRecordRef.current = null;
+      releaseFeedMediaHandoff(handoff.handoffId, { returnToFeed: true });
+    };
+  }, [video?.message_id, video?.handoff_id, adoptedFallbackReleased]);
+
+  // Keep adopted <video> element styles/mute in sync with interactive Fullscreen toggles
   useEffect(() => {
+    const adopted = adoptedRecordRef.current;
+    if (!hasAdoptedVideo || !adopted?.videoEl || adoptedFallbackReleased) return;
+    const el = adopted.videoEl;
+    el.style.objectFit = isZoomed ? "cover" : "contain";
+    el.style.transform = isRotated ? "rotate(90deg)" : "none";
+    el.style.display = adState === "playing" ? "none" : "block";
+    el.muted = Boolean(isMuted);
+  }, [hasAdoptedVideo, adoptedFallbackReleased, isZoomed, isRotated, adState, isMuted]);
+
+  useEffect(() => {
+    const adopted = adoptedRecordRef.current;
     const videoElement = videoRef.current;
     if (!videoElement) return;
+
+    // When adopting the already-live FeedPost <video>, preserve its decoded pipeline & buffer cleanly
+    if (hasAdoptedVideo && !adoptedFallbackReleased && adopted?.videoEl === videoElement) {
+      if (adState !== "finished") {
+        try { videoElement.pause(); } catch (_) {}
+        return;
+      }
+      setHasPlaybackError(false);
+      setIsLoading(false);
+      videoElement.muted = Boolean(isMutedRef.current);
+      if (videoElement.paused && !isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
+        const p = videoElement.play();
+        if (p !== undefined) {
+          p.then(() => {
+            if (!isCoveredByOverlayRef.current && !document.hidden) {
+              setIsPlaying(true);
+              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
+            } else {
+              pauseMediaElement(videoElement);
+              setIsPlaying(false);
+            }
+          }).catch((err) => {
+            if (err?.name === "NotAllowedError" && !videoElement.muted && !isCoveredByOverlayRef.current && !document.hidden) {
+              videoElement.muted = true;
+              isMutedRef.current = true;
+              setIsMuted(true);
+              safePlay(videoElement, () => setIsPlaying(true));
+            }
+          });
+        }
+      }
+      return;
+    }
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -838,6 +1360,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     setHasPlaybackError(false);
     playbackLoadStartRef.current = Date.now();
     ttffReportedRef.current = false;
+
+    const resumeTarget = Number(video?.initial_playback_time || 0);
+    let seekDoneTimer = null;
+    let deferredPlayListener = null;
+    let deferredSeekedListener = null;
 
     const playVideo = () => {
       if (isCoveredByOverlayRef.current || (typeof document !== "undefined" && document.hidden)) {
@@ -906,6 +1433,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       hlsRef.current = hls;
 
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        setIsAwaitingInitialSeek(false);
         setIsLoading(false);
         playVideo();
       });
@@ -938,10 +1466,40 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       if (videoElement.src !== effectiveVideoUrl) {
         videoElement.src = effectiveVideoUrl;
       }
-      if (videoElement.readyState >= 2) {
+      if (videoElement.readyState >= 2 && (resumeTarget <= 0.25 || didAutoResumeRef.current)) {
+        setIsAwaitingInitialSeek(false);
         setIsLoading(false);
       }
-      playVideo();
+
+      // If starting mid-video without an adopted element, seek to handoff position BEFORE calling .play()
+      // so the browser never decodes or flashes Frame 0 before seeking.
+      if (resumeTarget > 0.25 && !didAutoResumeRef.current) {
+        const completeDeferredStart = () => {
+          if (seekDoneTimer) { clearTimeout(seekDoneTimer); seekDoneTimer = null; }
+          setIsAwaitingInitialSeek(false);
+          playVideo();
+        };
+        const beginSeekAndPlay = () => {
+          const seekApplied = applyInitialResumeSeek(videoElement, videoElement.duration);
+          if (seekApplied && videoElement.seeking) {
+            deferredSeekedListener = completeDeferredStart;
+            videoElement.addEventListener("seeked", deferredSeekedListener, { once: true });
+            seekDoneTimer = setTimeout(completeDeferredStart, 450);
+          } else {
+            completeDeferredStart();
+          }
+        };
+        if (videoElement.readyState >= 1) {
+          beginSeekAndPlay();
+        } else {
+          deferredPlayListener = beginSeekAndPlay;
+          videoElement.addEventListener("loadedmetadata", deferredPlayListener, { once: true });
+          seekDoneTimer = setTimeout(completeDeferredStart, 1800);
+        }
+      } else {
+        setIsAwaitingInitialSeek(false);
+        playVideo();
+      }
     }
 
     // 🟢 Playback Watchdog: Detect and break browser range request / cache socket stalls
@@ -969,6 +1527,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
     return () => {
       clearTimeout(watchdogTimer);
+      if (seekDoneTimer) clearTimeout(seekDoneTimer);
+      if (deferredPlayListener) videoElement.removeEventListener("loadedmetadata", deferredPlayListener);
+      if (deferredSeekedListener) videoElement.removeEventListener("seeked", deferredSeekedListener);
       if (waitingTimerRef.current) {
         clearTimeout(waitingTimerRef.current);
         waitingTimerRef.current = null;
@@ -983,7 +1544,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       }
       pauseMediaElement(videoElement);
     };
-  }, [effectiveVideoUrl, video.message_id, adState]);
+  }, [effectiveVideoUrl, video.message_id, adState, hasAdoptedVideo, adoptedFallbackReleased]);
 
   const handleTimeUpdate = () => {
     if (videoRef.current && !isDraggingRef.current) {
@@ -2097,13 +2658,26 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       ref={containerRef} 
       style={isDesktop ? {
         ...desktopOverlayStyle,
+        backgroundColor: hasRevealedHandoff ? desktopOverlayStyle.backgroundColor : "rgba(9, 9, 11, 0)",
+        transition: "background-color 180ms ease-out",
         padding: viewportSize.height < 640 ? "10px 20px" : desktopOverlayStyle.padding
-      } : overlayStyle} 
+      } : {
+        ...overlayStyle,
+        backgroundColor: hasRevealedHandoff ? overlayStyle.backgroundColor : "rgba(9, 9, 11, 0)",
+        transition: "background-color 180ms ease-out"
+      }} 
       onClick={handleClose}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       {isDesktop && video?.thumbnail_url && (
-        <div aria-hidden="true" style={desktopAmbientWrapStyle}>
+        <div
+          aria-hidden="true"
+          style={{
+            ...desktopAmbientWrapStyle,
+            opacity: hasRevealedHandoff ? 1 : 0,
+            transition: "opacity 200ms ease-out"
+          }}
+        >
           <img
             src={video.thumbnail_url}
             alt=""
@@ -2116,13 +2690,13 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
       {!isDesktop && (
         <>
-          <div style={{ ...topGradientStyle, opacity: showControls ? 1 : 0, pointerEvents: "none" }} />
+          <div style={{ ...topGradientStyle, opacity: showControls && hasRevealedHandoff ? 1 : 0, pointerEvents: "none" }} />
 
           <button 
             onClick={(e) => { e.stopPropagation(); handleClose(); }} 
             style={{ 
               ...mobileBackButtonStyle, 
-              opacity: (showControls || adState === "playing") ? 1 : 0, 
+              opacity: (showControls && hasRevealedHandoff) || adState === "playing" ? 1 : 0, 
               pointerEvents: (showControls || adState === "playing") ? "auto" : "none", 
               zIndex: 10010 
             }}
@@ -2136,7 +2710,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
           {adState === "finished" && renderMoreMenuButton({
             right: "16px",
-            opacity: showControls ? 1 : 0,
+            opacity: showControls && hasRevealedHandoff ? 1 : 0,
             pointerEvents: showControls ? "auto" : "none",
             zIndex: 10006
           })}
@@ -2315,17 +2889,22 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       )}
 
       <div
+        ref={isDesktop ? desktopTheaterStageRef : undefined}
         style={isDesktop && desktopFrameMetrics ? {
           ...desktopTheaterStageStyle,
           width: `${desktopFrameMetrics.stageWidth}px`,
-          height: `${desktopFrameMetrics.stageHeight}px`
+          height: `${desktopFrameMetrics.stageHeight}px`,
+          opacity: hasRevealedHandoff ? 1 : 0.92,
+          transition: "opacity 180ms ease-out"
         } : {
           ...stageStyle,
+          background: "transparent",
           flexDirection: "column"
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
+          ref={isDesktop ? desktopVideoPaneRef : undefined}
           style={isDesktop && desktopFrameMetrics ? {
             ...desktopVideoPaneStyle,
             width: `${desktopFrameMetrics.videoWidth}px`
@@ -2704,223 +3283,72 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             </div>
           )}
 
-          {/* Main Video */}
-          <video
-            ref={videoRef}
-            referrerPolicy="no-referrer-when-downgrade"
-            poster={video.thumbnail_url || undefined}
-            preload="auto"
-            muted={isMuted}
-            playsInline loop
-            controlsList="nodownload noplaybackrate noremoteplayback"
-            disablePictureInPicture
-            disableRemotePlayback
-            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            onDragStart={(e) => e.preventDefault()}
-            onTimeUpdate={() => {
-              if (waitingTimerRef.current) {
-                clearTimeout(waitingTimerRef.current);
-                waitingTimerRef.current = null;
-              }
-              if (stallReportTimerRef.current) {
-                clearTimeout(stallReportTimerRef.current);
-                stallReportTimerRef.current = null;
-              }
-              handleTimeUpdate();
+          {/* Main Video: Adopted live feed <video> (zero frame-switch/seek) or fallback <video> */}
+          <div
+            ref={stageTransformRef}
+            style={{
+              width: "100%",
+              height: "100%",
+              display: adState === "playing" ? "none" : "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              position: "relative",
+              transformOrigin: "center center"
             }}
-            onLoadedMetadata={() => {
-              const nw = videoRef.current?.videoWidth || 0;
-              const nh = videoRef.current?.videoHeight || 0;
-              if (nw > 0 && nh > 0) {
-                syncAutoZoom(nw, nh);
-              }
-              if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
-                const dur = videoRef.current.duration;
-                setDuration(dur);
-                latestDurRef.current = dur;
-                applyInitialResumeSeek(videoRef.current, dur);
-              }
-            }}
-            onWaiting={() => {
-              if (waitingTimerRef.current) clearTimeout(waitingTimerRef.current);
-              waitingTimerRef.current = setTimeout(() => {
-                setIsLoading(true);
-              }, 220);
-              if (stallReportTimerRef.current) clearTimeout(stallReportTimerRef.current);
-              stallReportTimerRef.current = setTimeout(async () => {
-                const stallingEl = videoRef.current;
-                const activeMsgId = video?.message_id;
-                if (!stallingEl || stallingEl.paused || stallingEl.ended || stallingEl.readyState >= 3) {
-                  return;
-                }
-                if (stallingEl.readyState < 2) {
-                  const recovered = await recoverMediaElementWithR2Fallback({
-                    element: stallingEl,
-                    currentUrl: effectiveVideoUrl,
-                    chatId: video?.chat_id,
-                    messageId: activeMsgId,
-                    onRecovered: (signedUrl) => {
-                      if (activeVideoMsgIdRef.current === activeMsgId) {
-                        setIsLoading(true);
-                        setHasPlaybackError(false);
-                        setFallbackVideoUrl(signedUrl);
-                      }
-                    },
-                  });
-                  if (recovered) return;
-                }
-                // Wait an additional 7.8s (12s total) before escalating buffering to an admin issue
-                stallReportTimerRef.current = setTimeout(() => {
-                  const elNow = videoRef.current;
-                  if (!elNow || elNow.paused || elNow.ended || elNow.readyState >= 3) return;
-                  if (activeVideoMsgIdRef.current !== activeMsgId) return;
-                  reportClientIssue("playback_stall", {
-                    event_category: "performance",
-                    target_type: "video",
-                    target_id: activeMsgId,
-                    category: video?.category,
-                    component: "FullscreenPlayer",
-                    duration_ms: 12000,
-                    value_num: 12000,
-                    message: "Video stream stalled >12s",
-                    dedupMs: 15000,
-                    metadata: {
-                      storage_node: resolveStorageNode(effectiveVideoUrl || video),
-                      is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
-                      ...getNetworkContext(),
-                    }
-                  });
-                }, 7800);
-              }, 4200);
-            }}
-            onLoadedData={() => {
-              const nw = videoRef.current?.videoWidth || 0;
-              const nh = videoRef.current?.videoHeight || 0;
-              if (nw > 0 && nh > 0 && (videoNaturalDimsRef.current.width !== nw || videoNaturalDimsRef.current.height !== nh)) {
-                syncAutoZoom(nw, nh);
-              }
-              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              setIsLoading(false);
-              setHasPlaybackError(false);
-            }}
-            onCanPlay={() => {
-              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              const handoffTime = Number(video?.initial_playback_time || 0);
-              const el = videoRef.current;
-              const dur = Number(el?.duration || latestDurRef.current || 0);
-              if (!didHandoffEnsureRef.current && handoffTime > 0.25 && el && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
-                didHandoffEnsureRef.current = true;
-                if (Math.abs(el.currentTime - handoffTime) > 1.2) {
-                  try {
-                    el.currentTime = handoffTime;
-                    setCurrentTime(handoffTime);
-                    latestPosRef.current = handoffTime;
-                  } catch (_) {}
-                }
-              }
-              setIsLoading(false);
-              setHasPlaybackError(false);
-            }}
-            onCanPlayThrough={() => {
-              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              setIsLoading(false);
-            }}
-            onPlaying={() => {
-              if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              setIsLoading(false);
-              setHasPlaybackError(false);
-              setIsPlaying(true);
-              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
-              if (!ttffReportedRef.current && playbackLoadStartRef.current > 0) {
-                ttffReportedRef.current = true;
-                const ttff = Math.min(30000, Math.max(0, Date.now() - playbackLoadStartRef.current));
-                trackEvent("playback_ttff", {
-                  event_category: "performance",
-                  target_type: "video",
-                  target_id: video?.message_id,
-                  category: video?.category,
-                  duration_ms: ttff,
-                  value_num: ttff,
-                  dedupMs: 5000,
-                  metadata: {
-                    storage_node: resolveStorageNode(effectiveVideoUrl || video),
-                    is_hls: Boolean(effectiveVideoUrl?.includes(".m3u8")),
-                    ...getNetworkContext(),
+          >
+            <div
+              ref={adoptedSlotRef}
+              style={{
+                width: "100%",
+                height: "100%",
+                display: (hasAdoptedVideo && !adoptedFallbackReleased) ? "block" : "none"
+              }}
+            />
+            {(!hasAdoptedVideo || adoptedFallbackReleased) && (
+              <video
+                ref={(node) => {
+                  fallbackVideoRef.current = node;
+                  if (!hasAdoptedVideo || adoptedFallbackReleased) {
+                    videoRef.current = node;
                   }
-                });
-              }
-            }}
-            onPlay={() => {
-              setIsPlaying(true);
-              if (!playStartTsRef.current) playStartTsRef.current = Date.now();
-            }}
-            onPause={() => {
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              setIsPlaying(false);
-              flushWatchTelemetry(false, false);
-            }}
-            onEnded={() => {
-              flushWatchTelemetry(true, false);
-            }}
-            onError={async (e) => {
-              const videoEl = e.currentTarget;
-              if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
-              const errCode = videoEl?.error?.code;
-              const activeMsgId = video?.message_id;
-              const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || effectiveVideoUrl;
-
-              // Ignore user/navigation abort or empty-src teardown
-              if (!currentSrc || Number(errCode) === 1) {
-                setIsLoading(false);
-                return;
-              }
-
-              const recovered = await recoverMediaElementWithR2Fallback({
-                element: videoEl,
-                currentUrl: currentSrc,
-                chatId: video?.chat_id,
-                messageId: activeMsgId,
-                onRecovered: (signedUrl) => {
-                  if (activeVideoMsgIdRef.current === activeMsgId) {
-                    setIsLoading(true);
-                    setHasPlaybackError(false);
-                    setFallbackVideoUrl(signedUrl);
-                  }
-                },
-              });
-              if (recovered) return;
-
-              console.warn("[Player] Video error event:", errCode, currentSrc);
-              setIsLoading(false);
-              if (activeVideoMsgIdRef.current === activeMsgId && errCode && Number(errCode) !== 1) {
-                setHasPlaybackError(true);
-              }
-              reportPlaybackError({
-                component: "FullscreenPlayer",
-                targetType: "video",
-                targetId: activeMsgId,
-                category: video?.category,
-                videoEl
-              });
-            }}
-            style={{ 
-                width: "100%", height: "100%", 
-                objectFit: isZoomed ? "cover" : "contain",
-                objectPosition: "center",
-                // 🟢 NEW: Transition and Transform for flipping
-                transition: "transform 0.3s ease",
-                transform: isRotated ? "rotate(90deg)" : "none",
-                display: adState === "playing" ? "none" : "block",
-                opacity: isAspectReady ? 1 : 0,
-                userSelect: "none",
-                WebkitUserSelect: "none",
-                WebkitTouchCallout: "none"
-            }}
-          />
+                }}
+                referrerPolicy="no-referrer-when-downgrade"
+                poster={initialResumeTarget > 0.25 ? undefined : (video.thumbnail_url || undefined)}
+                preload="auto"
+                muted={isMuted}
+                playsInline loop
+                controlsList="nodownload noplaybackrate noremoteplayback"
+                disablePictureInPicture
+                disableRemotePlayback
+                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                onDragStart={(e) => e.preventDefault()}
+                onTimeUpdate={(e) => videoDomHandlersRef.current.onTimeUpdate?.(e)}
+                onLoadedMetadata={(e) => videoDomHandlersRef.current.onLoadedMetadata?.(e)}
+                onSeeked={(e) => videoDomHandlersRef.current.onSeeked?.(e)}
+                onWaiting={(e) => videoDomHandlersRef.current.onWaiting?.(e)}
+                onLoadedData={(e) => videoDomHandlersRef.current.onLoadedData?.(e)}
+                onCanPlay={(e) => videoDomHandlersRef.current.onCanPlay?.(e)}
+                onCanPlayThrough={(e) => videoDomHandlersRef.current.onCanPlayThrough?.(e)}
+                onPlaying={(e) => videoDomHandlersRef.current.onPlaying?.(e)}
+                onPlay={(e) => videoDomHandlersRef.current.onPlay?.(e)}
+                onPause={(e) => videoDomHandlersRef.current.onPause?.(e)}
+                onEnded={(e) => videoDomHandlersRef.current.onEnded?.(e)}
+                onError={(e) => videoDomHandlersRef.current.onError?.(e)}
+                style={{
+                    width: "100%", height: "100%",
+                    objectFit: isZoomed ? "cover" : "contain",
+                    objectPosition: "center",
+                    transition: "transform 0.3s ease",
+                    transform: isRotated ? "rotate(90deg)" : "none",
+                    display: "block",
+                    opacity: (isAspectReady && !isAwaitingInitialSeek) ? 1 : 0,
+                    userSelect: "none",
+                    WebkitUserSelect: "none",
+                    WebkitTouchCallout: "none"
+                }}
+              />
+            )}
+          </div>
 
           {adState === "finished" && nextVideo?.video_url && !getPlaybackPrefs().dataSaver && (
             <video
@@ -2934,13 +3362,13 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
           {!isDesktop && adState === "finished" && (
             <>
-              <div style={{ ...bottomGradientStyle, opacity: showControls ? 1 : 0 }} />
+              <div style={{ ...bottomGradientStyle, opacity: showControls && hasRevealedHandoff ? 1 : 0 }} />
 
               <div 
                 style={{
                   ...bottomUIWrapper,
-                  opacity: showControls ? 1 : 0,
-                  transform: showControls ? "translateY(0)" : "translateY(8px)",
+                  opacity: showControls && hasRevealedHandoff ? 1 : 0,
+                  transform: showControls && hasRevealedHandoff ? "translateY(0)" : "translateY(8px)",
                   pointerEvents: showControls ? "auto" : "none"
                 }}
                 onClick={(e) => e.stopPropagation()}
