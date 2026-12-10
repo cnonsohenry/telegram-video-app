@@ -1232,7 +1232,7 @@ function FeedPost({
       }
     } else {
       el.pause();
-      if (wasPlayingForMuteRef.current) {
+      if (wasPlayingForMuteRef.current && !isAnyModalOpen && !suppressResetOnReturnRef.current) {
         wasPlayingForMuteRef.current = false;
         el.muted = true;
         isMutedRef.current = true;
@@ -1327,9 +1327,9 @@ function FeedPost({
           if (returnSlot && returnSlot.isConnected) {
             suppressResetOnReturnRef.current = true;
             try { returnedEl.pause(); } catch (_) {}
-            returnedEl.muted = true;
-            isMutedRef.current = true;
-            setIsMuted(true);
+            const preservedFeedMuted = Boolean(isMutedRef.current);
+            returnedEl.muted = preservedFeedMuted;
+            setIsMuted(preservedFeedMuted);
             styleFeedVideoElement(returnedEl, isAlbum);
             returnedEl.preload = "auto";
             if (returnedEl.parentElement !== returnSlot) {
