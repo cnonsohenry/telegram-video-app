@@ -24,7 +24,14 @@ import { fileURLToPath } from "url";
 import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
-import { generateDownloadUrl, uploadImageToR2, getSignedMediaFallbackUrl, ensureVideoThumbnailInR2 } from "./r2.js"; 
+import {
+  generateDownloadUrl,
+  uploadImageToR2,
+  getSignedMediaFallbackUrl,
+  ensureVideoThumbnailInR2,
+  extractThumbnailFromSource,
+  normalizeLocalVideoFile,
+} from "./r2.js"; 
 import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js";
 import { pruneExpiredUnhighlightedStories } from "./storyPruner.js";
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
@@ -713,6 +720,7 @@ if (!fs.existsSync(uploadDir)) {
 const upload = multer({ dest: "uploads/" }); 
 
 app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) => {
+  let normCleanupPath = null;
   try {
     const { 
       caption, 
@@ -898,7 +906,7 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
           console.log(`[TRIM] Slicing video: start=${startSec.toFixed(2)}s, duration=${clipDuration.toFixed(2)}s`);
 
           await execPromise(
-            `ffmpeg -ss ${startSec} -i "${videoFile.path}" -t ${clipDuration} -map 0:v -map 0:a? -c:v libx264 -preset ultrafast -crf 22 -c:a aac -b:a 128k -movflags +faststart "${trimmedPath}" -y`
+            `ffmpeg -threads 1 -ss ${startSec} -i "${videoFile.path}" -t ${clipDuration} -map 0:v:0 -map 0:a:0? -vf "scale='if(gte(iw,ih),min(1920,iw),min(1080,iw))':'if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" -c:v libx264 -profile:v high -level:v 4.1 -preset veryfast -crf 23 -maxrate 2500k -bufsize 5000k -c:a aac -b:a 128k -ac 2 -movflags +faststart "${trimmedPath}" -y`
           );
 
           if (fs.existsSync(trimmedPath)) {
@@ -944,9 +952,26 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       }
     }
 
+    // Normalize container/faststart/codec for universal mobile & browser streaming
+    const normRes = await normalizeLocalVideoFile(videoFile.path, {
+      originalName: videoFile.originalname || "video.mp4",
+      threads: 1,
+    });
+    if (!normRes.valid) {
+      if (fs.existsSync(videoFile.path)) {
+        try { fs.unlinkSync(videoFile.path); } catch {}
+      }
+      return res.status(422).json({ error: `Unplayable or corrupted video file (${normRes.reason || "invalid stream"})` });
+    }
+    const uploadSourcePath = normRes.path || videoFile.path;
+    normCleanupPath = normRes.cleanupOutput ? normRes.path : null;
+    if (normRes.probe?.duration > 0) {
+      videoDuration = normRes.probe.duration;
+    }
+
     try {
-      const thumbPath = `${videoFile.path}.jpg`;
-      await execPromise(`ffmpeg -i ${videoFile.path} -ss 00:00:01.000 -vframes 1 -vf scale=400:-1 -q:v 5 ${thumbPath} -y`);
+      const thumbPath = `${uploadSourcePath}.jpg`;
+      await extractThumbnailFromSource(uploadSourcePath, thumbPath, { threads: 1, timeoutMs: 25000 });
 
       const thumbBuffer = fs.readFileSync(thumbPath);
       await r2.send(new PutObjectCommand({
@@ -954,6 +979,7 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
         Key: `thumbs/internal_${internalId}.jpg`,
         Body: thumbBuffer,
         ContentType: "image/jpeg",
+        CacheControl: "public, max-age=31536000, immutable",
       }));
       fs.unlinkSync(thumbPath); 
       console.log(`🖼️ R2 Thumbnail successfully generated: thumbs/internal_${internalId}.jpg`);
@@ -981,9 +1007,10 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
 
     const useR2 = !upload_target || upload_target === "r2";
     if (useR2) {
-      const fileStream = fs.createReadStream(videoFile.path);
-      const extension = (trimMode && trimMode !== "full") 
-        ? "mp4" 
+      const uploadStat = fs.statSync(uploadSourcePath);
+      const fileStream = fs.createReadStream(uploadSourcePath);
+      const extension = (normRes.transformed || (trimMode && trimMode !== "full"))
+        ? "mp4"
         : (videoFile.originalname?.split('.').pop() || "mp4");
       const r2Key = `${safeCategory}/${internalId}.${extension}`; 
       
@@ -991,12 +1018,14 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
         Bucket: process.env.R2_BUCKET_NAME,
         Key: r2Key,
         Body: fileStream,
-        ContentType: videoFile.mimetype || "video/mp4",
+        ContentLength: uploadStat.size,
+        ContentType: normRes.transformed ? "video/mp4" : (videoFile.mimetype || "video/mp4"),
+        CacheControl: "public, max-age=31536000, immutable",
       }));
       
       savedCloudflareId = `r2:${r2Key}`;
     } else {
-      const cfResult = await uploadDirectToStream(videoFile.path, {
+      const cfResult = await uploadDirectToStream(uploadSourcePath, {
         caption: cleanCaption,
         category: safeCategory
       });
@@ -1021,7 +1050,12 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       ]
     );
 
-    fs.unlinkSync(videoFile.path);
+    if (fs.existsSync(videoFile.path)) {
+      try { fs.unlinkSync(videoFile.path); } catch {}
+    }
+    if (normCleanupPath && fs.existsSync(normCleanupPath)) {
+      try { fs.unlinkSync(normCleanupPath); } catch {}
+    }
 
     queueBackgroundPrewatermark({ cloudflare_id: savedCloudflareId, message_id: internalId });
 
@@ -1043,7 +1077,10 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
   } catch (err) {
     console.error("Admin Upload Error:", err.message);
     if (req.file && fs.existsSync(req.file.path)) {
-      fs.unlinkSync(req.file.path);
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    if (normCleanupPath && fs.existsSync(normCleanupPath)) {
+      try { fs.unlinkSync(normCleanupPath); } catch {}
     }
     res.status(500).json({ error: "Upload failed" });
   }
@@ -1053,6 +1090,7 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
    CREATOR 24-HOUR STATUS STORIES ENDPOINTS
 ===================== */
 app.post("/api/stories/push", upload.single("video"), async (req, res) => {
+  let storyCleanupPath = null;
   try {
     const apiKey = req.headers['x-api-key'] || req.headers['x-api-secret'] || req.body.api_key || req.query.api_key;
     if (!apiKey || !API_SECRETS.includes(apiKey)) {
@@ -1074,11 +1112,24 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
     const duration = parseFloat(req.body.duration || req.query.duration || 10.0) || 10.0;
     const internalId = `story_${Date.now()}`;
 
+    const normStory = await normalizeLocalVideoFile(videoFile.path, {
+      originalName: videoFile.originalname || "story.mp4",
+      threads: 1,
+    });
+    if (!normStory.valid) {
+      if (fs.existsSync(videoFile.path)) {
+        try { fs.unlinkSync(videoFile.path); } catch {}
+      }
+      return res.status(422).json({ error: `Invalid story video file (${normStory.reason || "unplayable"})` });
+    }
+    const storySourcePath = normStory.path || videoFile.path;
+    storyCleanupPath = normStory.cleanupOutput ? normStory.path : null;
+
     // 1. Generate thumbnail using FFmpeg
     let thumbKey = null;
     try {
-      const thumbPath = `${videoFile.path}.jpg`;
-      await execPromise(`ffmpeg -i "${videoFile.path}" -ss 00:00:01.000 -vframes 1 -vf scale=400:-1 -q:v 5 "${thumbPath}" -y`);
+      const thumbPath = `${storySourcePath}.jpg`;
+      await extractThumbnailFromSource(storySourcePath, thumbPath, { threads: 1, timeoutMs: 25000 });
       if (fs.existsSync(thumbPath)) {
         const thumbBuffer = fs.readFileSync(thumbPath);
         thumbKey = `thumbs/story_${internalId}.jpg`;
@@ -1096,18 +1147,23 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
     }
 
     // 2. Upload Story Video to R2
-    const fileStream = fs.createReadStream(videoFile.path);
+    const storyStat = fs.statSync(storySourcePath);
+    const fileStream = fs.createReadStream(storySourcePath);
     const r2Key = `stories/${username}/${internalId}.mp4`;
     await r2.send(new PutObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
       Key: r2Key,
       Body: fileStream,
+      ContentLength: storyStat.size,
       ContentType: "video/mp4",
       CacheControl: "public, max-age=31536000, immutable",
     }));
 
     if (fs.existsSync(videoFile.path)) {
-      fs.unlinkSync(videoFile.path);
+      try { fs.unlinkSync(videoFile.path); } catch {}
+    }
+    if (storyCleanupPath && fs.existsSync(storyCleanupPath)) {
+      try { fs.unlinkSync(storyCleanupPath); } catch {}
     }
 
     // 3. Resolve Creator from app_users
@@ -1154,7 +1210,10 @@ app.post("/api/stories/push", upload.single("video"), async (req, res) => {
   } catch (err) {
     console.error("❌ [STORY PUSH ERROR]", err);
     if (req.file && fs.existsSync(req.file.path)) {
-      fs.unlinkSync(req.file.path);
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    if (storyCleanupPath && fs.existsSync(storyCleanupPath)) {
+      try { fs.unlinkSync(storyCleanupPath); } catch {}
     }
     return res.status(500).json({ error: "Failed to publish story" });
   }

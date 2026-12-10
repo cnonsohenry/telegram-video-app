@@ -9,7 +9,13 @@ import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { isSessionAdExempt } from "../utils/subscription";
 import { trackEvent, reportPlaybackError } from "../utils/behaviorTracker";
-import { recoverMediaElementWithR2Fallback, stripMediaQuery, safePlay } from "../utils/mediaFallback";
+import {
+  recoverMediaElementWithR2Fallback,
+  clearElementFallbackState,
+  isSignedR2Url,
+  stripMediaQuery,
+  safePlay
+} from "../utils/mediaFallback";
 
 function getStoryMediaUrl(item) {
   return item?.video_url || item?.raw_video_url || "";
@@ -93,6 +99,21 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
   const pauseTimeoutRef = useRef(null);
   const pointerStartRef = useRef({ time: 0, x: 0, y: 0, isHolding: false });
   const lastNavTimeRef = useRef(0);
+  const stallTimerRef = useRef(null);
+  const waitingSpinnerTimerRef = useRef(null);
+  const slotResumeTimeRef = useRef({ 0: 0, 1: 0 });
+  const slotRetryCountRef = useRef({ 0: 0, 1: 0 });
+
+  const clearStoryStallTimers = useCallback(() => {
+    if (waitingSpinnerTimerRef.current) {
+      clearTimeout(waitingSpinnerTimerRef.current);
+      waitingSpinnerTimerRef.current = null;
+    }
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
 
   // Normalize list of active stories (excluding any deleted during this session)
   const storyList = useMemo(() => {
@@ -124,12 +145,13 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
 
   useEffect(() => {
     if (!isOpen) {
+      clearStoryStallTimers();
       setRemovedStoryIds(new Set());
       setOwnerSheet(null);
       setNewHighlightTitle("");
       setIsPaused(false);
     }
-  }, [isOpen]);
+  }, [isOpen, clearStoryStallTimers]);
 
   // Enforce authentication & email verification: Only verified users can view stories
   useEffect(() => {
@@ -317,24 +339,24 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
     };
   }, [isOpen, isAdExempt, zoneId, getActiveVideo]);
 
-  const loadSlotMedia = useCallback((videoEl, storyObj, autoPlay = false) => {
+  const loadSlotMedia = useCallback((videoEl, storyObj, autoPlay = false, slotIdx = null) => {
     if (!videoEl) return;
+    if (slotIdx === 0 || slotIdx === 1) {
+      slotResumeTimeRef.current[slotIdx] = 0;
+      slotRetryCountRef.current[slotIdx] = 0;
+    }
     const url = getStoryMediaUrl(storyObj);
     if (!url || isStoryImageItem(storyObj)) {
       try {
         videoEl.pause();
         videoEl.removeAttribute("src");
-        if (videoEl.dataset?.r2FallbackAttemptedFor) {
-          delete videoEl.dataset.r2FallbackAttemptedFor;
-        }
+        clearElementFallbackState(videoEl);
         videoEl.load();
       } catch (_) {}
       return;
     }
     if (videoEl.src !== url && !videoEl.src.endsWith(url)) {
-      if (videoEl.dataset?.r2FallbackAttemptedFor) {
-        delete videoEl.dataset.r2FallbackAttemptedFor;
-      }
+      clearElementFallbackState(videoEl);
       videoEl.src = url;
     }
     videoEl.currentTime = 0;
@@ -347,18 +369,23 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
   }, []);
 
   const handleStoryVideoError = useCallback(async (slotIdx, e) => {
+    clearStoryStallTimers();
     const videoEl = e.currentTarget;
     const errCode = videoEl?.error?.code;
     const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || "";
     if (!currentSrc || Number(errCode) === 1) return;
 
+    const curPos = Number(videoEl.currentTime || 0);
     const storySnapId = activeSlotRef.current === slotIdx ? currentStory?.id : null;
     const recovered = await recoverMediaElementWithR2Fallback({
       element: videoEl,
       currentUrl: currentSrc,
+      errCode,
+      reason: "error",
       onRecovered: (signedUrl, cleanFailed) => {
         const liveSrc = stripMediaQuery(videoEl.currentSrc || videoEl.getAttribute?.("src") || "");
         if (liveSrc && liveSrc !== cleanFailed) return;
+        if (curPos > 0.25) slotResumeTimeRef.current[slotIdx] = curPos;
         videoEl.src = signedUrl;
         videoEl.load();
         if (activeSlotRef.current === slotIdx && !isPausedRef.current) {
@@ -369,6 +396,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
     if (recovered) return;
 
     if (activeSlotRef.current === slotIdx) {
+      setIsVideoReady(true);
       reportPlaybackError({
         component: "StoryPlayerModal",
         targetType: "story",
@@ -376,7 +404,75 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
         videoEl,
       });
     }
-  }, [currentStory?.id]);
+  }, [currentStory?.id, clearStoryStallTimers]);
+
+  const handleStoryVideoWaiting = useCallback((slotIdx, e) => {
+    const videoEl = e.currentTarget;
+    if (
+      !videoEl ||
+      slotIdx !== activeSlotRef.current ||
+      videoEl.paused ||
+      videoEl.ended ||
+      isPausedRef.current ||
+      isAdShowing ||
+      ownerSheet
+    ) {
+      return;
+    }
+    clearStoryStallTimers();
+    waitingSpinnerTimerRef.current = setTimeout(() => {
+      if (slotIdx === activeSlotRef.current && !isPausedRef.current) {
+        setIsVideoReady(false);
+      }
+    }, 280);
+    stallTimerRef.current = setTimeout(async () => {
+      const activeEl = slotIdx === 0 ? videoRef0.current : videoRef1.current;
+      if (
+        !activeEl ||
+        slotIdx !== activeSlotRef.current ||
+        activeEl.paused ||
+        activeEl.ended ||
+        activeEl.readyState >= 3 ||
+        isPausedRef.current ||
+        isAdShowing ||
+        ownerSheet
+      ) {
+        return;
+      }
+      const curSrc = activeEl.currentSrc || activeEl.getAttribute?.("src") || "";
+      const curPos = Number(activeEl.currentTime || 0);
+      const recovered = await recoverMediaElementWithR2Fallback({
+        element: activeEl,
+        currentUrl: curSrc,
+        forceRefresh: slotRetryCountRef.current[slotIdx] > 0,
+        reason: "stall",
+        onRecovered: (signedUrl, cleanFailed) => {
+          const liveSrc = stripMediaQuery(activeEl.currentSrc || activeEl.getAttribute?.("src") || "");
+          if (liveSrc && liveSrc !== cleanFailed) return;
+          if (curPos > 0.25) slotResumeTimeRef.current[slotIdx] = curPos;
+          activeEl.src = signedUrl;
+          activeEl.load();
+          if (activeSlotRef.current === slotIdx && !isPausedRef.current) {
+            safePlay(activeEl);
+          }
+        },
+      });
+      if (recovered) return;
+      if (slotRetryCountRef.current[slotIdx] < 1 && curSrc && !isSignedR2Url(curSrc)) {
+        slotRetryCountRef.current[slotIdx] += 1;
+        if (curPos > 0.25) slotResumeTimeRef.current[slotIdx] = curPos;
+        try {
+          const cleanUrl = curSrc.replace(/([?&])_retry=\d+/g, "");
+          const retrySep = cleanUrl.includes("?") ? "&" : "?";
+          activeEl.src = `${cleanUrl}${retrySep}_retry=${Date.now()}`;
+          activeEl.load();
+          if (activeSlotRef.current === slotIdx && !isPausedRef.current) {
+            safePlay(activeEl);
+          }
+        } catch (_) {}
+      }
+    }, 5500);
+  }, [clearStoryStallTimers, isAdShowing, ownerSheet]);
 
   // Initialize Dual-Player on open: Slot 0 plays current, Slot 1 pre-buffers next
   const initListRef = useRef(null);
@@ -409,8 +505,8 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
 
     const currentStoryObj = storyList[initIdx];
     const nextStoryObj = storyList[initIdx + 1];
-    loadSlotMedia(videoRef0.current, currentStoryObj, true);
-    loadSlotMedia(videoRef1.current, nextStoryObj, false);
+    loadSlotMedia(videoRef0.current, currentStoryObj, true, 0);
+    loadSlotMedia(videoRef1.current, nextStoryObj, false, 1);
   }, [isOpen, story?.id, stories?.length, storyList, loadSlotMedia]);
 
   // Record story view when player is open and currentStory is loaded
@@ -532,17 +628,18 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
         } catch (_) {}
       }
 
-      loadSlotMedia(targetVid, targetStory, true);
-      loadSlotMedia(currentVid, storyList[targetIdx + 1], false);
+      loadSlotMedia(targetVid, targetStory, true, newSlot);
+      loadSlotMedia(currentVid, storyList[targetIdx + 1], false, activeSlot);
 
+      clearStoryStallTimers();
       imageElapsedMsRef.current = 0;
       setActiveSlot(newSlot);
       setCurrentIndex(targetIdx);
       setProgress(0);
       setIsPaused(false);
-      setIsVideoReady(true);
+      setIsVideoReady(Boolean(isStoryImageItem(targetStory) || (targetVid && targetVid.readyState >= 3)));
     },
-    [safeIndex, storyList, activeSlot, getActiveVideo, isAdShowing, ownerSheet, loadSlotMedia]
+    [safeIndex, storyList, activeSlot, getActiveVideo, isAdShowing, ownerSheet, loadSlotMedia, clearStoryStallTimers]
   );
 
   // Debounced, 0ms latency navigation handlers
@@ -568,15 +665,16 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
             } catch (_) {}
           }
 
-          loadSlotMedia(upcomingVideo, nextStoryObj, true);
-          loadSlotMedia(currentVideo, storyList[nextIdx + 1], false);
+          loadSlotMedia(upcomingVideo, nextStoryObj, true, newSlot);
+          loadSlotMedia(currentVideo, storyList[nextIdx + 1], false, activeSlot);
 
+          clearStoryStallTimers();
           imageElapsedMsRef.current = 0;
           setActiveSlot(newSlot);
           setCurrentIndex(nextIdx);
           setProgress(0);
           setIsPaused(false);
-          setIsVideoReady(true);
+          setIsVideoReady(Boolean(isStoryImageItem(nextStoryObj) || (upcomingVideo && upcomingVideo.readyState >= 3)));
         } else {
           handleSafeClose();
         }
@@ -604,15 +702,16 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
             } catch (_) {}
           }
 
-          loadSlotMedia(targetVid, prevStoryObj, true);
-          loadSlotMedia(activeVid, storyList[prevIdx + 1], false);
+          loadSlotMedia(targetVid, prevStoryObj, true, newSlot);
+          loadSlotMedia(activeVid, storyList[prevIdx + 1], false, activeSlot);
 
+          clearStoryStallTimers();
           imageElapsedMsRef.current = 0;
           setActiveSlot(newSlot);
           setCurrentIndex(prevIdx);
           setProgress(0);
           setIsPaused(false);
-          setIsVideoReady(true);
+          setIsVideoReady(Boolean(isStoryImageItem(prevStoryObj) || (targetVid && targetVid.readyState >= 3)));
         } else {
           imageElapsedMsRef.current = 0;
           if (!isImageStory && currentVideo) {
@@ -623,7 +722,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
         }
       }
     },
-    [safeIndex, storyList, activeSlot, getActiveVideo, handleSafeClose, isImageStory, loadSlotMedia]
+    [safeIndex, storyList, activeSlot, getActiveVideo, handleSafeClose, isImageStory, loadSlotMedia, clearStoryStallTimers]
   );
 
   const goToNext = useCallback(() => navigateWithDebounce("next"), [navigateWithDebounce]);
@@ -1142,69 +1241,88 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
           />
         )}
 
-        {/* 🟢 Dual-Player Ping-Pong Slot 0 */}
-        <video
-          ref={videoRef0}
-          referrerPolicy="no-referrer-when-downgrade"
-          preload="auto"
-          playsInline
-          muted={isMuted}
-          controlsList="nodownload noplaybackrate nofullscreen"
-          disablePictureInPicture
-          disableRemotePlayback
-          onContextMenu={handleContextMenu}
-          onTimeUpdate={(e) => handleTimeUpdate(e, 0)}
-          onEnded={() => { if (activeSlot === 0) handleVideoEnded(); }}
-          onCanPlay={() => { if (activeSlot === 0) setIsVideoReady(true); }}
-          onError={(e) => handleStoryVideoError(0, e)}
-          style={{
-            position: "absolute",
-            inset: 0,
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            backgroundColor: "#09090b",
-            opacity: !isImageStory && activeSlot === 0 ? 1 : 0,
-            zIndex: !isImageStory && activeSlot === 0 ? 2 : 1,
-            pointerEvents: "none",
-            WebkitTouchCallout: "none",
-            WebkitUserSelect: "none",
-            userSelect: "none",
-            transition: "opacity 0.12s ease-out"
-          }}
-        />
+        {/* 🟢 Dual-Player Ping-Pong Slots (0 & 1) */}
+        {[0, 1].map((slotIdx) => (
+          <video
+            key={`story-slot-${slotIdx}`}
+            ref={slotIdx === 0 ? videoRef0 : videoRef1}
+            referrerPolicy="no-referrer-when-downgrade"
+            preload="auto"
+            playsInline
+            muted={isMuted}
+            controlsList="nodownload noplaybackrate nofullscreen"
+            disablePictureInPicture
+            disableRemotePlayback
+            onContextMenu={handleContextMenu}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              const resumeAt = Number(slotResumeTimeRef.current[slotIdx] || 0);
+              if (resumeAt > 0.25 && Number.isFinite(v.duration) && resumeAt < Math.max(0.5, v.duration - 0.35)) {
+                slotResumeTimeRef.current[slotIdx] = 0;
+                try { v.currentTime = resumeAt; } catch (_) {}
+              }
+            }}
+            onTimeUpdate={(e) => {
+              if (activeSlot === slotIdx) {
+                clearStoryStallTimers();
+                setIsVideoReady(true);
+              }
+              handleTimeUpdate(e, slotIdx);
+            }}
+            onWaiting={(e) => handleStoryVideoWaiting(slotIdx, e)}
+            onEnded={() => {
+              if (activeSlot === slotIdx) {
+                clearStoryStallTimers();
+                handleVideoEnded();
+              }
+            }}
+            onCanPlay={() => {
+              if (activeSlot === slotIdx) {
+                clearStoryStallTimers();
+                setIsVideoReady(true);
+              }
+            }}
+            onPlaying={() => {
+              if (activeSlot === slotIdx) {
+                clearStoryStallTimers();
+                setIsVideoReady(true);
+              }
+            }}
+            onError={(e) => handleStoryVideoError(slotIdx, e)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              backgroundColor: "#09090b",
+              opacity: !isImageStory && activeSlot === slotIdx ? 1 : 0,
+              zIndex: !isImageStory && activeSlot === slotIdx ? 2 : 1,
+              pointerEvents: "none",
+              WebkitTouchCallout: "none",
+              WebkitUserSelect: "none",
+              userSelect: "none",
+              transition: "opacity 0.12s ease-out"
+            }}
+          />
+        ))}
 
-        {/* 🟢 Dual-Player Ping-Pong Slot 1 */}
-        <video
-          ref={videoRef1}
-          referrerPolicy="no-referrer-when-downgrade"
-          preload="auto"
-          playsInline
-          muted={isMuted}
-          controlsList="nodownload noplaybackrate nofullscreen"
-          disablePictureInPicture
-          disableRemotePlayback
-          onContextMenu={handleContextMenu}
-          onTimeUpdate={(e) => handleTimeUpdate(e, 1)}
-          onEnded={() => { if (activeSlot === 1) handleVideoEnded(); }}
-          onCanPlay={() => { if (activeSlot === 1) setIsVideoReady(true); }}
-          onError={(e) => handleStoryVideoError(1, e)}
-          style={{
-            position: "absolute",
-            inset: 0,
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            backgroundColor: "#09090b",
-            opacity: !isImageStory && activeSlot === 1 ? 1 : 0,
-            zIndex: !isImageStory && activeSlot === 1 ? 2 : 1,
-            pointerEvents: "none",
-            WebkitTouchCallout: "none",
-            WebkitUserSelect: "none",
-            userSelect: "none",
-            transition: "opacity 0.12s ease-out"
-          }}
-        />
+        {!isImageStory && !isVideoReady && !isPaused && !isAdShowing && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              pointerEvents: "none",
+              zIndex: 8
+            }}
+          >
+            <Loader2 className="animate-spin" size={32} color="#f4f4f5" />
+          </div>
+        )}
 
         {/* Top Gradient Shadow */}
         <div

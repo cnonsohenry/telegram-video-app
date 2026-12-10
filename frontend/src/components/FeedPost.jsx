@@ -25,7 +25,13 @@ import {
   pauseMediaElement
 } from "../utils/viewer";
 import { trackEvent, reportPlaybackError, recordCardImpression, resolveStorageNode, getNetworkContext } from "../utils/behaviorTracker";
-import { recoverMediaElementWithR2Fallback, buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
+import {
+  recoverMediaElementWithR2Fallback,
+  clearElementFallbackState,
+  isSignedR2Url,
+  buildRepairThumbnailUrl,
+  safePlay
+} from "../utils/mediaFallback";
 
 // Single-active feed autoplay coordinator: guarantees strictly one FeedPost plays at a time
 const feedPlayCandidates = new Map();
@@ -513,9 +519,9 @@ function FeedPost({
 
   useEffect(() => {
     setFallbackVideoUrl(null);
-    if (videoRef.current?.dataset?.r2FallbackAttemptedFor) {
-      delete videoRef.current.dataset.r2FallbackAttemptedFor;
-    }
+    recoveryResumeTimeRef.current = 0;
+    stallRecoveryCountRef.current = 0;
+    clearElementFallbackState(videoRef.current);
   }, [video?.message_id, video?.video_url]);
   const [videoFrameReady, setVideoFrameReady] = useState(false);
   const [streamDelayElapsed, setStreamDelayElapsed] = useState(false);
@@ -523,6 +529,9 @@ function FeedPost({
   const [detectedDuration, setDetectedDuration] = useState(() => Number(video.duration || 0));
   const playStartedAtRef = useRef(null);
   const accumulatedWatchRef = useRef(0);
+  const recoveryResumeTimeRef = useRef(0);
+  const stallRecoveryCountRef = useRef(0);
+  const stallTimerRef = useRef(null);
 
   useEffect(() => {
     const onPrefChange = () => setPlaybackPrefs(getPlaybackPrefs());
@@ -1020,27 +1029,115 @@ function FeedPost({
     }
   };
 
+  const clearFeedStallTimer = () => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  };
+
   const attachFeedVideoListeners = (el) => {
     detachFeedVideoListeners();
+    clearFeedStallTimer();
     if (!el) return;
-    const onLoadedMeta = (ev) => handleMediaLoad(ev, activeTargetItemRef.current);
-    const onLoadedData = () => setVideoFrameReady(true);
-    const onPlaying = () => setVideoFrameReady(true);
-    const onErr = (ev) => handleFeedVideoError(ev, isAlbum ? "FeedPostAlbum" : "FeedPost", activeTargetItemRef.current);
+    const onLoadedMeta = (ev) => {
+      const targetResume = Number(recoveryResumeTimeRef.current || 0);
+      if (targetResume > 0.25 && Number.isFinite(el.duration) && targetResume < Math.max(0.5, el.duration - 0.35)) {
+        recoveryResumeTimeRef.current = 0;
+        try { el.currentTime = targetResume; } catch (_) {}
+      }
+      handleMediaLoad(ev, activeTargetItemRef.current);
+    };
+    const onLoadedData = () => {
+      clearFeedStallTimer();
+      setVideoFrameReady(true);
+    };
+    const onPlaying = () => {
+      clearFeedStallTimer();
+      setVideoFrameReady(true);
+    };
+    const onPauseOrEnd = () => clearFeedStallTimer();
+    const onWaiting = () => {
+      clearFeedStallTimer();
+      if (
+        el.paused ||
+        el.ended ||
+        isLoanedToFullscreenRef.current ||
+        isAnyModalOpenRef.current ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      stallTimerRef.current = setTimeout(async () => {
+        const liveEl = videoRef.current;
+        if (
+          !liveEl ||
+          liveEl !== el ||
+          liveEl.paused ||
+          liveEl.ended ||
+          liveEl.readyState >= 3 ||
+          isLoanedToFullscreenRef.current ||
+          isAnyModalOpenRef.current ||
+          (typeof document !== "undefined" && document.hidden)
+        ) {
+          return;
+        }
+        const targetItem = activeTargetItemRef.current || video;
+        const curSrc = liveEl.currentSrc || liveEl.getAttribute?.("src") || fallbackVideoUrl || videoUrl || "";
+        const curPos = Number(liveEl.currentTime || 0);
+        const recovered = await recoverMediaElementWithR2Fallback({
+          element: liveEl,
+          currentUrl: curSrc,
+          chatId: targetItem?.chat_id || video?.chat_id,
+          messageId: targetItem?.message_id || video?.message_id,
+          forceRefresh: stallRecoveryCountRef.current > 0,
+          reason: "stall",
+          onRecovered: (signedUrl) => {
+            if (curPos > 0.25) recoveryResumeTimeRef.current = curPos;
+            setFallbackVideoUrl(signedUrl);
+          },
+        });
+        if (recovered) return;
+        if (stallRecoveryCountRef.current < 1 && curSrc && !isSignedR2Url(curSrc)) {
+          stallRecoveryCountRef.current += 1;
+          if (curPos > 0.25) recoveryResumeTimeRef.current = curPos;
+          try {
+            const cleanUrl = curSrc.replace(/([?&])_retry=\d+/g, "");
+            const retrySep = cleanUrl.includes("?") ? "&" : "?";
+            liveEl.src = `${cleanUrl}${retrySep}_retry=${Date.now()}`;
+            liveEl.load();
+            if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden) {
+              safePlay(liveEl);
+            }
+          } catch (_) {}
+        }
+      }, 5500);
+    };
+    const onErr = (ev) => {
+      clearFeedStallTimer();
+      handleFeedVideoError(ev, isAlbum ? "FeedPostAlbum" : "FeedPost", activeTargetItemRef.current);
+    };
     const onCtx = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
     const onDrag = (ev) => ev.preventDefault();
 
     el.addEventListener("loadedmetadata", onLoadedMeta);
     el.addEventListener("loadeddata", onLoadedData);
     el.addEventListener("playing", onPlaying);
+    el.addEventListener("waiting", onWaiting);
+    el.addEventListener("pause", onPauseOrEnd);
+    el.addEventListener("ended", onPauseOrEnd);
     el.addEventListener("error", onErr);
     el.addEventListener("contextmenu", onCtx);
     el.addEventListener("dragstart", onDrag);
 
     videoListenersCleanupRef.current = () => {
+      clearFeedStallTimer();
       el.removeEventListener("loadedmetadata", onLoadedMeta);
       el.removeEventListener("loadeddata", onLoadedData);
       el.removeEventListener("playing", onPlaying);
+      el.removeEventListener("waiting", onWaiting);
+      el.removeEventListener("pause", onPauseOrEnd);
+      el.removeEventListener("ended", onPauseOrEnd);
       el.removeEventListener("error", onErr);
       el.removeEventListener("contextmenu", onCtx);
       el.removeEventListener("dragstart", onDrag);
@@ -1178,6 +1275,17 @@ function FeedPost({
         el.src = activeVideoUrl;
       }
       const handleCanPlay = () => {
+        const targetResume = Number(recoveryResumeTimeRef.current || 0);
+        if (
+          targetResume > 0.25 &&
+          videoRef.current &&
+          Number.isFinite(videoRef.current.duration) &&
+          targetResume < Math.max(0.5, videoRef.current.duration - 0.35) &&
+          Math.abs(videoRef.current.currentTime - targetResume) > 1.0
+        ) {
+          recoveryResumeTimeRef.current = 0;
+          try { videoRef.current.currentTime = targetResume; } catch (_) {}
+        }
         if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden && videoRef.current) {
           videoRef.current.muted = Boolean(isMutedRef.current);
           safePlay(videoRef.current);
@@ -1438,12 +1546,18 @@ function FeedPost({
     const currentSrc = videoEl?.currentSrc || videoEl?.getAttribute?.("src") || "";
     if (!currentSrc || Number(errCode) === 1) return;
 
+    const curPos = Number(videoEl.currentTime || 0);
     const recovered = await recoverMediaElementWithR2Fallback({
       element: videoEl,
       currentUrl: currentSrc,
       chatId: targetItem?.chat_id || video?.chat_id,
       messageId: targetItem?.message_id || video?.message_id,
-      onRecovered: (signedUrl) => setFallbackVideoUrl(signedUrl),
+      errCode,
+      reason: "error",
+      onRecovered: (signedUrl) => {
+        if (curPos > 0.25) recoveryResumeTimeRef.current = curPos;
+        setFallbackVideoUrl(signedUrl);
+      },
     });
     if (recovered) return;
 

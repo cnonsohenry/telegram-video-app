@@ -1,7 +1,7 @@
 import { APP_CONFIG } from "../config";
 import { getAuthAndViewerHeaders } from "./viewer";
 
-const FALLBACK_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes (server signs for 30m)
+const FALLBACK_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes (well within 30m R2 expiry)
 const resolvedFallbackCache = new Map();
 const inFlightFallbackRequests = new Map();
 
@@ -31,6 +31,11 @@ export function stripMediaQuery(url) {
   }
 }
 
+export function isSignedR2Url(url) {
+  if (!url || typeof url !== "string") return false;
+  return url.includes("X-Amz-Signature=") || url.includes(".r2.cloudflarestorage.com");
+}
+
 export function isBucketR2Url(url) {
   if (!url || typeof url !== "string") return false;
   if (url.includes("X-Amz-Signature=")) return false;
@@ -40,6 +45,44 @@ export function isBucketR2Url(url) {
   } catch {
     return false;
   }
+}
+
+function canonicalizeBucketUrl(url) {
+  if (!url || typeof url !== "string") return "";
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "bucket.naijahomemade.com" || host.endsWith(".r2.cloudflarestorage.com")) {
+      return `https://bucket.naijahomemade.com${parsed.pathname}`;
+    }
+  } catch {}
+  return stripMediaQuery(url);
+}
+
+function buildFallbackCacheKey({ currentUrl, chatId, messageId } = {}) {
+  const canonicalUrl = canonicalizeBucketUrl(currentUrl);
+  const bucketUrl = isBucketR2Url(canonicalUrl);
+  const hasVideoIds = Boolean(chatId && messageId);
+  if (!bucketUrl && !hasVideoIds) return null;
+  const isPremiumPath = canonicalUrl.toLowerCase().includes("/premium/");
+  return hasVideoIds && (isPremiumPath || !bucketUrl)
+    ? `video:${chatId}:${messageId}`
+    : `url:${canonicalUrl}`;
+}
+
+export function invalidateMediaFallbackUrl({ currentUrl, chatId, messageId } = {}) {
+  const key = buildFallbackCacheKey({ currentUrl, chatId, messageId });
+  if (key) resolvedFallbackCache.delete(key);
+  const canonicalUrl = canonicalizeBucketUrl(currentUrl);
+  if (canonicalUrl) resolvedFallbackCache.delete(`url:${canonicalUrl}`);
+  if (chatId && messageId) resolvedFallbackCache.delete(`video:${chatId}:${messageId}`);
+}
+
+export function clearElementFallbackState(element) {
+  if (!element?.dataset) return;
+  delete element.dataset.r2FallbackAttemptedFor;
+  delete element.dataset.r2SignedRetryCount;
+  delete element.dataset.r2CanonicalUrl;
 }
 
 function readCachedFallback(cacheKey) {
@@ -89,23 +132,26 @@ async function fetchPublicMediaFallback(cleanUrl) {
 }
 
 /**
- * Resolves a presigned R2 fallback URL when bucket.naijahomemade.com returns 403
+ * Resolves a presigned R2 fallback URL when bucket.naijahomemade.com returns 403 or stalls
  * (e.g. mobile browsers / WebViews stripping Referer against Cloudflare Hotlink Protection).
  * Uses GET /api/media-fallback for public clips and GET /api/video?...&fallback=1 for VIP clips.
  */
-export async function requestMediaFallbackUrl({ currentUrl, chatId, messageId } = {}) {
-  const cleanUrl = stripMediaQuery(currentUrl);
-  const bucketUrl = isBucketR2Url(cleanUrl);
+export async function requestMediaFallbackUrl({ currentUrl, chatId, messageId, forceRefresh = false } = {}) {
+  const canonicalUrl = canonicalizeBucketUrl(currentUrl);
+  const bucketUrl = isBucketR2Url(canonicalUrl);
   const hasVideoIds = Boolean(chatId && messageId);
   if (!bucketUrl && !hasVideoIds) return null;
 
-  const isPremiumPath = cleanUrl.toLowerCase().includes("/premium/");
-  const cacheKey = hasVideoIds && (isPremiumPath || !bucketUrl)
-    ? `video:${chatId}:${messageId}`
-    : `url:${cleanUrl}`;
+  const isPremiumPath = canonicalUrl.toLowerCase().includes("/premium/");
+  const cacheKey = buildFallbackCacheKey({ currentUrl: canonicalUrl, chatId, messageId });
+  if (!cacheKey) return null;
 
-  const cached = readCachedFallback(cacheKey);
-  if (cached) return cached;
+  if (forceRefresh) {
+    invalidateMediaFallbackUrl({ currentUrl: canonicalUrl, chatId, messageId });
+  } else {
+    const cached = readCachedFallback(cacheKey);
+    if (cached) return cached;
+  }
 
   if (inFlightFallbackRequests.has(cacheKey)) {
     return inFlightFallbackRequests.get(cacheKey);
@@ -117,7 +163,7 @@ export async function requestMediaFallbackUrl({ currentUrl, chatId, messageId } 
       if (hasVideoIds && (isPremiumPath || !bucketUrl)) {
         signedUrl = await fetchAuthorizedVideoFallback(chatId, messageId);
       } else if (bucketUrl) {
-        signedUrl = await fetchPublicMediaFallback(cleanUrl);
+        signedUrl = await fetchPublicMediaFallback(canonicalUrl);
         if (!signedUrl && hasVideoIds) {
           signedUrl = await fetchAuthorizedVideoFallback(chatId, messageId);
         }
@@ -138,25 +184,71 @@ export async function requestMediaFallbackUrl({ currentUrl, chatId, messageId } 
 }
 
 /**
- * Attempts 1-shot presigned R2 fallback on a failing <video> or <img> element.
- * Marks dataset.r2FallbackAttemptedFor with the failed canonical URL to prevent retry loops.
+ * Attempts R2 presigned fallback on a failing/stalling <video> or <img> element, including 1 clean
+ * cache-evicted refresh if an active signed R2 URL experiences a transient network/expiry failure.
  */
 export async function recoverMediaElementWithR2Fallback({
   element,
   currentUrl,
   chatId,
   messageId,
+  forceRefresh = false,
+  errCode = null,
+  reason = "error",
   onRecovered,
 } = {}) {
   const failedSrc = currentUrl || element?.currentSrc || element?.getAttribute?.("src") || "";
-  if (!isBucketR2Url(failedSrc)) return false;
+  if (!failedSrc) return false;
+
+  const signedFailure = isSignedR2Url(failedSrc);
+  const bucketFailure = !signedFailure && isBucketR2Url(failedSrc);
+  const canonicalBucketUrl = element?.dataset?.r2CanonicalUrl || canonicalizeBucketUrl(failedSrc);
+
+  if (signedFailure) {
+    const numericCode = errCode ?? element?.error?.code ?? null;
+    // Do not retry a fatal decode failure unless explicitly requested by user retry
+    if (Number(numericCode) === 3 && !forceRefresh) {
+      return false;
+    }
+    const retryCount = Number(element?.dataset?.r2SignedRetryCount || 0);
+    if (!forceRefresh && retryCount >= 1) {
+      return false;
+    }
+    if (element?.dataset) {
+      element.dataset.r2SignedRetryCount = String(forceRefresh ? 0 : retryCount + 1);
+      if (canonicalBucketUrl) element.dataset.r2CanonicalUrl = canonicalBucketUrl;
+    }
+    const freshUrl = await requestMediaFallbackUrl({
+      currentUrl: canonicalBucketUrl,
+      chatId,
+      messageId,
+      forceRefresh: true,
+    });
+    if (!freshUrl) return false;
+
+    const cleanFailed = stripMediaQuery(failedSrc);
+    if (typeof onRecovered === "function") {
+      onRecovered(freshUrl, cleanFailed);
+      return true;
+    }
+    if (element) {
+      element.src = freshUrl;
+      if (typeof element.load === "function") element.load();
+      safePlay(element);
+      return true;
+    }
+    return false;
+  }
+
+  if (!bucketFailure) return false;
 
   const cleanFailed = stripMediaQuery(failedSrc);
   if (!cleanFailed) return false;
-  if (element?.dataset?.r2FallbackAttemptedFor === cleanFailed) {
+  if (!forceRefresh && element?.dataset?.r2FallbackAttemptedFor === cleanFailed) {
     return false;
   }
   if (element?.dataset) {
+    element.dataset.r2CanonicalUrl = cleanFailed;
     element.dataset.r2FallbackAttemptedFor = cleanFailed;
   }
 
@@ -164,6 +256,7 @@ export async function recoverMediaElementWithR2Fallback({
     currentUrl: cleanFailed,
     chatId,
     messageId,
+    forceRefresh: Boolean(forceRefresh),
   });
   if (!fallbackUrl) return false;
 

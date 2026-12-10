@@ -11,7 +11,28 @@ import "dotenv/config";
 const execPromise = promisify(exec);
 const execFilePromise = promisify(execFile);
 const pendingThumbGenerations = new Map();
+const failedThumbGenerations = new Map();
+const THUMB_FAIL_CACHE_TTL_MS = 30 * 60 * 1000;
 const pendingCodecNormalizations = new Map();
+let mediaJobQueueTail = Promise.resolve();
+
+function getMediaScratchDir() {
+  const diskDir = "/var/tmp/nhm_media";
+  try {
+    if (!fs.existsSync(diskDir)) {
+      fs.mkdirSync(diskDir, { recursive: true });
+    }
+    return diskDir;
+  } catch {
+    return os.tmpdir();
+  }
+}
+
+function enqueueMediaJob(fn) {
+  const run = mediaJobQueueTail.then(fn, fn);
+  mediaJobQueueTail = run.catch(() => {});
+  return run;
+}
 
 export const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || "videos-bucket";
 export const R2_PUBLIC_DOMAIN = process.env.R2_PUBLIC_DOMAIN || "https://bucket.naijahomemade.com";
@@ -81,7 +102,7 @@ async function syncR2ClockOffset() {
 
 syncR2ClockOffset().catch(() => {});
 
-async function signR2Url(command, expiresIn = 1800) {
+export async function signR2Url(command, expiresIn = 1800) {
   const offset = await syncR2ClockOffset();
   const options = offset !== 0
     ? { expiresIn, signingDate: new Date(Date.now() + offset) }
@@ -570,6 +591,8 @@ const PUBLIC_MEDIA_FALLBACK_PREFIXES = [
   "hotties/",
   "knacks/",
   "amateurs/",
+  "amateur/",
+  "shots/",
   "college/",
   "community/",
   "creator_uploads/",
@@ -658,6 +681,47 @@ export async function getSignedMediaFallbackUrl(urlOrKey, { allowPremium = false
 }
 
 /**
+ * Extracts a single JPEG frame from a local path or URL using execFile (avoids shell filter quoting bugs).
+ */
+export async function extractThumbnailFromSource(
+  sourcePathOrUrl,
+  outThumbPath,
+  { threads = 1, timeoutMs = 25000 } = {}
+) {
+  const runAt = async (seekSec) => {
+    await execFilePromise(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        String(threads),
+        "-ss",
+        seekSec,
+        "-i",
+        sourcePathOrUrl,
+        "-vframes",
+        "1",
+        "-vf",
+        "scale='min(720,iw)':-2",
+        "-q:v",
+        "4",
+        "-y",
+        outThumbPath,
+      ],
+      { timeout: timeoutMs }
+    );
+  };
+
+  try {
+    await runAt("00:00:00.800");
+  } catch {
+    await runAt("00:00:00.000");
+  }
+}
+
+/**
  * Ensures a JPEG thumbnail exists in R2 for an R2-stored video.
  * If missing, extracts a crisp frame via FFmpeg directly from a short-lived presigned R2 GET URL.
  */
@@ -671,14 +735,19 @@ export async function ensureVideoThumbnailInR2(r2VideoKey, thumbKey) {
     return { ok: true, existed: true, buffer: null };
   }
 
+  const failedUntil = failedThumbGenerations.get(cleanThumbKey);
+  if (failedUntil && Date.now() < failedUntil) {
+    return { ok: false, cachedFailure: true };
+  }
+
   if (pendingThumbGenerations.has(cleanThumbKey)) {
     return pendingThumbGenerations.get(cleanThumbKey);
   }
 
   const job = (async () => {
     const tmpOut = path.join(
-      os.tmpdir(),
-      `nhm_thumb_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.jpg`
+      getMediaScratchDir(),
+      `nhm_thumb_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.jpg`
     );
     try {
       const signedVideoUrl = await signR2Url(
@@ -686,40 +755,17 @@ export async function ensureVideoThumbnailInR2(r2VideoKey, thumbKey) {
         300
       );
 
-      const extractFrameAt = async (seekSec) => {
-        await execFilePromise(
-          "ffmpeg",
-          [
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            seekSec,
-            "-i",
-            signedVideoUrl,
-            "-vframes",
-            "1",
-            "-vf",
-            "scale='min(720,iw)':-2",
-            "-q:v",
-            "4",
-            "-y",
-            tmpOut,
-          ],
-          { timeout: 25000 }
-        );
-      };
+      await extractThumbnailFromSource(signedVideoUrl, tmpOut, { threads: 1, timeoutMs: 25000 });
 
-      try {
-        await extractFrameAt("00:00:00.800");
-      } catch {
-        // Retry at t=0 for very short clips or edge timestamps
-        await extractFrameAt("00:00:00.000");
+      if (!fs.existsSync(tmpOut)) {
+        failedThumbGenerations.set(cleanThumbKey, Date.now() + THUMB_FAIL_CACHE_TTL_MS);
+        return { ok: false };
       }
-
-      if (!fs.existsSync(tmpOut)) return { ok: false };
       const thumbBuffer = fs.readFileSync(tmpOut);
-      if (!thumbBuffer || thumbBuffer.length < 200) return { ok: false };
+      if (!thumbBuffer || thumbBuffer.length < 200) {
+        failedThumbGenerations.set(cleanThumbKey, Date.now() + THUMB_FAIL_CACHE_TTL_MS);
+        return { ok: false };
+      }
 
       await r2.send(
         new PutObjectCommand({
@@ -730,8 +776,10 @@ export async function ensureVideoThumbnailInR2(r2VideoKey, thumbKey) {
           CacheControl: "public, max-age=31536000, immutable",
         })
       );
+      failedThumbGenerations.delete(cleanThumbKey);
       return { ok: true, generated: true, buffer: thumbBuffer };
     } catch (err) {
+      failedThumbGenerations.set(cleanThumbKey, Date.now() + THUMB_FAIL_CACHE_TTL_MS);
       console.warn(`[R2 THUMB REPAIR WARN] ${cleanVideoKey} -> ${cleanThumbKey}:`, err.message);
       return { ok: false, error: err.message };
     } finally {
@@ -749,23 +797,385 @@ export async function ensureVideoThumbnailInR2(r2VideoKey, thumbKey) {
 }
 
 /**
- * Probes an uploaded web video and normalizes non-H.264 (e.g. iPhone HEVC/hvc1) or .mov clips
- * into universal H.264/AAC faststart MP4 in R2 so all mobile & desktop browsers decode frames properly.
+ * Inspects top-level ISO BMFF (MP4/MOV) boxes in a header slice to determine if `moov`
+ * appears before `mdat` (+faststart). Returns null for moovBeforeMdat if indeterminate.
  */
-export async function normalizeVideoCodecForWebInR2({ db = null, videoId = null, r2VideoKey, thumbKey = null } = {}) {
+export function inspectMp4AtomOrder(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) {
+    return { isIsoBmff: false, moovBeforeMdat: null, firstAtoms: [] };
+  }
+  const firstAtoms = [];
+  let offset = 0;
+  let sawFtyp = false;
+  let moovIdx = -1;
+  let mdatIdx = -1;
+
+  while (offset + 8 <= buffer.length && firstAtoms.length < 16) {
+    const size32 = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    if (!/^[\x20-\x7e]{4}$/.test(type)) break;
+
+    let boxSize = size32;
+    if (size32 === 1) {
+      if (offset + 16 > buffer.length) break;
+      const big = Number(buffer.readBigUInt64BE(offset + 8));
+      boxSize = Number.isFinite(big) && big >= 16 ? big : 0;
+    } else if (size32 === 0) {
+      boxSize = buffer.length - offset;
+    }
+
+    if (type === "ftyp") sawFtyp = true;
+    if (type === "moov" && moovIdx === -1) moovIdx = firstAtoms.length;
+    if (type === "mdat" && mdatIdx === -1) mdatIdx = firstAtoms.length;
+    firstAtoms.push(type);
+
+    if (boxSize < 8) break;
+    if (moovIdx !== -1 || mdatIdx !== -1) break;
+    offset += boxSize;
+  }
+
+  let moovBeforeMdat = null;
+  if (moovIdx !== -1 && (mdatIdx === -1 || moovIdx < mdatIdx)) {
+    moovBeforeMdat = true;
+  } else if (mdatIdx !== -1 && (moovIdx === -1 || mdatIdx < moovIdx)) {
+    moovBeforeMdat = false;
+  }
+
+  return { isIsoBmff: sawFtyp, moovBeforeMdat, firstAtoms };
+}
+
+export async function probeBitstreamHealthy(sourcePathOrUrl, { threads = 1 } = {}) {
+  try {
+    await execFilePromise(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-xerror",
+        "-threads",
+        String(threads),
+        "-t",
+        "4",
+        "-i",
+        sourcePathOrUrl,
+        "-f",
+        "null",
+        "-",
+      ],
+      { timeout: 20000 }
+    );
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.stderr || err?.message || "decode_error" };
+  }
+}
+
+/**
+ * Probes a local video path or remote URL and determines compatibility + faststart status.
+ * Rejects video-less/corrupt streams and flags mpegts, late moov, >1080p, H.264 L5+, >4.5Mbps, or broken bitstreams.
+ */
+export async function probeVideoStreamInfo(
+  sourcePathOrUrl,
+  { headerBuffer = null, originalName = "", checkBitstream = false, threads = 1 } = {}
+) {
+  const { stdout: probeOut } = await execFilePromise(
+    "ffprobe",
+    [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=format_name,duration,bit_rate,size:stream=index,codec_type,codec_name,profile,pix_fmt,width,height,level",
+      "-of",
+      "json",
+      sourcePathOrUrl,
+    ],
+    { timeout: 25000 }
+  );
+
+  const probe = JSON.parse(probeOut || "{}");
+  const format = probe.format || {};
+  const streams = Array.isArray(probe.streams) ? probe.streams : [];
+  const vStream = streams.find((s) => s.codec_type === "video");
+  const aStream = streams.find((s) => s.codec_type === "audio");
+
+  const width = Number(vStream?.width || 0);
+  const height = Number(vStream?.height || 0);
+  const duration = Number(format.duration || vStream?.duration || 0);
+  if (!vStream || width <= 0 || height <= 0) {
+    return { valid: false, reason: "no_video_stream", duration, width, height };
+  }
+
+  const formatName = String(format.format_name || "").toLowerCase();
+  const sizeBytes = Number(format.size || 0);
+  const bitRateBps = Number(format.bit_rate || 0) || (duration > 0 && sizeBytes > 0 ? Math.round((sizeBytes * 8) / duration) : 0);
+  const mbps = bitRateBps > 0 ? bitRateBps / 1_000_000 : 0;
+
+  const vCodec = String(vStream.codec_name || "").toLowerCase();
+  const profile = String(vStream.profile || "");
+  const pixFmt = String(vStream.pix_fmt || "").toLowerCase();
+  const level = Number(vStream.level || 0);
+  const aCodec = String(aStream?.codec_name || "").toLowerCase();
+
+  const maxDim = Math.max(width, height);
+  const minDim = Math.min(width, height);
+  const isMpegTs = formatName.includes("mpegts");
+  const isMp4Format = (formatName.includes("mp4") || formatName.includes("mov")) && !isMpegTs;
+  const targetName = originalName || sourcePathOrUrl;
+  const isMp4Ext = /\.mp4($|\?)/i.test(targetName);
+
+  const is10Bit = /high 10|422|444|main 10/i.test(profile) || /10le|10be/i.test(pixFmt);
+  const isUniversalVideo =
+    vCodec === "h264" &&
+    (pixFmt === "yuv420p" || pixFmt === "yuvj420p") &&
+    !is10Bit &&
+    maxDim <= 1920 &&
+    minDim <= 1080 &&
+    (level <= 0 || level <= 42) &&
+    mbps <= 4.5;
+  const isUniversalAudio = !aStream || aCodec === "aac";
+
+  let hdr = headerBuffer;
+  if (!hdr && !/^https?:\/\//i.test(sourcePathOrUrl) && fs.existsSync(sourcePathOrUrl)) {
+    const fd = fs.openSync(sourcePathOrUrl, "r");
+    try {
+      const buf = Buffer.alloc(65536);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      hdr = buf.subarray(0, bytesRead);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  let hasFaststart = true;
+  if (isMp4Format && hdr) {
+    const atomInfo = inspectMp4AtomOrder(hdr);
+    if (atomInfo.moovBeforeMdat === false) {
+      hasFaststart = false;
+    }
+  }
+
+  let action = "none";
+  const reasons = [];
+  if (!isUniversalVideo) {
+    action = "transcode";
+    if (vCodec !== "h264") reasons.push(`vcodec:${vCodec}`);
+    if (pixFmt !== "yuv420p" && pixFmt !== "yuvj420p") reasons.push(`pix:${pixFmt}`);
+    if (is10Bit) reasons.push("10bit");
+    if (maxDim > 1920 || minDim > 1080) reasons.push(`res:${width}x${height}`);
+    if (level > 42) reasons.push(`level:${level}`);
+    if (mbps > 4.5) reasons.push(`mbps:${mbps.toFixed(1)}`);
+  } else if (!isMp4Format || !isMp4Ext || !isUniversalAudio || !hasFaststart) {
+    action = "remux";
+    if (isMpegTs) reasons.push("mpegts_in_mp4");
+    else if (!isMp4Format || !isMp4Ext) reasons.push(`container:${formatName}`);
+    if (!isUniversalAudio) reasons.push(`acodec:${aCodec}`);
+    if (!hasFaststart) reasons.push("late_moov");
+  }
+
+  if (checkBitstream && action !== "transcode") {
+    const bitstream = await probeBitstreamHealthy(sourcePathOrUrl, { threads });
+    if (!bitstream.ok) {
+      action = "transcode";
+      reasons.push("corrupt_bitstream");
+    }
+  }
+
+  return {
+    valid: true,
+    action,
+    reasons,
+    formatName,
+    duration,
+    width,
+    height,
+    level,
+    mbps,
+    vCodec,
+    aCodec,
+    hasAudio: Boolean(aStream),
+    isMpegTs,
+    isUniversalVideo,
+    isUniversalAudio,
+    hasFaststart,
+  };
+}
+
+/**
+ * Validates and normalizes a local video file before uploading to R2.
+ * Uses zero-quality-loss fast remux (-c:v copy +faststart) when possible, or caps
+ * >1080p / High Level >=5.0 / high-bitrate / HEVC clips to mobile H.264 High@L4.1 yuv420p.
+ */
+export async function normalizeLocalVideoFile(
+  inputPath,
+  { originalName = "video.mp4", threads = 1, checkBitstream = true } = {}
+) {
+  let probe;
+  try {
+    probe = await probeVideoStreamInfo(inputPath, { originalName, checkBitstream, threads });
+  } catch (err) {
+    return { valid: false, reason: `ffprobe_failed:${err.message}` };
+  }
+
+  if (!probe.valid) {
+    return { valid: false, reason: probe.reason, probe };
+  }
+
+  if (probe.action === "none") {
+    return { valid: true, path: inputPath, transformed: false, action: "none", cleanupOutput: false, probe };
+  }
+
+  const tmpOut = path.join(
+    getMediaScratchDir(),
+    `nhm_norm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.mp4`
+  );
+
+  const runTranscode = async () => {
+    const scaleFilter =
+      "scale='if(gte(iw,ih),min(1920,iw),min(1080,iw))':'if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
+    await execFilePromise(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        String(threads),
+        "-i",
+        inputPath,
+        "-map",
+        "0:v:0",
+        ...(probe.hasAudio ? ["-map", "0:a:0"] : []),
+        "-vf",
+        scaleFilter,
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        "4.1",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-maxrate",
+        "2500k",
+        "-bufsize",
+        "5000k",
+        "-g",
+        "60",
+        "-pix_fmt",
+        "yuv420p",
+        ...(probe.hasAudio ? ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] : ["-an"]),
+        "-movflags",
+        "+faststart",
+        "-y",
+        tmpOut,
+      ],
+      { timeout: 240000 }
+    );
+  };
+
+  try {
+    if (probe.action === "remux") {
+      try {
+        const audioArgs = !probe.hasAudio
+          ? ["-an"]
+          : probe.isUniversalAudio
+            ? (probe.isMpegTs ? ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"] : ["-c:a", "copy"])
+            : ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
+        await execFilePromise(
+          "ffmpeg",
+          [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-threads",
+            String(threads),
+            "-i",
+            inputPath,
+            "-map",
+            "0:v:0",
+            ...(probe.hasAudio ? ["-map", "0:a:0"] : []),
+            "-c:v",
+            "copy",
+            ...audioArgs,
+            "-movflags",
+            "+faststart",
+            "-y",
+            tmpOut,
+          ],
+          { timeout: 90000 }
+        );
+      } catch (remuxErr) {
+        if (fs.existsSync(tmpOut)) {
+          try { fs.unlinkSync(tmpOut); } catch {}
+        }
+        await runTranscode();
+      }
+    } else {
+      await runTranscode();
+    }
+
+    if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size < 1024) {
+      if (fs.existsSync(tmpOut)) {
+        try { fs.unlinkSync(tmpOut); } catch {}
+      }
+      return { valid: true, path: inputPath, transformed: false, action: "fallback_original", cleanupOutput: false, probe };
+    }
+
+    return {
+      valid: true,
+      path: tmpOut,
+      transformed: true,
+      action: probe.action,
+      cleanupOutput: true,
+      probe,
+    };
+  } catch (err) {
+    if (fs.existsSync(tmpOut)) {
+      try { fs.unlinkSync(tmpOut); } catch {}
+    }
+    return {
+      valid: probe.isMpegTs ? false : true,
+      path: inputPath,
+      transformed: false,
+      action: "error",
+      error: err.message,
+      cleanupOutput: false,
+      probe,
+    };
+  }
+}
+
+/**
+ * Probes an R2 video object and normalizes container (e.g. mpegts -> mp4), late moov atom (+faststart),
+ * non-H.264 codecs (HEVC/10-bit), >1080p dimensions, High Level >=5.0, or excessive bitrates (>4.5Mbps).
+ */
+export async function normalizeVideoCodecForWebInR2({
+  db = null,
+  videoId = null,
+  r2VideoKey,
+  thumbKey = null,
+  threads = 1,
+  useQueue = true,
+  checkBitstream = false,
+  maxBytes = 250 * 1024 * 1024,
+} = {}) {
   const cleanVideoKey = String(r2VideoKey || "").replace(/^r2:/i, "").replace(/^\/+/, "").trim();
   if (!cleanVideoKey) return { ok: false };
   if (pendingCodecNormalizations.has(cleanVideoKey)) {
     return pendingCodecNormalizations.get(cleanVideoKey);
   }
 
-  const job = (async () => {
-    const tmpIn = path.join(os.tmpdir(), `nhm_in_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}${path.extname(cleanVideoKey) || ".mp4"}`);
-    const tmpOut = path.join(os.tmpdir(), `nhm_out_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.mp4`);
+  const runJob = async () => {
+    const scratchDir = getMediaScratchDir();
+    const tmpIn = path.join(scratchDir, `nhm_in_${Date.now()}_${crypto.randomUUID().slice(0, 8)}${path.extname(cleanVideoKey) || ".mp4"}`);
+    let normOut = null;
     try {
       const head = await verifyR2ObjectExists(cleanVideoKey);
-      if (!head.exists || head.contentLength <= 0 || head.contentLength > 150 * 1024 * 1024) {
-        return { ok: false, skipped: true };
+      if (!head.exists || head.contentLength <= 0 || head.contentLength > maxBytes) {
+        return { ok: false, skipped: true, reason: !head.exists ? "missing" : "size_out_of_bounds" };
       }
 
       const signedUrl = await signR2Url(
@@ -773,81 +1183,66 @@ export async function normalizeVideoCodecForWebInR2({ db = null, videoId = null,
         900
       );
 
-      const { stdout: probeOut } = await execFilePromise(
-        "ffprobe",
-        [
-          "-v",
-          "error",
-          "-show_entries",
-          "format=format_name,duration:stream=index,codec_type,codec_name,codec_tag_string,pix_fmt",
-          "-of",
-          "json",
-          signedUrl,
-        ],
-        { timeout: 20000 }
-      );
+      let headerBuffer = null;
+      try {
+        const rangeRes = await fetch(signedUrl, {
+          headers: { Range: "bytes=0-65535" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (rangeRes.ok) {
+          headerBuffer = Buffer.from(await rangeRes.arrayBuffer());
+        }
+      } catch {}
 
-      const probe = JSON.parse(probeOut || "{}");
-      const streams = Array.isArray(probe.streams) ? probe.streams : [];
-      const vStream = streams.find((s) => s.codec_type === "video");
-      const aStream = streams.find((s) => s.codec_type === "audio");
-      const vCodec = String(vStream?.codec_name || "").toLowerCase();
-      const pixFmt = String(vStream?.pix_fmt || "").toLowerCase();
-      const aCodec = String(aStream?.codec_name || "").toLowerCase();
-      const isMp4 = /\.mp4$/i.test(cleanVideoKey);
-      const isUniversalH264 = vCodec === "h264" && (pixFmt === "yuv420p" || pixFmt === "yuvj420p");
-      const isUniversalAudio = !aStream || aCodec === "aac";
+      let probe;
+      try {
+        probe = await probeVideoStreamInfo(signedUrl, {
+          headerBuffer,
+          originalName: cleanVideoKey,
+          checkBitstream,
+          threads,
+        });
+      } catch (probeErr) {
+        return { ok: false, corrupt: true, reason: `ffprobe_failed:${probeErr.message}` };
+      }
 
-      if (isUniversalH264 && isUniversalAudio && isMp4) {
-        return { ok: true, skipped: true };
+      if (!probe.valid) {
+        return { ok: false, corrupt: true, reason: probe.reason };
+      }
+      if (probe.action === "none") {
+        return { ok: true, skipped: true, probe };
       }
 
       const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }));
       const inBytes = Buffer.from(await obj.Body.transformToByteArray());
       fs.writeFileSync(tmpIn, inBytes);
 
-      const videoEncodeArgs = isUniversalH264
-        ? ["-c:v", "copy"]
-        : ["-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"];
-      const audioEncodeArgs = aStream
-        ? (aCodec === "aac" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "128k"])
-        : ["-an"];
+      normOut = await normalizeLocalVideoFile(tmpIn, {
+        originalName: cleanVideoKey,
+        threads,
+        checkBitstream: true,
+      });
+      if (!normOut.valid || !normOut.transformed || !normOut.path) {
+        return { ok: false, corrupt: !normOut.valid, reason: normOut.reason || normOut.error || "normalize_noop" };
+      }
 
-      await execFilePromise(
-        "ffmpeg",
-        [
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-i",
-          tmpIn,
-          "-map",
-          "0:v:0",
-          ...(aStream ? ["-map", "0:a:0"] : []),
-          ...videoEncodeArgs,
-          ...audioEncodeArgs,
-          "-movflags",
-          "+faststart",
-          "-y",
-          tmpOut,
-        ],
-        { timeout: 120000 }
-      );
-
-      if (!fs.existsSync(tmpOut)) return { ok: false };
-      const outStat = fs.statSync(tmpOut);
-      if (outStat.size < 1024) return { ok: false };
-
+      const isMp4 = /\.mp4$/i.test(cleanVideoKey);
       const targetMp4Key = isMp4
-        ? (cleanVideoKey.endsWith("_h264.mp4") ? cleanVideoKey : cleanVideoKey.replace(/\.mp4$/i, "_h264.mp4"))
+        ? (/_h264_v(\d+)\.mp4$/i.test(cleanVideoKey)
+          ? cleanVideoKey.replace(/_h264_v(\d+)\.mp4$/i, (_m, n) => `_h264_v${Number(n) + 1}.mp4`)
+          : /_h264\.mp4$/i.test(cleanVideoKey)
+            ? cleanVideoKey.replace(/_h264\.mp4$/i, "_h264_v2.mp4")
+            : cleanVideoKey.replace(/\.mp4$/i, "_h264.mp4"))
         : cleanVideoKey.replace(/\.[^.]+$/i, ".mp4");
 
-      const outStream = fs.createReadStream(tmpOut);
+      const outStat = fs.statSync(normOut.path);
+      const outStream = fs.createReadStream(normOut.path);
       await r2.send(
         new PutObjectCommand({
           Bucket: R2_BUCKET_NAME,
           Key: targetMp4Key,
           Body: outStream,
+          ContentLength: outStat.size,
           ContentType: "video/mp4",
           CacheControl: "public, max-age=31536000, immutable",
         })
@@ -864,25 +1259,34 @@ export async function normalizeVideoCodecForWebInR2({ db = null, videoId = null,
       }
 
       if (thumbKey) {
+        failedThumbGenerations.delete(String(thumbKey).replace(/^\/+/, ""));
         await ensureVideoThumbnailInR2(targetMp4Key, thumbKey);
       }
 
-      return { ok: true, normalized: true, r2Key: targetMp4Key, transcoded: !isUniversalH264 };
+      return {
+        ok: true,
+        normalized: true,
+        action: normOut.action,
+        reasons: probe.reasons,
+        r2Key: targetMp4Key,
+        transcoded: normOut.action === "transcode",
+        duration: normOut.probe?.duration || probe.duration,
+      };
     } catch (err) {
       console.warn(`[R2 CODEC NORMALIZE WARN] ${cleanVideoKey}:`, err.message);
       return { ok: false, error: err.message };
     } finally {
-      for (const f of [tmpIn, tmpOut]) {
-        if (fs.existsSync(f)) {
-          try {
-            fs.unlinkSync(f);
-          } catch {}
-        }
+      if (normOut?.cleanupOutput && normOut.path && fs.existsSync(normOut.path)) {
+        try { fs.unlinkSync(normOut.path); } catch {}
+      }
+      if (fs.existsSync(tmpIn)) {
+        try { fs.unlinkSync(tmpIn); } catch {}
       }
       pendingCodecNormalizations.delete(cleanVideoKey);
     }
-  })();
+  };
 
+  const job = useQueue ? enqueueMediaJob(runJob) : runJob();
   pendingCodecNormalizations.set(cleanVideoKey, job);
   return job;
 }

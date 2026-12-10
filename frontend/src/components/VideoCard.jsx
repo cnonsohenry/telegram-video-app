@@ -12,7 +12,12 @@ import { getPlaybackPrefs, getSavedResumePosition, pauseMediaElement } from "../
 import { cacheVideoDimensions } from "../utils/videoDimensions";
 import { isUserSubscribedToCreator } from "../utils/subscription";
 import { getPremiumVideoUnlockStars } from "../utils/stars";
-import { buildRepairThumbnailUrl, safePlay } from "../utils/mediaFallback";
+import {
+  recoverMediaElementWithR2Fallback,
+  clearElementFallbackState,
+  buildRepairThumbnailUrl,
+  safePlay
+} from "../utils/mediaFallback";
 import { decodedThumbnailsCache, markThumbnailDecoded } from "../utils/galleryPrefetch";
 import { recordCardImpression } from "../utils/behaviorTracker";
 
@@ -438,6 +443,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      clearElementFallbackState(currentVideoEl);
       pauseMediaElement(currentVideoEl, { detach: true, resetTime: true });
       cleanupGlobalSpotlightListenersIfEmpty();
     };
@@ -659,6 +665,7 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         {(shouldPlaySpotlight && resolvedVideoUrl) && (
           <video
             ref={videoRef}
+            referrerPolicy="no-referrer-when-downgrade"
             preload="none" 
             muted loop playsInline
             controlsList="nodownload noplaybackrate noremoteplayback"
@@ -674,6 +681,28 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
               }
             }}
             onPlaying={() => setIsVideoReady(true)}
+            onError={async (e) => {
+              const el = e.currentTarget;
+              const errCode = el?.error?.code;
+              const currentSrc = el?.currentSrc || el?.getAttribute?.("src") || resolvedVideoUrl || "";
+              if (!currentSrc || Number(errCode) === 1) return;
+              const recovered = await recoverMediaElementWithR2Fallback({
+                element: el,
+                currentUrl: currentSrc,
+                chatId: video?.chat_id,
+                messageId: video?.message_id,
+                errCode,
+                reason: "spotlight_error",
+                onRecovered: (signedUrl) => {
+                  rememberBounded(spotlightPreviewUrlCache, videoKey, signedUrl);
+                  setResolvedVideoUrl(signedUrl);
+                },
+              });
+              if (!recovered) {
+                rememberBounded(failedPreviewKeys, videoKey);
+                scheduleSpotlightEval(true);
+              }
+            }}
             onTimeUpdate={(e) => {
               const el = e.currentTarget;
               if (!shouldPlaySpotlight || el.paused) return;

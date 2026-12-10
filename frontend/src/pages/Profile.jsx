@@ -1013,11 +1013,8 @@ export default function Profile({
         document.querySelectorAll('video').forEach(el => el.pause());
       } catch (_) {}
 
-      const ts = Date.now();
       if (video.video_url) {
-        const separator = video.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${video.video_url}${separator}cb=${ts}`;
-        setActiveVideo({ ...video, video_url: freshUrl });
+        setActiveVideo(video);
         return;
       }
 
@@ -1028,9 +1025,7 @@ export default function Profile({
       if (!res.ok) throw new Error("Fetch failed");
       const data = await res.json();
       if (data.video_url) {
-        const separator = data.video_url.includes('?') ? '&' : '?';
-        const freshUrl = `${data.video_url}${separator}cb=${ts}`;
-        setActiveVideo(prev => ({ ...prev, video_url: freshUrl }));
+        setActiveVideo(prev => ({ ...prev, video_url: data.video_url }));
       }
     } catch (err) {
       console.error("Profile Video Load Error:", err);

@@ -1796,9 +1796,7 @@ export default function App() {
             if (playRes.ok) {
               const playData = await playRes.json();
               if (playData.video_url) {
-                const ts = Date.now();
-                const separator = playData.video_url.includes('?') ? '&' : '?';
-                setActiveVideo({ ...videoData, video_url: `${playData.video_url}${separator}cb=${ts}` });
+                setActiveVideo({ ...videoData, video_url: playData.video_url });
               }
             }
           }
