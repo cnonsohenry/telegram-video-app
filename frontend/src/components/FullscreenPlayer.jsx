@@ -162,8 +162,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const [isDragging, setIsDragging] = useState(false); 
   const isDraggingRef = useRef(false);
   const progressBarRef = useRef(null);
-  const [isMuted, setIsMuted] = useState(() => getPlaybackPrefs().muteOnStart);
+  const [isMuted, setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
+  const manualMuteOverrideRef = useRef(false);
   const didAutoResumeRef = useRef(false);
+  const didHandoffEnsureRef = useRef(false);
   const sessionWatchSecRef = useRef(0);
   const playStartTsRef = useRef(null);
   const lastWatchBeaconTsRef = useRef(0);
@@ -714,17 +717,50 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }
   };
 
+  const applyInitialResumeSeek = (videoEl, durSeconds = 0) => {
+    if (!videoEl || didAutoResumeRef.current) return false;
+    const handoffTime = Number(video?.initial_playback_time || 0);
+    const dur = Number(durSeconds || videoEl.duration || latestDurRef.current || 0);
+    if (handoffTime > 0.25 && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
+      didAutoResumeRef.current = true;
+      try {
+        videoEl.currentTime = handoffTime;
+        setCurrentTime(handoffTime);
+        latestPosRef.current = handoffTime;
+        return true;
+      } catch (_) {}
+    }
+    if (dur >= 30) {
+      didAutoResumeRef.current = true;
+      const savedPos = getSavedResumePosition(video.message_id, video.last_position_seconds);
+      if (savedPos >= 5 && savedPos < dur * 0.9) {
+        try {
+          videoEl.currentTime = savedPos;
+          setCurrentTime(savedPos);
+          latestPosRef.current = savedPos;
+          return true;
+        } catch (_) {}
+      }
+    }
+    return false;
+  };
+
   const quartilesFiredRef = useRef({ 25: false, 50: false, 75: false });
 
   useEffect(() => {
     quartilesFiredRef.current = { 25: false, 50: false, 75: false };
     didAutoResumeRef.current = false;
+    didHandoffEnsureRef.current = false;
     hasManualZoomRef.current = false;
     sessionWatchSecRef.current = 0;
     playStartTsRef.current = null;
     lastWatchBeaconTsRef.current = 0;
     latestPosRef.current = 0;
     latestDurRef.current = Number(video?.duration || 0);
+    if (!manualMuteOverrideRef.current) {
+      isMutedRef.current = false;
+      setIsMuted(false);
+    }
 
     const knownDims = getCachedVideoDimensions(video);
     if (knownDims) {
@@ -809,6 +845,10 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         setIsPlaying(false);
         return;
       }
+      if (videoElement.readyState >= 1) {
+        applyInitialResumeSeek(videoElement);
+      }
+      videoElement.muted = Boolean(isMutedRef.current);
       const playPromise = videoElement.play();
       if (playPromise !== undefined) {
         playPromise
@@ -825,6 +865,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             console.warn("[Player] Autoplay promise caught:", err);
             if (err?.name === "NotAllowedError" && !videoElement.muted && !isCoveredByOverlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
               videoElement.muted = true;
+              isMutedRef.current = true;
               setIsMuted(true);
               const mutedPromise = videoElement.play();
               if (mutedPromise !== undefined) {
@@ -853,10 +894,12 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       }
     };
 
+    const handoffPos = Number(video?.initial_playback_time || 0);
     if (effectiveVideoUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         startLevel: -1,
         capLevelToPlayerSize: true,
+        startPosition: handoffPos > 0.25 ? handoffPos : -1,
       });
       hls.loadSource(effectiveVideoUrl);
       hls.attachMedia(videoElement);
@@ -1981,7 +2024,23 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
       <div style={controlsRightStyle}>
         <button
-          onClick={(e) => { e.stopPropagation(); setIsMuted(!isMuted); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const nextMuted = !isMutedRef.current;
+            manualMuteOverrideRef.current = true;
+            isMutedRef.current = nextMuted;
+            setIsMuted(nextMuted);
+            if (videoRef.current) {
+              videoRef.current.muted = nextMuted;
+            }
+            trackEvent("video_audio_toggle", {
+              event_category: "playback",
+              target_type: "video",
+              target_id: String(video?.message_id || ""),
+              value_num: nextMuted ? 0 : 1,
+              metadata: { surface: "fullscreen" }
+            });
+          }}
           style={isDesktop ? desktopMediaControlBtnStyle : mediaControlBtnStyle}
           title={isMuted ? "Unmute" : "Mute"}
           onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "rgba(255, 255, 255, 0.12)"}
@@ -2679,17 +2738,7 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 const dur = videoRef.current.duration;
                 setDuration(dur);
                 latestDurRef.current = dur;
-                if (!didAutoResumeRef.current && dur >= 30) {
-                  didAutoResumeRef.current = true;
-                  const savedPos = getSavedResumePosition(video.message_id, video.last_position_seconds);
-                  if (savedPos >= 5 && savedPos < dur * 0.9) {
-                    try {
-                      videoRef.current.currentTime = savedPos;
-                      setCurrentTime(savedPos);
-                      latestPosRef.current = savedPos;
-                    } catch (_) {}
-                  }
-                }
+                applyInitialResumeSeek(videoRef.current, dur);
               }
             }}
             onWaiting={() => {
@@ -2758,6 +2807,19 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             onCanPlay={() => {
               if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
               if (stallReportTimerRef.current) { clearTimeout(stallReportTimerRef.current); stallReportTimerRef.current = null; }
+              const handoffTime = Number(video?.initial_playback_time || 0);
+              const el = videoRef.current;
+              const dur = Number(el?.duration || latestDurRef.current || 0);
+              if (!didHandoffEnsureRef.current && handoffTime > 0.25 && el && (dur <= 0 || handoffTime < Math.max(0.5, dur - 0.35))) {
+                didHandoffEnsureRef.current = true;
+                if (Math.abs(el.currentTime - handoffTime) > 1.2) {
+                  try {
+                    el.currentTime = handoffTime;
+                    setCurrentTime(handoffTime);
+                    latestPosRef.current = handoffTime;
+                  } catch (_) {}
+                }
+              }
               setIsLoading(false);
               setHasPlaybackError(false);
             }}

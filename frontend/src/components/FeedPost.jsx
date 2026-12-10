@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Heart, MessageCircle, Eye, Play, Lock, 
-  ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2 
+  ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2, Volume2, VolumeX 
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
@@ -502,6 +502,9 @@ function FeedPost({
   user 
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const isMutedRef = useRef(true);
+  const wasPlayingForMuteRef = useRef(false);
   const [isNear, setIsNear] = useState(false);
   const [videoUrl, setVideoUrl] = useState(video.video_url || null);
   const [fallbackVideoUrl, setFallbackVideoUrl] = useState(null);
@@ -1014,7 +1017,7 @@ function FeedPost({
       hls.attachMedia(el);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden && videoRef.current) {
-          videoRef.current.muted = true;
+          videoRef.current.muted = Boolean(isMutedRef.current);
           safePlay(videoRef.current);
         }
       });
@@ -1040,13 +1043,13 @@ function FeedPost({
       }
       const handleCanPlay = () => {
         if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden && videoRef.current) {
-          videoRef.current.muted = true;
+          videoRef.current.muted = Boolean(isMutedRef.current);
           safePlay(videoRef.current);
         }
       };
       el.addEventListener('canplay', handleCanPlay, { once: true });
       if (isPlayingRef.current && !isAnyModalOpenRef.current && !document.hidden) {
-        el.muted = true;
+        el.muted = Boolean(isMutedRef.current);
         safePlay(el);
       }
     }
@@ -1065,7 +1068,8 @@ function FeedPost({
     if (!el || !activeVideoUrl || !shouldAutoplayFeed) return;
 
     if (isPlaying && !isAnyModalOpen && !document.hidden && canAttachVideoStream) {
-      el.muted = true;
+      wasPlayingForMuteRef.current = true;
+      el.muted = Boolean(isMutedRef.current);
       if (!playStartedAtRef.current) {
         playStartedAtRef.current = Date.now();
         trackEvent("video_play", {
@@ -1086,6 +1090,12 @@ function FeedPost({
       }
     } else {
       el.pause();
+      if (wasPlayingForMuteRef.current) {
+        wasPlayingForMuteRef.current = false;
+        el.muted = true;
+        isMutedRef.current = true;
+        setIsMuted(true);
+      }
       if (playStartedAtRef.current) {
         const delta = (Date.now() - playStartedAtRef.current) / 1000;
         playStartedAtRef.current = null;
@@ -1128,6 +1138,90 @@ function FeedPost({
       }
     }
   }, [isPlaying, isAnyModalOpen, canAttachVideoStream, activeVideoUrl, shouldAutoplayFeed, video.message_id, video.chat_id, video.duration, detectedDuration]);
+
+  const openFeedVideoFullscreen = (targetItem, e, includeLiveTime = true) => {
+    if (!onVideoClick) return;
+    const livePos =
+      includeLiveTime && videoRef.current
+        ? Number(videoRef.current.currentTime || 0)
+        : 0;
+    onVideoClick(
+      {
+        ...targetItem,
+        video_url: includeLiveTime ? (activeVideoUrl || targetItem.video_url) : targetItem.video_url,
+        initial_playback_time: Number.isFinite(livePos) && livePos > 0.25 ? livePos : 0,
+      },
+      e
+    );
+  };
+
+  const handleToggleFeedMute = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (isMutedRef.current) {
+      const token = localStorage.getItem("token");
+      if (!token) {
+        promptLogin("unmute");
+        return;
+      }
+    }
+    const nextMuted = !isMutedRef.current;
+    isMutedRef.current = nextMuted;
+    setIsMuted(nextMuted);
+    const el = videoRef.current;
+    if (el) {
+      el.muted = nextMuted;
+      if (!nextMuted && el.paused && isUnlocked && !isAnyModalOpenRef.current) {
+        safePlay(el);
+      }
+    }
+    trackEvent("video_audio_toggle", {
+      event_category: "playback",
+      target_type: "video",
+      target_id: String(video.message_id),
+      value_num: nextMuted ? 0 : 1,
+      metadata: { surface: "explore" }
+    });
+  };
+
+  const renderFeedMuteBtn = (extraStyle = {}) => (
+    <button
+      type="button"
+      className="nhm-tactile no-pop no-ad"
+      data-no-pop="true"
+      data-no-ad="true"
+      onClick={handleToggleFeedMute}
+      aria-label={isMuted ? "Unmute video" : "Mute video"}
+      title={isMuted ? "Unmute" : "Mute"}
+      style={{
+        position: "absolute",
+        right: "10px",
+        bottom: "10px",
+        zIndex: 15,
+        width: "34px",
+        height: "34px",
+        borderRadius: "9999px",
+        background: "rgba(9, 9, 11, 0.78)",
+        border: "1px solid rgba(255, 255, 255, 0.16)",
+        color: "#f4f4f5",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "pointer",
+        padding: 0,
+        boxShadow: "0 4px 12px rgba(0, 0, 0, 0.4)",
+        touchAction: "manipulation",
+        WebkitTapHighlightColor: "transparent",
+        ...extraStyle
+      }}
+    >
+      {isMuted ? (
+        <VolumeX size={16} strokeWidth={2.1} color="#f4f4f5" />
+      ) : (
+        <Volume2 size={16} strokeWidth={2.1} color="#f4f4f5" />
+      )}
+    </button>
+  );
 
   const handleFeedVideoError = async (e, componentName, targetItem = video) => {
     const videoEl = e.currentTarget;
@@ -1534,9 +1628,11 @@ function FeedPost({
                       triggerLockedUnlock(e, video);
                       return;
                     }
-                    if (onVideoClick) {
-                      onVideoClick({ ...item, video_url: idx === 0 ? activeVideoUrl : null }, e);
-                    }
+                    openFeedVideoFullscreen(
+                      { ...item, video_url: idx === 0 ? activeVideoUrl : null },
+                      e,
+                      idx === 0
+                    );
                   }}
                   style={albumVideoCardStyle}
                 >
@@ -1603,7 +1699,7 @@ function FeedPost({
                         WebkitUserSelect: "none",
                         WebkitTouchCallout: "none"
                       }} 
-                      muted 
+                      muted={isMuted}
                       loop 
                       playsInline 
                       controlsList="nodownload noplaybackrate noremoteplayback"
@@ -1640,6 +1736,8 @@ function FeedPost({
                       <Play size={24} fill="#f2efe9" strokeWidth={0} style={{ marginLeft: "2px" }} />
                     </div>
                   )}
+
+                  {isUnlocked && idx === 0 && renderFeedMuteBtn()}
 
                   {/* Locked Overlay */}
                   {!isUnlocked && (
@@ -1749,9 +1847,7 @@ function FeedPost({
                 triggerLockedUnlock(e, video);
                 return;
               }
-              if (onVideoClick) {
-                onVideoClick({ ...video, video_url: activeVideoUrl || video.video_url }, e);
-              }
+              openFeedVideoFullscreen(video, e, true);
             }}
           >
             {/* Shimmer skeleton placeholder before image loads */}
@@ -1862,7 +1958,7 @@ function FeedPost({
                   WebkitUserSelect: "none", 
                   WebkitTouchCallout: "none" 
                 }} 
-                muted 
+                muted={isMuted}
                 loop 
                 playsInline 
                 controlsList="nodownload noplaybackrate noremoteplayback"
@@ -1956,6 +2052,7 @@ function FeedPost({
                     style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
                   />
                 )}
+                {renderFeedMuteBtn({ bottom: resumeRatio > 0 ? "12px" : "10px" })}
                 {resumeRatio > 0 && (
                   <div style={{
                     position: "absolute",

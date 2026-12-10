@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { 
-  X, Heart, MessageCircle, Bookmark, UserPlus, Crown, Lock, ArrowRight, Sparkles, Download, Flag, Repeat2 
+  X, Heart, MessageCircle, Bookmark, UserPlus, Crown, Lock, ArrowRight, Sparkles, Download, Flag, Repeat2, Volume2 
 } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
 import { AtelierCrest } from "./AtelierIdentity";
@@ -109,6 +109,15 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           icon: Repeat2,
           iconColor: "#34d399",
           iconBg: "rgba(52, 211, 153, 0.1)",
+          iconBorder: "transparent"
+        };
+      case "unmute":
+        return {
+          title: "Sign in to Unmute Sound",
+          subtitle: "Create a free account to watch Explore feed videos with full audio and personalize your experience.",
+          icon: Volume2,
+          iconColor: "#e5e7eb",
+          iconBg: "#16181e",
           iconBorder: "transparent"
         };
       default:
