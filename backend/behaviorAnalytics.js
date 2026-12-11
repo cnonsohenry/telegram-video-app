@@ -5,7 +5,6 @@ import pool from "./db.js";
 import { JWT_SECRET } from "./auth.js";
 import { extractClientInfo } from "./downloadTracker.js";
 import { resolveViewerIdentity } from "./personalization.js";
-import { isAiRefusal } from "./sanitizer.js";
 import {
   ISSUE_EVENT_KINDS,
   ensureUserDiagnosticsSchema,
@@ -848,6 +847,37 @@ function createDeterministicInsights({ scope, win, digest, focusArea = "comprehe
   };
 }
 
+export function isTelemetryTextRefusal(text) {
+  if (!text || typeof text !== "string") return false;
+  const probe = text.trim().toLowerCase();
+  if (!probe) return false;
+  const hardRefusals = [
+    "cannot fulfill this request",
+    "can't fulfill this request",
+    "cannot fulfill your request",
+    "unable to fulfill this request",
+    "cannot assist with this request",
+    "unable to assist with this request",
+    "i must decline",
+    "openai's content policy",
+    "anthropic's acceptable use",
+    "violates my policy",
+    "violates our policy",
+    "against my policy",
+    "as an ai",
+    "as a language model",
+  ];
+  if (hardRefusals.some((p) => probe.includes(p))) return true;
+  return /^(?:sorry|i['’]?m sorry|i apologize)[^.]{0,80}\b(?:cannot|can't|unable to|not able to)\b/i.test(probe);
+}
+
+function isTelemetryAiRefusal(analysis) {
+  if (!analysis || typeof analysis !== "object") return true;
+  const probe = `${analysis.headline || ""} ${analysis.executive_summary || ""}`.trim();
+  if (!probe) return true;
+  return isTelemetryTextRefusal(probe);
+}
+
 export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRangeLabel, digest }) {
   const engineUrl = (process.env.PYTHON_SERVICE_URL || DEFAULT_ENGINE_URL).replace(/\/+$/, "");
   const engineKey = (process.env.WATERMARK_API_KEY || process.env.API_UPLOAD_KEY || "").trim();
@@ -867,14 +897,14 @@ export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRan
             "Content-Type": "application/json",
             "X-Watermark-Key": engineKey,
           },
-          timeout: 25000,
+          timeout: scope === "domain" ? 55000 : 30000,
         }
       );
       if (resp.data?.success && resp.data?.analysis?.executive_summary) {
-        const textCheck = JSON.stringify(resp.data.analysis);
-        if (!isAiRefusal(textCheck)) {
+        if (!isTelemetryAiRefusal(resp.data.analysis)) {
           return { modelUsed: resp.data.model || "engine-llm", analysis: resp.data.analysis };
         }
+        console.warn("[Telemetry AI] Rejected safety refusal response for", focusArea);
       }
     } catch (err) {
       console.warn("[Telemetry AI] Engine endpoint skipped/failed:", err.response?.status || err.message);

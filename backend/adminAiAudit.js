@@ -7,11 +7,11 @@ import {
   parseBehaviorWindow,
   buildRangePredicate,
   runExternalAiTelemetryAnalysis,
+  isTelemetryTextRefusal,
 } from "./behaviorAnalytics.js";
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { fetchEngagementAnalytics, ENGAGEMENT_SPECS } from "./adminEngagement.js";
 import { getDiagnosticsDigestSnapshot } from "./userDiagnostics.js";
-import { isAiRefusal } from "./sanitizer.js";
 
 /**
  * Shared engine client config so admin routes and AI audits never duplicate env resolution.
@@ -144,6 +144,28 @@ function gradeForScore(score) {
 
 function cleanStr(val, maxLen = 300) {
   if (val == null) return "";
+  if (typeof val === "object") {
+    const tagParts = [val.severity, val.area].filter(Boolean).map((s) => String(s).trim());
+    const prefix = tagParts.length ? `[${tagParts.join(" · ")}] ` : "";
+    const body =
+      val.finding ||
+      val.detail ||
+      val.summary ||
+      val.description ||
+      val.message ||
+      val.issue ||
+      val.title ||
+      val.risk ||
+      val.opportunity ||
+      "";
+    const evidence = val.evidence || val.impact || val.metric || "";
+    const text = body
+      ? `${prefix}${body}${evidence && !String(body).includes(String(evidence)) ? ` (${evidence})` : ""}`
+      : Object.values(val)
+          .filter((v) => v != null && typeof v !== "object")
+          .join(" — ");
+    return String(text).replace(/\s+/g, " ").trim().slice(0, maxLen);
+  }
   return String(val).replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
@@ -152,7 +174,7 @@ function cleanStrArray(arr, maxItems = 6, maxLen = 280) {
   const out = [];
   for (const item of arr) {
     const s = cleanStr(item, maxLen);
-    if (s && !isAiRefusal(s)) out.push(s);
+    if (s && !isTelemetryTextRefusal(s)) out.push(s);
     if (out.length >= maxItems) break;
   }
   return out;
@@ -211,7 +233,7 @@ function normalizeRecommendedActions(actions, fallbackActions) {
   for (const item of actions) {
     if (!item || typeof item !== "object") continue;
     const action = cleanStr(item.action, 260);
-    if (!action || isAiRefusal(action)) continue;
+    if (!action || isTelemetryTextRefusal(action)) continue;
     const prioRaw = cleanStr(item.priority || "MEDIUM", 16).toUpperCase();
     const priority = ["HIGH", "MEDIUM", "LOW"].includes(prioRaw) ? prioRaw : "MEDIUM";
     normalized.push({
@@ -239,7 +261,7 @@ function normalizeDomainAnalysis(aiAnalysis, fallback) {
 
   const headline = cleanStr(aiAnalysis.headline, 240);
   const execSummary = cleanStr(aiAnalysis.executive_summary, 900);
-  if (!headline || !execSummary || isAiRefusal(headline) || isAiRefusal(execSummary)) {
+  if (!headline || !execSummary || isTelemetryTextRefusal(headline) || isTelemetryTextRefusal(execSummary)) {
     return fallback;
   }
 
@@ -341,36 +363,64 @@ async function collectEngineTasks(win) {
 
   const overdueTasks = [];
   const errorTasks = [];
-  const neverRunEnabled = [];
+  const neverLoggedEnabled = [];
+  const idle24hEnabled = [];
   const highRunTasks = [];
+  const nowMs = Date.now();
   for (const t of tasks) {
-    const enabled = t.enabled !== false && t.status !== "paused";
+    const tName = cleanStr(t.task_name || t.name || t.creator_username || t.id, 100) || "(unnamed-task)";
     const status = String(t.status || "").toLowerCase();
-    const overdueMin = toNum(t.overdue_minutes);
-    if (status === "error" || t.last_error) {
+    const isPaused = Boolean(t.paused) || t.enabled === false || status === "paused";
+    const enabled = !isPaused;
+    const delaySec = toNum(t.delay_seconds || t.interval_seconds);
+    const errMsg = cleanStr(
+      t.last_error_message || t.last_error || t.error_message || (status === "error" ? t.last_message : ""),
+      180
+    );
+
+    if (status === "error" || t.last_error_message || t.last_error) {
       errorTasks.push({
-        id: t.id,
-        name: cleanStr(t.name, 90),
+        task_name: tName,
+        group: t.group || null,
         origin: t.origin,
-        last_error: cleanStr(t.last_error || t.error_message, 140),
+        creator_username: t.creator_username || null,
+        last_error_message: errMsg || "flagged in error state (check recent journal logs)",
+        last_error_at: t.last_error_at || null,
         runs_24h: toNum(t.runs_24h),
+        errors_recent: toNum(t.errors_recent),
       });
+    }
+
+    const lastRunMs = Date.parse(t.last_run_at || "") || 0;
+    const lastLogMs = Date.parse(t.last_log_at || "") || 0;
+    const lastSuccMs = Date.parse(t.last_success_at || "") || 0;
+    const lastActivityMs = Math.max(lastRunMs, lastLogMs, lastSuccMs);
+    let overdueMin = toNum(t.overdue_minutes);
+    if (!overdueMin && enabled && delaySec >= 60 && lastActivityMs > 0) {
+      const elapsedSec = (nowMs - lastActivityMs) / 1000;
+      const thresholdSec = Math.max(delaySec * 1.5, delaySec + 900);
+      if (elapsedSec > thresholdSec) {
+        overdueMin = Math.round((elapsedSec - delaySec) / 60);
+      }
     }
     if (enabled && overdueMin > 15) {
       overdueTasks.push({
-        id: t.id,
-        name: cleanStr(t.name, 90),
+        task_name: tName,
+        group: t.group || null,
         origin: t.origin,
         overdue_minutes: Math.round(overdueMin),
-        interval_seconds: toNum(t.delay_seconds || t.interval_seconds),
+        interval_seconds: delaySec,
+        last_activity_at: new Date(lastActivityMs).toISOString(),
       });
     }
-    if (enabled && !t.last_run_at && toNum(t.runs_24h) === 0) {
-      neverRunEnabled.push(cleanStr(t.name, 80));
+    if (enabled && !lastActivityMs) {
+      neverLoggedEnabled.push(tName);
+    } else if (enabled && toNum(t.runs_24h) === 0 && !lastRunMs) {
+      idle24hEnabled.push(tName);
     }
     if (toNum(t.runs_24h) > 0) {
       highRunTasks.push({
-        name: cleanStr(t.name, 80),
+        task_name: tName,
         origin: t.origin,
         runs_24h: toNum(t.runs_24h),
         status: t.status,
@@ -379,6 +429,7 @@ async function collectEngineTasks(win) {
   }
   overdueTasks.sort((a, b) => b.overdue_minutes - a.overdue_minutes);
   highRunTasks.sort((a, b) => b.runs_24h - a.runs_24h);
+  const neverRunEnabled = neverLoggedEnabled;
 
   let score = 96;
   if (activeState !== "active") score -= 45;
@@ -419,11 +470,13 @@ async function collectEngineTasks(win) {
     destinations: overview.destinations || {},
     error_tasks: errorTasks.slice(0, 12),
     overdue_tasks: overdueTasks.slice(0, 12),
-    never_run_enabled_count: neverRunEnabled.length,
-    never_run_enabled_sample: neverRunEnabled.slice(0, 8),
+    never_logged_enabled_count: neverRunEnabled.length,
+    never_logged_enabled_sample: neverRunEnabled.slice(0, 8),
+    idle_24h_enabled_count: idle24hEnabled.length,
+    idle_24h_enabled_sample: idle24hEnabled.slice(0, 8),
     top_active_tasks: highRunTasks.slice(0, 10),
-    recent_errors: recentErrors.slice(0, 12).map((l) => cleanStr(l, 180)),
-    last_engine_line: cleanStr(overview.last_engine_line, 200),
+    recent_errors: recentErrors.slice(0, 12).map((l) => cleanStr(l, 200)),
+    last_engine_line: cleanStr(overview.last_engine_line, 200) || null,
   };
 
   const fallback = {
@@ -441,13 +494,13 @@ async function collectEngineTasks(win) {
     ],
     audit_findings: [
       errorTasks.length > 0
-        ? `${errorTasks.length} task(s) report error state, topped by ${errorTasks.slice(0, 3).map((t) => `${t.name} (${t.last_error || "error"})`).join("; ")}.`
+        ? `${errorTasks.length} task(s) report error state, topped by ${errorTasks.slice(0, 3).map((t) => `${t.task_name} (${t.last_error_message || "error"})`).join("; ")}.`
         : "Zero tasks currently flagged in error status.",
       overdueTasks.length > 0
-        ? `${overdueTasks.length} enabled task(s) overdue >15m (worst: ${overdueTasks[0].name} at ${overdueTasks[0].overdue_minutes}m overdue).`
+        ? `${overdueTasks.length} enabled task(s) overdue >15m (worst: ${overdueTasks[0].task_name} at ${overdueTasks[0].overdue_minutes}m overdue).`
         : "All enabled scheduled tasks are running within their cadence SLA.",
       neverRunEnabled.length > 0
-        ? `${neverRunEnabled.length} enabled task(s) have no recent run timestamp recorded yet.`
+        ? `${neverRunEnabled.length} enabled task(s) have no recent log or run timestamp recorded yet.`
         : "Every enabled task has recorded execution telemetry.",
     ],
     risks_and_bottlenecks: [
@@ -468,7 +521,7 @@ async function collectEngineTasks(win) {
             {
               priority: "HIGH",
               area: "Engine",
-              action: `Inspect and clear failing tasks: ${errorTasks.slice(0, 3).map((t) => t.name).join(", ")}.`,
+              action: `Inspect and clear failing tasks: ${errorTasks.slice(0, 3).map((t) => t.task_name).join(", ")}.`,
               expected_impact: "Stops silent missed deliveries and reduces error retries.",
             },
           ]
@@ -478,7 +531,7 @@ async function collectEngineTasks(win) {
             {
               priority: "MEDIUM",
               area: "Engine",
-              action: `Check scheduler lag on overdue tasks starting with ${overdueTasks[0].name} (${overdueTasks[0].overdue_minutes}m behind).`,
+              action: `Check scheduler lag on overdue tasks starting with ${overdueTasks[0].task_name} (${overdueTasks[0].overdue_minutes}m behind).`,
               expected_impact: "Restores timely creator and pipeline scheduling.",
             },
           ]
