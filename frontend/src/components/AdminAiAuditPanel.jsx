@@ -17,6 +17,13 @@ import {
 import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { CF, cfStyles, CfStatusPill, cfBadgeStyle, cfSegmentBtnStyle } from "./adminTheme";
+import {
+  CopyButton,
+  formatBulletSectionMarkdown,
+  formatActionItemText,
+  formatActionsSectionMarkdown,
+  formatDomainAuditMarkdown,
+} from "./adminCopyUtils";
 
 const DOMAIN_META = {
   engine_tasks: {
@@ -165,15 +172,32 @@ function ListSectionCard({ icon, title, items, emptyText, accentColor = CF.accen
         style={{
           display: "flex",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: "8px",
-          fontSize: "12px",
-          fontWeight: "700",
-          color: CF.textPrimary,
-          letterSpacing: "0.02em",
         }}
       >
-        <span style={{ color: accentColor, display: "inline-flex" }}>{icon}</span>
-        <span>{title}</span>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            fontSize: "12px",
+            fontWeight: "700",
+            color: CF.textPrimary,
+            letterSpacing: "0.02em",
+          }}
+        >
+          <span style={{ color: accentColor, display: "inline-flex" }}>{icon}</span>
+          <span>{title}</span>
+        </div>
+        {Array.isArray(items) && items.length > 0 && (
+          <CopyButton
+            compact
+            text={formatBulletSectionMarkdown(title, items)}
+            toastLabel={title}
+            title={`Copy ${title}`}
+          />
+        )}
       </div>
       {Array.isArray(items) && items.length > 0 ? (
         <ul
@@ -471,6 +495,23 @@ export default function AdminAiAuditPanel({
             </div>
           )}
 
+          {analysis && (
+            <CopyButton
+              label="Copy All"
+              toastLabel="Full AI audit"
+              title="Copy full AI audit report as Markdown"
+              getText={() =>
+                formatDomainAuditMarkdown({
+                  title: title || meta.title,
+                  domain,
+                  report: activeReport,
+                  analysis,
+                  metrics,
+                })
+              }
+            />
+          )}
+
           <button
             type="button"
             disabled={analyzing}
@@ -577,55 +618,73 @@ export default function AdminAiAuditPanel({
             <>
               {/* Live Metric Snapshot Strip */}
               {metrics.length > 0 && (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-                    gap: "10px",
-                  }}
-                >
-                  {metrics.map((m, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        background: CF.bgElevated,
-                        border: `1px solid ${CF.borderSubtle}`,
-                        borderRadius: "12px",
-                        padding: "10px 12px",
-                      }}
-                    >
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: "700", color: CF.textMuted, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                      Live Metrics Snapshot
+                    </span>
+                    <CopyButton
+                      compact
+                      label="Copy Metrics"
+                      toastLabel="Metrics snapshot"
+                      title="Copy metrics snapshot"
+                      getText={() =>
+                        `### ${title || meta.title} — Metrics (${activeReport?.time_window || timeRange})\n${metrics
+                          .map((m) => `- **${m.label}**: ${m.value}`)
+                          .join("\n")}`
+                      }
+                    />
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                      gap: "10px",
+                    }}
+                  >
+                    {metrics.map((m, i) => (
                       <div
+                        key={i}
                         style={{
-                          fontSize: "11px",
-                          color: CF.textMuted,
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "6px",
+                          background: CF.bgElevated,
+                          border: `1px solid ${CF.borderSubtle}`,
+                          borderRadius: "12px",
+                          padding: "10px 12px",
                         }}
                       >
-                        <span
+                        <div
                           style={{
-                            width: "6px",
-                            height: "6px",
-                            borderRadius: "50%",
-                            background: metricDotColor(m.tone),
+                            fontSize: "11px",
+                            color: CF.textMuted,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "6px",
                           }}
-                        />
-                        <span>{m.label}</span>
+                        >
+                          <span
+                            style={{
+                              width: "6px",
+                              height: "6px",
+                              borderRadius: "50%",
+                              background: metricDotColor(m.tone),
+                            }}
+                          />
+                          <span>{m.label}</span>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: "16px",
+                            fontWeight: "700",
+                            color: CF.textPrimary,
+                            fontFamily: CF.mono,
+                            marginTop: "4px",
+                          }}
+                        >
+                          {m.value}
+                        </div>
                       </div>
-                      <div
-                        style={{
-                          fontSize: "16px",
-                          fontWeight: "700",
-                          color: CF.textPrimary,
-                          fontFamily: CF.mono,
-                          marginTop: "4px",
-                        }}
-                      >
-                        {m.value}
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -643,13 +702,33 @@ export default function AdminAiAuditPanel({
               >
                 <div
                   style={{
-                    fontSize: "15px",
-                    fontWeight: "700",
-                    color: CF.textPrimary,
-                    lineHeight: 1.35,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: "10px",
                   }}
                 >
-                  {analysis.headline || activeReport?.headline}
+                  <div
+                    style={{
+                      fontSize: "15px",
+                      fontWeight: "700",
+                      color: CF.textPrimary,
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    {analysis.headline || activeReport?.headline}
+                  </div>
+                  <CopyButton
+                    compact
+                    label="Copy Summary"
+                    toastLabel="Executive summary"
+                    title="Copy headline & executive summary"
+                    getText={() =>
+                      `### ${title || meta.title} (${healthScore ?? "--"}/100 · ${healthGrade || "Audit"})\n**${
+                        analysis.headline || activeReport?.headline || ""
+                      }**\n${analysis.executive_summary || activeReport?.summary_text || ""}`
+                    }
+                  />
                 </div>
                 <p
                   style={{
@@ -718,14 +797,32 @@ export default function AdminAiAuditPanel({
                     style={{
                       display: "flex",
                       alignItems: "center",
+                      justifyContent: "space-between",
                       gap: "8px",
-                      fontSize: "12px",
-                      fontWeight: "700",
-                      color: CF.textPrimary,
                     }}
                   >
-                    <Wrench size={14} color={CF.accent} />
-                    <span>Prioritized Action Plan</span>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        fontSize: "12px",
+                        fontWeight: "700",
+                        color: CF.textPrimary,
+                      }}
+                    >
+                      <Wrench size={14} color={CF.accent} />
+                      <span>Prioritized Action Plan</span>
+                    </div>
+                    <CopyButton
+                      compact
+                      label="Copy Actions"
+                      toastLabel="Action plan"
+                      title="Copy all recommended actions"
+                      getText={() =>
+                        formatActionsSectionMarkdown("Prioritized Action Plan", analysis.recommended_actions)
+                      }
+                    />
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {analysis.recommended_actions.map((act, idx) => (
@@ -761,15 +858,23 @@ export default function AdminAiAuditPanel({
                             </div>
                           )}
                         </div>
-                        {typeof onActionClick === "function" && (
-                          <button
-                            type="button"
-                            onClick={() => onActionClick(act)}
-                            style={{ ...cfStyles.btnSecondary, padding: "5px 11px", fontSize: "11px" }}
-                          >
-                            <span>Inspect</span>
-                          </button>
-                        )}
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                          <CopyButton
+                            compact
+                            toastLabel="Action item"
+                            title="Copy this action item"
+                            getText={() => formatActionItemText(act)}
+                          />
+                          {typeof onActionClick === "function" && (
+                            <button
+                              type="button"
+                              onClick={() => onActionClick(act)}
+                              style={{ ...cfStyles.btnSecondary, padding: "5px 11px", fontSize: "11px" }}
+                            >
+                              <span>Inspect</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

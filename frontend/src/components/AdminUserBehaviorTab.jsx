@@ -30,6 +30,13 @@ import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { CF, cfStyles, cfBadgeStyle, cfCategoryBadgeStyle, cfSegmentBtnStyle, CfStatusPill } from "./adminTheme";
+import {
+  CopyButton,
+  formatBulletSectionMarkdown,
+  formatActionItemText,
+  formatActionsSectionMarkdown,
+  formatBehaviorReportMarkdown,
+} from "./adminCopyUtils";
 
 const EVENT_CAT_TONE = {
   conversion: "success",
@@ -100,13 +107,35 @@ export function AiReportCard({ report, isUserScope = false, compact = false }) {
               {report.focus_area || "comprehensive"} · {report.time_window || "7d"} · {formatRelTime(report.created_at)}
             </span>
           </div>
-          {isUserScope && persona && (
-            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-              <CfStatusPill tone="accent" label={persona.segment || "Member"} />
-              <CfStatusPill tone={persona.intent_level === "High" ? "success" : "neutral"} label={`Intent: ${persona.intent_level || "Low"}`} />
-              <CfStatusPill tone={persona.churn_risk === "High" ? "danger" : persona.churn_risk === "Medium" ? "warning" : "success"} label={`Churn Risk: ${persona.churn_risk || "Low"}`} />
-            </div>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            {isUserScope && persona && (
+              <>
+                <CfStatusPill tone="accent" label={persona.segment || "Member"} />
+                <CfStatusPill tone={persona.intent_level === "High" ? "success" : "neutral"} label={`Intent: ${persona.intent_level || "Low"}`} />
+                <CfStatusPill tone={persona.churn_risk === "High" ? "danger" : persona.churn_risk === "Medium" ? "warning" : "success"} label={`Churn Risk: ${persona.churn_risk || "Low"}`} />
+              </>
+            )}
+            <CopyButton
+              compact
+              label="Copy Summary"
+              toastLabel="Executive briefing"
+              title="Copy headline & executive summary"
+              getText={() =>
+                `### Behavioral Briefing (${report.focus_area || "comprehensive"} · ${report.time_window || "7d"})\n**${
+                  a.headline || report.headline || ""
+                }**\n${a.executive_summary || report.summary_text || ""}${
+                  isUserScope && persona?.summary ? `\nPersona: ${persona.summary}` : ""
+                }`
+              }
+            />
+            <CopyButton
+              compact
+              label="Copy All"
+              toastLabel="Full behavioral AI report"
+              title="Copy full behavioral AI report as Markdown"
+              getText={() => formatBehaviorReportMarkdown({ report, isUserScope })}
+            />
+          </div>
         </div>
         <h3 style={{ margin: "0 0 6px 0", fontSize: compact ? "15px" : "17px", fontWeight: "700", color: CF.textPrimary, letterSpacing: "-0.02em" }}>
           {a.headline || report.headline || "Behavioral Executive Briefing"}
@@ -130,11 +159,19 @@ export function AiReportCard({ report, isUserScope = false, compact = false }) {
           { title: "Content & Search Gaps", items: gaps, tone: "warning" },
         ].filter((b) => b.items.length > 0).map((block) => (
           <div key={block.title} style={{ ...cfStyles.cardMuted, padding: "14px 16px" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "8px" }}>
               <span style={{ fontSize: "12px", fontWeight: "700", color: CF.textPrimary, letterSpacing: "-0.01em" }}>
                 {block.title}
               </span>
-              <CfStatusPill tone={block.tone} label={String(block.items.length)} mono />
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <CfStatusPill tone={block.tone} label={String(block.items.length)} mono />
+                <CopyButton
+                  compact
+                  text={formatBulletSectionMarkdown(block.title, block.items)}
+                  toastLabel={block.title}
+                  title={`Copy ${block.title}`}
+                />
+              </div>
             </div>
             <ul style={{ margin: 0, paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "6px" }}>
               {block.items.map((item, idx) => (
@@ -149,9 +186,18 @@ export function AiReportCard({ report, isUserScope = false, compact = false }) {
 
       {actions.length > 0 && (
         <div style={{ ...cfStyles.cardMuted, padding: "14px 16px" }}>
-          <div style={{ fontSize: "12px", fontWeight: "700", color: CF.textPrimary, marginBottom: "10px", display: "flex", alignItems: "center", gap: "6px" }}>
-            <Zap size={13} color={CF.accent} />
-            Prioritized Recommended Actions
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "10px" }}>
+            <div style={{ fontSize: "12px", fontWeight: "700", color: CF.textPrimary, display: "flex", alignItems: "center", gap: "6px" }}>
+              <Zap size={13} color={CF.accent} />
+              Prioritized Recommended Actions
+            </div>
+            <CopyButton
+              compact
+              label="Copy Actions"
+              toastLabel="Recommended actions"
+              title="Copy all recommended actions"
+              getText={() => formatActionsSectionMarkdown("Prioritized Recommended Actions", actions)}
+            />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {actions.map((act, i) => (
@@ -175,6 +221,12 @@ export function AiReportCard({ report, isUserScope = false, compact = false }) {
                     </div>
                   )}
                 </div>
+                <CopyButton
+                  compact
+                  toastLabel="Action item"
+                  title="Copy this action item"
+                  getText={() => formatActionItemText(act)}
+                />
               </div>
             ))}
           </div>
