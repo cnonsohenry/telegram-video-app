@@ -67,7 +67,13 @@ import { isAiRefusal, sanitizeAiCaption } from "./sanitizer.js";
 import multer from "multer";
 import { uploadDirectToStream } from "./controllers/upload_premium.js";
 import { verifyPayment } from "./controllers/payment.js";
-import { createCryptoPayment, cryptoWebhook, checkCryptoTransaction } from "./controllers/crypto.js";
+import {
+  createCryptoPayment,
+  cryptoWebhook,
+  checkCryptoTransaction,
+  getCryptoLimits,
+  reconcilePendingCryptoTransactions,
+} from "./controllers/crypto.js";
 import { z } from "zod"; 
 import cron from "node-cron";
 import { getPrivacyHtml, getTermsHtml, getAboutHtml } from "./legalTemplates.js";
@@ -669,6 +675,7 @@ app.use("/api", createBehaviorPublicRouter());
 app.use("/api/admin/behavior", createBehaviorAdminRouter({ authenticateToken, isAdmin }));
 
 app.post("/api/verify-payment", authenticateToken, requireEmailVerified, (req, res) => verifyPayment(req, res, pool));
+app.get("/api/crypto/limits", (req, res) => getCryptoLimits(req, res));
 app.post("/api/crypto/create", authenticateToken, requireEmailVerified, (req, res) => createCryptoPayment(req, res, pool));
 app.post("/api/crypto/webhook", (req, res) => cryptoWebhook(req, res, pool));
 app.get("/api/crypto/status/:order_id", (req, res) => checkCryptoTransaction(req, res, pool));
@@ -5376,6 +5383,20 @@ cron.schedule("15 4 * * *", () => {
   });
 });
 
+// 🟢 Crypto Reconciliation & Expiry Sweep (every 10m): recovers missed IPNs and closes expired invoices
+cron.schedule("*/10 * * * *", () => {
+  reconcilePendingCryptoTransactions(pool, { lookbackDays: 30, batchLimit: 250 }).catch((err) => {
+    console.warn("⚠️ [CRYPTO RECONCILE] Scheduled sweep error:", err.message);
+  });
+});
+
 const PORT = process.env.PORT || 3000;
 await initDatabase();
-app.listen(PORT, () => console.log(`🚀 Server running on PORT ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`🚀 Server running on PORT ${PORT}`);
+  setTimeout(() => {
+    reconcilePendingCryptoTransactions(pool, { lookbackDays: 45, batchLimit: 350 }).catch((err) => {
+      console.warn("⚠️ [CRYPTO RECONCILE] Startup sweep warning:", err.message);
+    });
+  }, 45000);
+});

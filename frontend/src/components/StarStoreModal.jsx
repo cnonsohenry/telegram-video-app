@@ -57,6 +57,7 @@ export default function StarStoreModal({
   const [countdown, setCountdown] = useState(1200);
   const [creditedAmount, setCreditedAmount] = useState(0);
   const [error, setError] = useState("");
+  const [cryptoMinUsd, setCryptoMinUsd] = useState(null);
 
   const [senderName, setSenderName] = useState("");
   const [verifyingBank, setVerifyingBank] = useState(false);
@@ -135,6 +136,12 @@ export default function StarStoreModal({
       }
     } catch (_) {}
     fetchWallet();
+    fetch(`${APP_CONFIG.apiUrl}/api/crypto/limits`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ceil_usd) setCryptoMinUsd(Number(d.ceil_usd));
+      })
+      .catch(() => {});
   }, [fetchWallet, onClose, user]);
 
   useEffect(() => {
@@ -612,6 +619,53 @@ export default function StarStoreModal({
                 <Bitcoin size={14} color="#a1a1aa" />
                 <span>Crypto Settlement</span>
               </div>
+
+              {cryptoMinUsd && selectedBundle.price_usd < cryptoMinUsd && (
+                <div
+                  style={{
+                    marginBottom: "12px",
+                    padding: "11px 13px",
+                    borderRadius: "12px",
+                    background: "rgba(251, 191, 36, 0.08)",
+                    border: "1px solid rgba(251, 191, 36, 0.25)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                    fontSize: "12px",
+                    color: "#fde68a",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <span>
+                    Crypto network minimum is currently ~<strong>${cryptoMinUsd} USD</strong>.{" "}
+                    {canTelegramStars
+                      ? "Use Telegram Stars above or switch to the 2,000 Stars ($20) bundle."
+                      : "Switch to the 2,000 Stars ($20) bundle to pay with crypto."}
+                  </span>
+                  {STAR_BUNDLES[1] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError("");
+                        setSelectedBundle(STAR_BUNDLES[1]);
+                      }}
+                      style={{
+                        alignSelf: "flex-start",
+                        padding: "5px 12px",
+                        borderRadius: "9999px",
+                        border: "1px solid rgba(251, 191, 36, 0.4)",
+                        background: "rgba(251, 191, 36, 0.14)",
+                        color: "#fef3c7",
+                        fontSize: "11.5px",
+                        fontWeight: "700",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Switch to 2,000 Stars ($20)
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div style={coinGridStyle}>
                 {APP_CONFIG.cryptoOptions.map((coin) => (

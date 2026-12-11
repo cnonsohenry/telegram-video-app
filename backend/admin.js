@@ -22,6 +22,7 @@ import {
   maskIpValue
 } from "./adminExport.js";
 import { createAdminAiAuditRouter, getEngineClientConfig } from "./adminAiAudit.js";
+import { reconcilePendingCryptoTransactions, verifySingleCryptoTransactionById } from "./controllers/crypto.js";
 
 const router = express.Router();
 
@@ -816,6 +817,8 @@ function buildTransactionsWhere({ status, currency, search, timeWindow = null })
       whereClauses.push(`t.status = 'APPROVED'`);
     } else if (status === 'PENDING') {
       whereClauses.push(`(t.status = 'PENDING' OR t.status = 'WAITING')`);
+    } else if (status === 'FAILED') {
+      whereClauses.push(`t.status IN ('FAILED', 'REFUNDED', 'PARTIALLY_PAID')`);
     } else {
       params.push(status);
       whereClauses.push(`t.status = $${params.length}`);
@@ -933,7 +936,12 @@ router.get("/transactions", authenticateToken, isAdmin, async (req, res) => {
       SELECT 
         t.*, 
         t.expected_amount AS amount, 
-        COALESCE(t.status, 'PENDING') AS payment_method, 
+        COALESCE(t.status, 'PENDING') AS payment_method,
+        t.metadata->>'pay_currency' AS crypto_currency,
+        t.metadata->>'pay_amount' AS crypto_amount,
+        t.metadata->>'payment_id' AS payment_id,
+        t.metadata->>'np_status' AS np_status,
+        t.metadata->>'error' AS error_message,
         u.username, 
         u.email 
       FROM transactions t
@@ -953,6 +961,35 @@ router.get("/transactions", authenticateToken, isAdmin, async (req, res) => {
   } catch (err) {
     console.error("[ADMIN TX ERROR]", err);
     res.status(500).json({ error: "Failed to fetch transactions" });
+  }
+});
+
+// 🟢 4b. RECONCILE CRYPTO TRANSACTIONS AGAINST NOWPAYMENTS LIVE API
+router.post("/transactions/reconcile", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const lookbackDays = Number(req.body?.lookbackDays) || 45;
+    const batchLimit = Number(req.body?.batchLimit) || 400;
+    const summary = await reconcilePendingCryptoTransactions(pool, { lookbackDays, batchLimit });
+    return res.json({ success: true, summary });
+  } catch (err) {
+    console.error("[ADMIN TX RECONCILE ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to reconcile crypto transactions" });
+  }
+});
+
+// 🟢 4c. VERIFY SINGLE CRYPTO TRANSACTION AGAINST NOWPAYMENTS
+router.post("/transactions/:id/verify", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const txId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(txId) || txId <= 0) {
+      return res.status(400).json({ error: "Invalid transaction ID" });
+    }
+    const result = await verifySingleCryptoTransactionById(pool, txId);
+    if (!result) return res.status(404).json({ error: "Transaction not found" });
+    return res.json({ success: true, result });
+  } catch (err) {
+    console.error("[ADMIN TX VERIFY ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to verify transaction" });
   }
 });
 

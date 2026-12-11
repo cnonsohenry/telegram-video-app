@@ -12,6 +12,7 @@ import {
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { fetchEngagementAnalytics, ENGAGEMENT_SPECS } from "./adminEngagement.js";
 import { getDiagnosticsDigestSnapshot } from "./userDiagnostics.js";
+import { fetchCachedCryptoLimits } from "./controllers/crypto.js";
 
 /**
  * Shared engine client config so admin routes and AI audits never duplicate env resolution.
@@ -1535,7 +1536,7 @@ async function collectTransactions(win) {
   const sParams = [];
   const sPred = buildRangePredicate("created_at", win, sParams);
 
-  const [txRes, stalePendingRes, starsRes, tipsRes, subsRes] = await Promise.all([
+  const [txRes, stalePendingRes, starsRes, tipsRes, subsRes, cryptoLimits] = await Promise.all([
     pool.query(
       `SELECT
          COUNT(*) FILTER (WHERE status = 'APPROVED' AND expected_amount < 1000)::int AS usd_approved_count,
@@ -1546,15 +1547,20 @@ async function collectTransactions(win) {
          COALESCE(SUM(expected_amount) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount < 1000), 0)::float AS usd_pending_sum,
          COUNT(*) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount >= 1000)::int AS ngn_pending_count,
          COALESCE(SUM(expected_amount) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount >= 1000), 0)::float AS ngn_pending_sum,
-         COUNT(*) FILTER (WHERE status NOT IN ('APPROVED', 'PENDING', 'WAITING'))::int AS failed_or_other_count
+         COUNT(*) FILTER (WHERE status = 'EXPIRED' AND expected_amount < 1000)::int AS usd_expired_count,
+         COUNT(*) FILTER (WHERE status IN ('FAILED', 'REFUNDED', 'PARTIALLY_PAID') AND expected_amount < 1000)::int AS usd_failed_count,
+         COUNT(*) FILTER (WHERE status = 'PENDING' AND expected_amount < 1000 AND (metadata->>'payment_id') IS NULL)::int AS usd_orphan_no_np_id_count
        FROM transactions
        WHERE ${tPred.sql}`,
       tParams
     ),
     pool.query(`
       SELECT
+        COUNT(*) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount < 1000 AND created_at < NOW() - INTERVAL '1 hour')::int AS usd_stuck_over_1h,
+        COUNT(*) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount >= 1000 AND created_at < NOW() - INTERVAL '1 hour')::int AS ngn_stuck_over_1h,
         COUNT(*) FILTER (WHERE status IN ('PENDING', 'WAITING') AND created_at < NOW() - INTERVAL '1 hour')::int AS stuck_over_1h,
         COUNT(*) FILTER (WHERE status IN ('PENDING', 'WAITING') AND created_at < NOW() - INTERVAL '24 hours')::int AS stuck_over_24h,
+        ROUND(COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - created_at)) / 3600.0) FILTER (WHERE status IN ('PENDING', 'WAITING') AND expected_amount < 1000), 0), 1)::float AS oldest_usd_pending_hours,
         ROUND(COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - created_at)) / 3600.0) FILTER (WHERE status IN ('PENDING', 'WAITING')), 0), 1)::float AS oldest_pending_hours
       FROM transactions
     `),
@@ -1580,6 +1586,7 @@ async function collectTransactions(win) {
         COUNT(*) FILTER (WHERE status = 'active' AND expires_at BETWEEN NOW() AND NOW() + INTERVAL '7 days')::int AS expiring_7d
       FROM creator_subscriptions
     `),
+    fetchCachedCryptoLimits().catch(() => null),
   ]);
 
   const tx = txRes.rows[0] || {};
@@ -1591,26 +1598,28 @@ async function collectTransactions(win) {
   const usdApp = toNum(tx.usd_approved_sum);
   const ngnApp = toNum(tx.ngn_approved_sum);
   const pendingTotal = toNum(tx.usd_pending_count) + toNum(tx.ngn_pending_count);
+  const usdStuck1h = toNum(stale.usd_stuck_over_1h);
   const stuck1h = toNum(stale.stuck_over_1h);
   const negBalances = toNum(st.negative_balance_accounts);
 
   let score = 92;
   if (negBalances > 0) score -= 25;
-  if (stuck1h > 5) score -= Math.min(20, stuck1h * 2);
-  if (toNum(tx.failed_or_other_count) > toNum(tx.usd_approved_count) + toNum(tx.ngn_approved_count) + 5) score -= 10;
+  if (usdStuck1h > 5) score -= Math.min(20, usdStuck1h * 2);
+  if (toNum(tx.usd_failed_count) > toNum(tx.usd_approved_count) + 5) score -= 10;
   score = clampScore(score, 84);
 
   const metrics = [
     { label: "Approved USD", value: `$${usdApp.toLocaleString(undefined, { maximumFractionDigits: 2 })}`, tone: "good" },
     { label: "Approved NGN", value: `₦${Math.round(ngnApp).toLocaleString()}`, tone: "good" },
-    { label: "Stuck >1h", value: stuck1h.toLocaleString(), tone: stuck1h > 3 ? "warn" : "good" },
-    { label: "Neg Balances", value: negBalances.toLocaleString(), tone: negBalances === 0 ? "good" : "bad" },
+    { label: "USD Pending >1h", value: usdStuck1h.toLocaleString(), tone: usdStuck1h > 3 ? "warn" : "good" },
+    { label: "Crypto Min", value: cryptoLimits?.ceil_usd ? `$${cryptoLimits.ceil_usd}` : "n/a", tone: (cryptoLimits?.ceil_usd || 0) > 10 ? "warn" : "good" },
   ];
 
   const digest = {
     window: win.label,
     fiat_and_crypto: tx,
     pending_sla_audit: stale,
+    nowpayments_live_limits: cryptoLimits,
     stars_economy: st,
     creator_tips: tp,
     subscriptions: sb,

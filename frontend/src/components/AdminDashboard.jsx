@@ -221,6 +221,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [txData, setTxData] = useState({ transactions: [], total: 0, total_pages: 1 });
   const [txCurrencyFilter, setTxCurrencyFilter] = useState("all"); // "all", "USD", "NGN"
   const [txStatusFilter, setTxStatusFilter] = useState("all");
+  const [reconcilingCrypto, setReconcilingCrypto] = useState(false);
+  const [verifyingTxId, setVerifyingTxId] = useState(null);
 
   const [videosData, setVideosData] = useState({ videos: [], total: 0, total_views: 0, total_pages: 1 });
   const [videoCategoryFilter, setVideoCategoryFilter] = useState("all");
@@ -3930,8 +3932,10 @@ export default function AdminDashboard({ user, onLogout }) {
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                       {[
                         { id: "all", label: "All Statuses" },
-                        { id: "APPROVED", label: "Approved Only" },
-                        { id: "PENDING", label: "Pending Review" }
+                        { id: "APPROVED", label: "Approved" },
+                        { id: "PENDING", label: "Pending" },
+                        { id: "EXPIRED", label: "Expired" },
+                        { id: "FAILED", label: "Failed" }
                       ].map(s => (
                         <button
                           key={s.id}
@@ -3941,6 +3945,42 @@ export default function AdminDashboard({ user, onLogout }) {
                           {s.label}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        disabled={reconcilingCrypto}
+                        onClick={async () => {
+                          setReconcilingCrypto(true);
+                          try {
+                            const token = localStorage.getItem("token");
+                            const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/transactions/reconcile`, {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                              body: JSON.stringify({ lookbackDays: 45, batchLimit: 400 }),
+                            });
+                            const data = await res.json();
+                            if (!res.ok || !data.success) throw new Error(data.error || "Reconciliation failed");
+                            const s = data.summary || {};
+                            showToast(
+                              `Reconciled ${s.checked || 0} invoices: ${s.approved || 0} approved, ${(s.expired || 0) + (s.legacy_expired || 0)} expired, ${(s.failed || 0) + (s.orphan_failed || 0)} failed`,
+                              "success"
+                            );
+                            const statsRes = await fetch(`${APP_CONFIG.apiUrl}/api/admin/stats`, {
+                              headers: { Authorization: `Bearer ${token}` },
+                            });
+                            if (statsRes.ok) setStatsData(await statsRes.json());
+                            await fetchData();
+                          } catch (err) {
+                            showToast(err.message || "Crypto reconciliation failed", "error");
+                          } finally {
+                            setReconcilingCrypto(false);
+                          }
+                        }}
+                        style={{ ...cfStyles.btnSecondary, opacity: reconcilingCrypto ? 0.65 : 1 }}
+                        title="Sync pending crypto invoices live against NOWPayments & fulfill any missed settlements"
+                      >
+                        <RefreshCw size={13} color={CF.accent} style={reconcilingCrypto ? { animation: "spin 1s linear infinite" } : undefined} />
+                        <span>{reconcilingCrypto ? "Reconciling..." : "Reconcile Crypto"}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => openExportModal({ dataset: "transactions", filters: { currency: txCurrencyFilter, status: txStatusFilter }, sortConfig, currentViewRows: txData.transactions || [], totalMatchingCount: txData.total })}
@@ -3963,11 +4003,14 @@ export default function AdminDashboard({ user, onLogout }) {
                             <th onClick={() => handleSort('payment_method')} style={{ ...thStyle, cursor: "pointer" }}>Method / Rail <SortIcon columnKey="payment_method" /></th>
                             <th onClick={() => handleSort('status')} style={{ ...thStyle, cursor: "pointer" }}>Status <SortIcon columnKey="status" /></th>
                             <th onClick={() => handleSort('created_at')} style={{ ...thStyle, cursor: "pointer" }}>Timestamp <SortIcon columnKey="created_at" /></th>
+                            <th style={thStyle}>Action</th>
                           </tr>
                         </thead>
                         <tbody>
                           {(txData.transactions || []).map(tx => {
                             const isNgn = Number(tx.amount) >= 1000;
+                            const st = String(tx.status || "PENDING").toUpperCase();
+                            const canVerifyCrypto = !isNgn && (st === "PENDING" || st === "WAITING");
                             return (
                               <tr key={tx.id} style={trStyle}>
                                 <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>{tx.username || tx.email || "Unknown User"}</td>
@@ -3975,7 +4018,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                   {isNgn ? `₦${Number(tx.amount).toLocaleString()}` : `$${Number(tx.amount).toFixed(2)}`}
                                   {tx.crypto_currency && (
                                     <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "400" }}>
-                                      {tx.crypto_amount} {tx.crypto_currency?.toUpperCase()}
+                                      {tx.crypto_amount ? `${tx.crypto_amount} ` : ""}{tx.crypto_currency?.toUpperCase()}
                                     </div>
                                   )}
                                 </td>
@@ -3983,14 +4026,55 @@ export default function AdminDashboard({ user, onLogout }) {
                                   <span style={{ ...cfBadgeStyle("neutral"), fontFamily: CF.mono }}>
                                     {isNgn ? "BANK TRANSFER" : `${(tx.crypto_currency || 'CRYPTO').toUpperCase()}`}
                                   </span>
+                                  {tx.transaction_type && (
+                                    <div style={{ fontSize: "10.5px", color: CF.textMuted, marginTop: "3px", fontFamily: CF.mono }}>
+                                      {tx.transaction_type}
+                                    </div>
+                                  )}
                                 </td>
                                 <td style={tdStyle}>
-                                  {tx.status === 'APPROVED' && <CfStatusPill tone="success" label="Approved" />}
-                                  {tx.status === 'WAITING' && <CfStatusPill tone="warning" label="Awaiting" />}
-                                  {(tx.status === 'FAILED' || tx.status === 'PENDING') && <CfStatusPill tone="neutral" label="Pending" />}
+                                  {st === 'APPROVED' && <CfStatusPill tone="success" label="Approved" />}
+                                  {st === 'WAITING' && <CfStatusPill tone="warning" label="Awaiting" />}
+                                  {st === 'PENDING' && <CfStatusPill tone="warning" label="Pending" />}
+                                  {st === 'EXPIRED' && <CfStatusPill tone="neutral" label="Expired" />}
+                                  {st === 'PARTIALLY_PAID' && <CfStatusPill tone="warning" label="Partial" />}
+                                  {(st === 'FAILED' || st === 'REFUNDED') && <CfStatusPill tone="danger" label={st === 'REFUNDED' ? "Refunded" : "Failed"} />}
                                 </td>
                                 <td style={{ ...tdStyle, color: CF.textMuted, minWidth: "150px", fontSize: "12px", fontFamily: CF.mono }}>
                                   {new Date(tx.created_at).toLocaleString()}
+                                </td>
+                                <td style={tdStyle}>
+                                  {canVerifyCrypto ? (
+                                    <button
+                                      type="button"
+                                      disabled={verifyingTxId === tx.id}
+                                      onClick={async () => {
+                                        setVerifyingTxId(tx.id);
+                                        try {
+                                          const token = localStorage.getItem("token");
+                                          const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/transactions/${tx.id}/verify`, {
+                                            method: "POST",
+                                            headers: { Authorization: `Bearer ${token}` },
+                                          });
+                                          const data = await res.json();
+                                          if (!res.ok || !data.success) throw new Error(data.error || "Verify failed");
+                                          showToast(`TX #${tx.id}: ${data.result?.db_status || "checked"} (${data.result?.np_status || "live"})`, "success");
+                                          await fetchData();
+                                        } catch (err) {
+                                          showToast(err.message || "Failed to verify TX", "error");
+                                        } finally {
+                                          setVerifyingTxId(null);
+                                        }
+                                      }}
+                                      style={{ ...cfStyles.btnSecondary, padding: "4px 10px", fontSize: "11px" }}
+                                    >
+                                      {verifyingTxId === tx.id ? "Checking..." : "Verify"}
+                                    </button>
+                                  ) : (
+                                    <span style={{ color: CF.textMuted, fontSize: "11px", fontFamily: CF.mono }}>
+                                      {tx.np_status || "—"}
+                                    </span>
+                                  )}
                                 </td>
                               </tr>
                             );
