@@ -16,7 +16,7 @@ import {
   dispatchAdminAlert,
 } from "./userDiagnostics.js";
 
-const DEFAULT_ENGINE_URL = "https://engine.naijahomemade.com";
+export const DEFAULT_ENGINE_URL = "https://engine.naijahomemade.com";
 const MAX_BATCH_EVENTS = 50;
 const MAX_METADATA_BYTES = 2048;
 
@@ -592,7 +592,7 @@ export function parseBehaviorWindow(query = {}) {
   };
 }
 
-function buildRangePredicate(col, win, params = []) {
+export function buildRangePredicate(col, win, params = []) {
   const clauses = [];
   if (win.startAt) {
     params.push(win.startAt);
@@ -848,7 +848,7 @@ function createDeterministicInsights({ scope, win, digest, focusArea = "comprehe
   };
 }
 
-async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRangeLabel, digest }) {
+export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRangeLabel, digest }) {
   const engineUrl = (process.env.PYTHON_SERVICE_URL || DEFAULT_ENGINE_URL).replace(/\/+$/, "");
   const engineKey = (process.env.WATERMARK_API_KEY || process.env.API_UPLOAD_KEY || "").trim();
 

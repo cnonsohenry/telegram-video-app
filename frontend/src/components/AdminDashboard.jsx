@@ -17,6 +17,7 @@ import AdminSupportTab from "./AdminSupportTab";
 import AdminExportModal from "./AdminExportModal";
 import AdminKycTab from "./AdminKycTab";
 import AdminTasksTab from "./AdminTasksTab";
+import AdminAiAuditPanel from "./AdminAiAuditPanel";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
 import { showToast, showConfirm } from "../utils/toast";
@@ -2077,6 +2078,15 @@ export default function AdminDashboard({ user, onLogout }) {
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
               <div key={activeTab} className="admin-calm-tab-panel">
+              {activeTab !== "behavior" && activeTab !== "tasks" && (
+                <div style={{ marginBottom: "20px" }}>
+                  <AdminAiAuditPanel
+                    key={activeTab}
+                    domain={activeTab}
+                    defaultExpanded={activeTab === "overview"}
+                  />
+                </div>
+              )}
               {activeTab === "overview" && statsData && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
                   

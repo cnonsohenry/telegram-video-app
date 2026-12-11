@@ -38,6 +38,7 @@ import {
   cfSegmentBtnStyle,
   cfStyles,
 } from "./adminTheme";
+import AdminAiAuditPanel from "./AdminAiAuditPanel";
 
 const GROUP_OPTIONS = [
   { id: "all", label: "All Groups" },
@@ -655,6 +656,28 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
           </div>
         </div>
       </div>
+
+      {/* AI Overview, Analysis & Audit */}
+      <AdminAiAuditPanel
+        domain="engine_tasks"
+        defaultExpanded={true}
+        externalRefreshKey={refreshSignal}
+        onActionClick={(act) => {
+          const text = `${act?.action || ""} ${act?.area || ""}`.toLowerCase();
+          if (text.includes("log") || text.includes("journal") || text.includes("stderr")) {
+            setSubView("logs");
+          } else if (text.includes("paused")) {
+            setSubView("tasks");
+            setStatusFilter("paused");
+          } else if (text.includes("overrid")) {
+            setSubView("tasks");
+            setStatusFilter("overridden");
+          } else {
+            setSubView("tasks");
+            setStatusFilter("error");
+          }
+        }}
+      />
 
       {/* View Switcher */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>

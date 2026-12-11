@@ -21,6 +21,7 @@ import {
   maskEmailValue,
   maskIpValue
 } from "./adminExport.js";
+import { createAdminAiAuditRouter, getEngineClientConfig } from "./adminAiAudit.js";
 
 const router = express.Router();
 
@@ -4356,8 +4357,7 @@ router.get("/export", authenticateToken, isAdmin, async (req, res) => {
 // 🟢 ENGINE TASKS & AUTOMATION CONTROL PROXY
 // ==========================================
 async function forwardEngineTaskProxy(req, res, { method = "GET", enginePath, params = null, data = null, timeout = 25000 }) {
-  const baseUrl = (process.env.PYTHON_SERVICE_URL || "https://engine.naijahomemade.com").replace(/\/+$/, "");
-  const engineKey = (process.env.WATERMARK_API_KEY || process.env.API_UPLOAD_KEY || "").trim();
+  const { baseUrl, apiKey: engineKey } = getEngineClientConfig();
   if (!engineKey) {
     return res.status(500).json({ error: "Engine API key not configured on backend server." });
   }
@@ -4461,6 +4461,16 @@ router.post("/engine-tasks/source-config/update", authenticateToken, isAdmin, (r
 
 router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })
+);
+
+router.use(
+  "/ai-audit",
+  createAdminAiAuditRouter({
+    authenticateToken,
+    isAdmin,
+    fetchAdminStatsData,
+    fetchScopedOverviewData,
+  })
 );
 
 export default router;
