@@ -955,8 +955,17 @@ export default function Profile({
         : (window.scrollY || document.documentElement.scrollTop || 0);
 
       try {
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`);
-        const groupVideos = await res.json();
+        let groupVideos =
+          Array.isArray(video.group_videos) && video.group_videos.length > 1
+            ? video.group_videos
+            : null;
+        if (!groupVideos) {
+          const res = await fetch(
+            `${APP_CONFIG.apiUrl}/api/group?media_group_id=${encodeURIComponent(video.media_group_id)}`,
+            { headers: getAuthAndViewerHeaders() }
+          );
+          groupVideos = res.ok ? await res.json() : [];
+        }
         
         const cleanGroupVideos = Array.isArray(groupVideos)
           ? groupVideos.map(v => ({ ...v, is_group: false, group_count: 1 }))
@@ -1006,7 +1015,10 @@ export default function Profile({
 
     try {
       if (typeof window !== "undefined") {
-        window.__activeVideoPlaylist = videosToDisplay;
+        window.__activeVideoPlaylist =
+          Array.isArray(video?._albumPlaylist) && video._albumPlaylist.length > 1
+            ? video._albumPlaylist
+            : videosToDisplay;
       }
       // Pause any existing feed videos to release HTTP range-request socket locks
       try {

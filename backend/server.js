@@ -2300,6 +2300,75 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
 };
 
 /* =====================
+   HELPER: Attach Album Siblings (1 batched indexed query via idx_videos_group_created)
+   Guarantees accurate group_count, is_group, and instant pre-attached group_videos
+   across Explore, Following, Gallery, Community, and Search without per-card /api/group waterfalls.
+===================== */
+const attachAlbumSiblingsToVideos = async (mappedVideos, apiBaseUrl) => {
+  if (!Array.isArray(mappedVideos) || mappedVideos.length === 0) return mappedVideos;
+  const groupIds = Array.from(
+    new Set(
+      mappedVideos
+        .filter((v) => v?.media_group_id && v.media_group_id !== "none")
+        .map((v) => String(v.media_group_id))
+    )
+  );
+  if (groupIds.length === 0) return mappedVideos;
+
+  try {
+    const sibRes = await pool.query(
+      `SELECT v.*,
+         COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
+         COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
+         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
+         COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
+         COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+       FROM videos v
+       LEFT JOIN users u ON v.uploader_id = u.user_id
+       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+       LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+       WHERE v.media_group_id = ANY($1::text[])
+         AND ${VIDEO_SAFE_SQL}
+       ORDER BY v.created_at ASC, v.id ASC`,
+      [groupIds]
+    );
+
+    const byGroup = new Map();
+    for (const row of sibRes.rows) {
+      const gid = String(row.media_group_id);
+      if (!byGroup.has(gid)) byGroup.set(gid, []);
+      byGroup.get(gid).push({
+        ...mapVideoToResponse(row, apiBaseUrl),
+        is_group: false,
+        group_count: 1
+      });
+    }
+
+    return mappedVideos.map((v) => {
+      const gid = v?.media_group_id && v.media_group_id !== "none" ? String(v.media_group_id) : null;
+      if (!gid || !byGroup.has(gid)) return v;
+      const siblings = byGroup.get(gid);
+      if (siblings.length <= 1) {
+        return {
+          ...v,
+          is_group: false,
+          group_count: 1
+        };
+      }
+      return {
+        ...v,
+        is_group: true,
+        group_count: siblings.length,
+        group_videos: siblings
+      };
+    });
+  } catch (err) {
+    console.warn("[ALBUM SIBLINGS ATTACH NOTICE]", err.message);
+    return mappedVideos;
+  }
+};
+
+/* =====================
    HELPER: Author Diversity Interleaving (X-style recommendation)
    Prevents author clustering in timelines (max consecutive items from same creator)
 ===================== */
@@ -2551,30 +2620,9 @@ app.get("/api/videos", async (req, res) => {
       `;
 
       const fRes = await pool.query(followingQuery, fParams);
-      const albumGroupIds = [...new Set(
-        fRes.rows
-          .filter((r) => r.repost_actor_id && r.media_group_id && r.media_group_id !== "none")
-          .map((r) => String(r.media_group_id))
-      )];
-      if (albumGroupIds.length > 0) {
-        const gcRes = await pool.query(
-          `SELECT media_group_id, COUNT(*)::int AS cnt
-           FROM videos
-           WHERE media_group_id = ANY($1::TEXT[])
-             AND (status = 'ready' OR status IS NULL)
-             AND (status != 'flagged' AND status != 'deleted')
-           GROUP BY media_group_id`,
-          [albumGroupIds]
-        );
-        const gcMap = new Map(gcRes.rows.map((r) => [String(r.media_group_id), Number(r.cnt || 1)]));
-        fRes.rows.forEach((r) => {
-          if (r.repost_actor_id && r.media_group_id && gcMap.has(String(r.media_group_id))) {
-            r.group_count = gcMap.get(String(r.media_group_id));
-          }
-        });
-      }
       const rawFollowed = interleaveByAuthor(fRes.rows, 2).map((v) => mapVideoToResponse(v, apiBaseUrl));
-      const enriched = await attachWatchStateToVideos(pool, viewer, rawFollowed);
+      const followedWithAlbums = await attachAlbumSiblingsToVideos(rawFollowed, apiBaseUrl);
+      const enriched = await attachWatchStateToVideos(pool, viewer, followedWithAlbums);
 
       return res.json({
         page,
@@ -2603,6 +2651,7 @@ app.get("/api/videos", async (req, res) => {
         apiBaseUrl,
         mapVideoToResponse,
         interleaveByAuthor,
+        attachAlbumSiblings: (slice) => attachAlbumSiblingsToVideos(slice, apiBaseUrl),
         VIDEO_SAFE_SQL
       });
 
@@ -2886,11 +2935,11 @@ app.get("/api/videos", async (req, res) => {
     ]);
 
     const rawVideos = isRandom ? interleaveByAuthor(videosRes.rows, 2) : videosRes.rows;
-    const mappedVideos = await attachWatchStateToVideos(
-      pool,
-      viewer,
-      rawVideos.map(v => mapVideoToResponse(v, apiBaseUrl))
+    const withAlbums = await attachAlbumSiblingsToVideos(
+      rawVideos.map(v => mapVideoToResponse(v, apiBaseUrl)),
+      apiBaseUrl
     );
+    const mappedVideos = await attachWatchStateToVideos(pool, viewer, withAlbums);
 
     res.json({
       page,
@@ -3004,6 +3053,7 @@ app.get("/api/community/videos", async (req, res) => {
     if (!q && videos.length > 2) {
       videos = interleaveByAuthor(videos, 2);
     }
+    videos = await attachAlbumSiblingsToVideos(videos, apiBaseUrl);
     videos = await attachWatchStateToVideos(pool, viewer, videos);
     const hasMore = offset + videosRes.rows.length < total;
 
@@ -3033,18 +3083,18 @@ app.get("/api/group", async (req, res) => {
     
     const query = `
       SELECT v.*, 
-        COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-        COALESCE(au.username, u.username, 'creator') as uploader_handle,
-        COALESCE(au.avatar_url, '') as avatar_url,
-        COALESCE(au.subscription_price, 0) as subscription_price
+        COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+        COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+        COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+        COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
+        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM videos v 
       LEFT JOIN users u ON v.uploader_id = u.user_id 
-      LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
+      LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+      LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
       WHERE v.media_group_id = $1 
-        AND (v.status = 'ready' OR v.status IS NULL)
-        AND (v.status != 'flagged' AND v.status != 'deleted')
-        AND (v.flags_count < 5 OR v.flags_count IS NULL) 
-      ORDER BY v.created_at ASC
+        AND ${VIDEO_SAFE_SQL}
+      ORDER BY v.created_at ASC, v.id ASC
     `;
     const { rows } = await pool.query(query, [media_group_id]);
     const apiBaseUrl = process.env.API_BASE_URL;
@@ -3221,12 +3271,12 @@ app.get("/api/search", async (req, res) => {
       tokens.forEach(tok => {
         videoParams.push(`%${tok}%`);
         const idx = videoParams.length;
-        videoTokenConditions.push(`CONCAT_WS(' ', v.caption, v.search_phrase, v.seo_description, v.category, au.username, au.display_name, u.username) ILIKE $${idx}`);
+        videoTokenConditions.push(`CONCAT_WS(' ', v.caption, v.search_phrase, v.seo_description, v.category, COALESCE(au_id.username, au_tg.username), COALESCE(au_id.display_name, au_tg.display_name), u.username) ILIKE $${idx}`);
       });
 
       const videoMatchCondition = videoTokenConditions.length > 0
         ? `(${videoTokenConditions.join(" AND ")})`
-        : `CONCAT_WS(' ', v.caption, v.search_phrase, v.seo_description, v.category, au.username, au.display_name, u.username) ILIKE $1`;
+        : `CONCAT_WS(' ', v.caption, v.search_phrase, v.seo_description, v.category, COALESCE(au_id.username, au_tg.username), COALESCE(au_id.display_name, au_tg.display_name), u.username) ILIKE $1`;
 
       const negSql = buildNegativeFeedbackClause(viewer, videoParams, "v");
       const vLimitIdx = videoParams.length + 1;
@@ -3234,35 +3284,60 @@ app.get("/api/search", async (req, res) => {
       videoParams.push(limit, offset);
 
       const searchQuery = `
-        SELECT v.*, 
-          COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
-          COALESCE(au.username, u.username, 'creator') as uploader_handle,
-          COALESCE(au.avatar_url, '') as avatar_url,
-          COALESCE(au.subscription_price, 0) as subscription_price
-        FROM videos v 
+        WITH MatchedVideos AS (
+          SELECT
+            v.id,
+            CASE 
+              WHEN v.caption ILIKE $1 THEN 1
+              WHEN v.search_phrase ILIKE $1 THEN 2
+              WHEN CONCAT_WS(' ', v.caption, v.search_phrase) ILIKE $1 THEN 3
+              ELSE 4
+            END AS rank_score,
+            v.views,
+            v.created_at,
+            ROW_NUMBER() OVER(
+              PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+              ORDER BY v.created_at ASC, v.id ASC
+            ) AS rn,
+            COUNT(*) OVER(
+              PARTITION BY CASE WHEN v.media_group_id IS NOT NULL AND v.media_group_id != 'none' THEN v.media_group_id ELSE v.message_id END
+            ) AS group_count
+          FROM videos v 
+          LEFT JOIN users u ON v.uploader_id = u.user_id 
+          LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+          LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+          WHERE ${communityCondition}
+            AND (${videoMatchCondition})
+            ${negSql}
+        ),
+        PagedSearch AS (
+          SELECT id, group_count, rank_score, views, created_at
+          FROM MatchedVideos
+          WHERE rn = 1
+          ORDER BY rank_score ASC, views DESC, created_at DESC
+          LIMIT $${vLimitIdx} OFFSET $${vOffsetIdx}
+        )
+        SELECT v.*,
+          p.group_count,
+          COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') as uploader_name,
+          COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
+          COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
+          COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
+          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+        FROM PagedSearch p
+        JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id 
-        LEFT JOIN app_users au ON (v.uploader_id = au.id OR v.uploader_id = au.telegram_user_id)
-        WHERE ${communityCondition}
-          AND (${videoMatchCondition})
-          ${negSql}
-        ORDER BY 
-          CASE 
-            WHEN v.caption ILIKE $1 THEN 1
-            WHEN v.search_phrase ILIKE $1 THEN 2
-            WHEN CONCAT_WS(' ', v.caption, v.search_phrase) ILIKE $1 THEN 3
-            ELSE 4
-          END,
-          v.views DESC,
-          v.created_at DESC 
-        LIMIT $${vLimitIdx} OFFSET $${vOffsetIdx}
+        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+        ORDER BY p.rank_score ASC, p.views DESC, p.created_at DESC
       `;
       
       const { rows } = await pool.query(searchQuery, videoParams);
-      formattedVideos = await attachWatchStateToVideos(
-        pool,
-        viewer,
-        rows.map(v => mapVideoToResponse(v, apiBaseUrl))
+      const searchWithAlbums = await attachAlbumSiblingsToVideos(
+        rows.map(v => mapVideoToResponse(v, apiBaseUrl)),
+        apiBaseUrl
       );
+      formattedVideos = await attachWatchStateToVideos(pool, viewer, searchWithAlbums);
     }
 
     if (type === "creators") {

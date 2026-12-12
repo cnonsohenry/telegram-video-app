@@ -690,13 +690,16 @@ export default function Explore({
       subTabScrollRef.current[activeSubTabRef.current] = curY;
     }
     if (typeof window !== "undefined") {
-      window.__activeVideoPlaylist = searchQuery.trim()
-        ? searchFeed
-        : activeTab === "following"
-          ? followingFeed
-          : activeTab === "community"
-            ? communityFeed
-            : forYouFeed;
+      window.__activeVideoPlaylist =
+        Array.isArray(video?._albumPlaylist) && video._albumPlaylist.length > 1
+          ? video._albumPlaylist
+          : searchQuery.trim()
+            ? searchFeed
+            : activeTab === "following"
+              ? followingFeed
+              : activeTab === "community"
+                ? communityFeed
+                : forYouFeed;
     }
     if (searchQuery.trim() && video?.message_id) {
       trackEvent("search_result_click", {

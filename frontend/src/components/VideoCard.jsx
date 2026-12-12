@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo } from "react";
-import { Play, Copy, Lock } from 'lucide-react';
+import { Play, Layers, Lock } from 'lucide-react';
 
 import { APP_CONFIG } from "../config";
 import { renderClickableCaption } from "./ClickableCaption";
@@ -280,6 +280,11 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
 
   const videoKey = `${video.chat_id || ""}:${video.message_id || video.id || ""}`;
   const isPremiumCard = Boolean(video.category === "premium" || video.is_premium);
+  const albumClipCount = Math.max(
+    1,
+    Number(video.group_count || (Array.isArray(video.group_videos) ? video.group_videos.length : 1) || 1)
+  );
+  const isAlbumCard = Boolean(video.is_group && albumClipCount > 1);
   const [unlockTick, setUnlockTick] = useState(0);
   const isPremiumUnlocked = !isPremiumCard || Boolean(unlockTick >= 0 && isUserSubscribedToCreator(null, video));
   const unlockStars = isPremiumCard && !isPremiumUnlocked ? getPremiumVideoUnlockStars(video) : 0;
@@ -585,6 +590,22 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
         color: "inherit"        
       }}
     >
+      {isAlbumCard && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: "-4px",
+            left: "8px",
+            right: "8px",
+            height: "4px",
+            borderRadius: "6px 6px 0 0",
+            background: "rgba(255, 255, 255, 0.16)",
+            pointerEvents: "none",
+            zIndex: 1
+          }}
+        />
+      )}
       <div
         ref={frameRef}
         className="nhm-atelier-frame"
@@ -740,20 +761,34 @@ function VideoCard({ video, onOpen, showDetails = true, priority = false, isAnyM
           background: "linear-gradient(180deg, transparent 62%, rgba(9, 9, 11, 0.52) 100%)"
         }} />
         
-        {video.is_group && (
-          <div style={{
-            position: "absolute",
-            top: "10px",
-            right: "10px",
-            background: "rgba(9, 9, 11, 0.68)",
-            padding: "6px",
-            borderRadius: "8px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 11
-          }}>
-            <Copy size={16} color="#d4d4d8" />
+        {isAlbumCard && (
+          <div
+            data-videocard-album-badge="true"
+            style={{
+              position: "absolute",
+              top: "8px",
+              right: "8px",
+              background: "rgba(9, 9, 11, 0.78)",
+              backdropFilter: "blur(6px)",
+              WebkitBackdropFilter: "blur(6px)",
+              border: "1px solid rgba(255, 255, 255, 0.14)",
+              padding: "4px 8px",
+              borderRadius: "9999px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              color: "#f4f4f5",
+              fontSize: "10.5px",
+              fontWeight: "700",
+              fontVariantNumeric: "tabular-nums",
+              lineHeight: 1,
+              zIndex: 11,
+              pointerEvents: "none",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.35)"
+            }}
+          >
+            <Layers size={11} strokeWidth={2.2} color="#f4f4f5" />
+            <span>{albumClipCount}</span>
           </div>
         )}
 
@@ -888,6 +923,12 @@ export default React.memo(VideoCard, (prevProps, nextProps) => {
   return (
     prevProps.video.id === nextProps.video.id &&
     prevProps.video.message_id === nextProps.video.message_id &&
+    prevProps.video.media_group_id === nextProps.video.media_group_id &&
+    prevProps.video.is_group === nextProps.video.is_group &&
+    prevProps.video.group_count === nextProps.video.group_count &&
+    prevProps.video.is_premium === nextProps.video.is_premium &&
+    prevProps.video.category === nextProps.video.category &&
+    prevProps.video.caption === nextProps.video.caption &&
     prevProps.video.views === nextProps.video.views &&
     prevProps.video.likes === nextProps.video.likes &&
     prevProps.priority === nextProps.priority &&

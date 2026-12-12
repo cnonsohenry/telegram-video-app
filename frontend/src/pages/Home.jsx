@@ -1,9 +1,12 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
-import { ArrowLeft, ChevronsDown } from "lucide-react";
+import { ArrowLeft, ChevronsDown, Layers } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import DesktopRightSidebar from "../components/DesktopRightSidebar";
 import VideoCard from "../components/VideoCard";
-import PullToRefresh from "../components/PullToRefresh"; 
+import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
+import PullToRefresh from "../components/PullToRefresh";
+import { getPostDisplayName } from "../utils/date";
+import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { useVideos } from "../hooks/useVideos";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { expandApp } from "../utils/telegram";
@@ -748,17 +751,29 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
       scrollPositionRef.current = getScrollY();
 
       try {
-        const res = await fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`, {
-          headers: getAuthAndViewerHeaders()
-        });
-        const groupVideos = await res.json();
-        
+        let groupVideos =
+          Array.isArray(video.group_videos) && video.group_videos.length > 1
+            ? video.group_videos
+            : null;
+        if (!groupVideos) {
+          const res = await fetch(
+            `${APP_CONFIG.apiUrl}/api/group?media_group_id=${encodeURIComponent(video.media_group_id)}`,
+            { headers: getAuthAndViewerHeaders() }
+          );
+          groupVideos = res.ok ? await res.json() : [];
+        }
+
         const cleanGroupVideos = Array.isArray(groupVideos)
           ? groupVideos.map(v => ({ ...v, is_group: false, group_count: 1 }))
           : [];
 
         const groupData = {
           title: video.caption || "Collection",
+          creatorName: getPostDisplayName(video),
+          creatorHandle: video.uploader_handle || video.uploader_name || "",
+          avatarUrl: video.avatar_url || "",
+          uploaderId: video.uploader_id || null,
+          isVerified: Boolean(video.is_verified),
           videos: cleanGroupVideos
         };
         setActiveGroup(groupData);
@@ -1208,11 +1223,76 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                  
                  {activeGroup && (
                    <div style={groupHeaderStyle}>
-                     <button onClick={handleCloseGroup} style={backButtonStyle}>
-                       <ArrowLeft size={24} strokeWidth={2.6} color="#f4f4f5" />
-                       <span>Back to {currentCategory.toUpperCase()}</span>
-                     </button>
-                     <span style={groupTitleStyle}>{activeGroup.videos.length} clips in collection</span>
+                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: "12px" }}>
+                       <button onClick={handleCloseGroup} style={backButtonStyle}>
+                         <ArrowLeft size={22} strokeWidth={2.4} color="#f4f4f5" />
+                         <span>Back to {currentCategory.toUpperCase()}</span>
+                       </button>
+                       <span style={groupTitleStyle}>
+                         <Layers size={12} color="#d4d4d8" />
+                         <span>{activeGroup.videos.length} clips</span>
+                       </span>
+                     </div>
+                     {(activeGroup.creatorHandle || activeGroup.title) && (
+                       <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%", marginTop: "4px", minWidth: 0 }}>
+                         {activeGroup.creatorHandle && (
+                           <button
+                             type="button"
+                             onClick={() => {
+                               if (onCreatorClick) onCreatorClick(activeGroup.creatorHandle);
+                               else window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: activeGroup.creatorHandle }));
+                             }}
+                             style={{
+                               display: "flex",
+                               alignItems: "center",
+                               gap: "10px",
+                               background: "none",
+                               border: "none",
+                               padding: "2px 0",
+                               cursor: "pointer",
+                               color: "#f4f4f5",
+                               maxWidth: "100%",
+                               minWidth: 0,
+                               textAlign: "left"
+                             }}
+                           >
+                             <img
+                               src={resolveAvatar(activeGroup.avatarUrl, activeGroup.creatorName, activeGroup.uploaderId || activeGroup.creatorHandle)}
+                               alt=""
+                               loading="eager"
+                               onError={(e) => handleAvatarError(e, activeGroup.creatorName, activeGroup.uploaderId || activeGroup.creatorHandle)}
+                               style={{
+                                 width: "32px",
+                                 height: "32px",
+                                 minWidth: "32px",
+                                 minHeight: "32px",
+                                 flexShrink: 0,
+                                 borderRadius: "50%",
+                                 objectFit: "cover",
+                                 background: "#27272a",
+                                 border: "1px solid rgba(255,255,255,0.14)"
+                               }}
+                             />
+                             <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+                               <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+                                 <span style={{ fontSize: "13.5px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                   {activeGroup.creatorName || activeGroup.creatorHandle}
+                                 </span>
+                                 {activeGroup.isVerified && <TwitterVerifiedBadge size={13} style={{ flexShrink: 0 }} />}
+                               </div>
+                               <span style={{ fontSize: "12px", color: "#9ca3af", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                 @{String(activeGroup.creatorHandle).replace(/^@/, "")}
+                               </span>
+                             </div>
+                           </button>
+                         )}
+                         {activeGroup.title && activeGroup.title !== "Collection" && (
+                           <span style={{ fontSize: "13px", color: "#a1a1aa", lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>
+                             {activeGroup.title}
+                           </span>
+                         )}
+                       </div>
+                     )}
                    </div>
                  )}
 
@@ -1404,9 +1484,9 @@ const showMoreButtonStyle = {
   width: "100%", 
   transition: "border-color 0.2s ease, background-color 0.2s ease" 
 };
-const groupHeaderStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 0 15px 0", marginBottom: "15px", borderBottom: "1px solid rgba(255,255,255,0.1)" };
-const backButtonStyle = { display: "inline-flex", alignItems: "center", gap: "8px", background: "none", border: "none", color: "#d4d4d8", fontSize: "15px", fontWeight: "600", cursor: "pointer", padding: "8px 12px 8px 4px", minHeight: "44px", borderRadius: "9999px", WebkitTapHighlightColor: "transparent" };
-const groupTitleStyle = { fontSize: "13px", color: "#8e8e8e", fontWeight: "500" };
+const groupHeaderStyle = { display: "flex", flexDirection: "column", padding: "0 0 14px 0", marginBottom: "16px", borderBottom: "1px solid rgba(255,255,255,0.08)" };
+const backButtonStyle = { display: "inline-flex", alignItems: "center", gap: "8px", background: "none", border: "none", color: "#f4f4f5", fontSize: "14.5px", fontWeight: "700", cursor: "pointer", padding: "8px 12px 8px 0", minHeight: "48px", minWidth: "48px", borderRadius: "9999px", WebkitTapHighlightColor: "transparent" };
+const groupTitleStyle = { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#e4e4e7", fontWeight: "600", background: "#18181b", border: "1px solid rgba(255,255,255,0.08)", padding: "5px 10px", borderRadius: "9999px", fontVariantNumeric: "tabular-nums" };
 const seoFooterStyle = { padding: "20px 25px", fontSize: "12px", color: "#666", textAlign: "center", lineHeight: "1.6", maxWidth: "800px", margin: "20px auto 0", borderTop: "1px solid rgba(255,255,255,0.05)" };
 
 const ExoClickWidget = () => {

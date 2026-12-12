@@ -1337,7 +1337,11 @@ export default function CreatorProfileModal({
     });
 
     if (typeof window !== "undefined") {
-      window.__activeVideoPlaylist = (activeGroup ? activeGroup.videos : displayedVideos).map(item => ({
+      const basePlaylist =
+        Array.isArray(vData?._albumPlaylist) && vData._albumPlaylist.length > 1
+          ? vData._albumPlaylist
+          : (activeGroup ? activeGroup.videos : displayedVideos);
+      window.__activeVideoPlaylist = basePlaylist.map(item => ({
         ...item,
         uploader_handle: item.reposted_by ? (item.uploader_handle || creatorData?.username || creatorUsername) : (creatorData?.username || creatorUsername),
         subscription_price: creatorPrice,

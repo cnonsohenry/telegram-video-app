@@ -484,13 +484,25 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
     if (viewer.userId) {
       for (const v of videos) {
         const isPrem = String(v.category || "").toLowerCase().trim() === "premium" || Boolean(v.is_premium);
-        if (!isPrem) continue;
-        if (v.message_id) premiumMsgIds.push(String(v.message_id));
-        if (v.media_group_id && v.media_group_id !== "none") {
-          premiumGroupSet.add(String(v.media_group_id));
+        if (isPrem) {
+          if (v.message_id) premiumMsgIds.push(String(v.message_id));
+          if (v.media_group_id && v.media_group_id !== "none") {
+            premiumGroupSet.add(String(v.media_group_id));
+          }
+        }
+        if (Array.isArray(v.group_videos)) {
+          for (const sib of v.group_videos) {
+            const sibPrem = String(sib.category || "").toLowerCase().trim() === "premium" || Boolean(sib.is_premium);
+            if (!sibPrem) continue;
+            if (sib.message_id) premiumMsgIds.push(String(sib.message_id));
+            if (sib.media_group_id && sib.media_group_id !== "none") {
+              premiumGroupSet.add(String(sib.media_group_id));
+            }
+          }
         }
       }
     }
+    const uniquePremiumMsgIds = Array.from(new Set(premiumMsgIds));
     const premiumGroupIds = Array.from(premiumGroupSet);
 
     const [r, likedRes, savedRes, repostedRes, unlockedRes] = await Promise.all([
@@ -510,7 +522,7 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
       viewer.userId
         ? pool.query("SELECT message_id FROM reposts WHERE user_id = $1 AND message_id = ANY($2::TEXT[])", [viewer.userId, msgIds]).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] }),
-      viewer.userId && (premiumMsgIds.length > 0 || premiumGroupIds.length > 0)
+      viewer.userId && (uniquePremiumMsgIds.length > 0 || premiumGroupIds.length > 0)
         ? pool.query(
             `SELECT message_id, media_group_id FROM premium_video_unlocks
              WHERE user_id = $1
@@ -518,7 +530,7 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
                  (cardinality($2::TEXT[]) > 0 AND message_id = ANY($2::TEXT[]))
                  OR (cardinality($3::TEXT[]) > 0 AND media_group_id = ANY($3::TEXT[]))
                )`,
-            [viewer.userId, premiumMsgIds, premiumGroupIds]
+            [viewer.userId, uniquePremiumMsgIds, premiumGroupIds]
           ).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] })
     ]);
@@ -557,6 +569,16 @@ export async function attachWatchStateToVideos(pool, viewer, videos) {
         if (unlockedMsgSet.has(msgKey) || (groupKey && unlockedGroupSet.has(groupKey))) {
           next.is_unlocked = true;
         }
+        if (Array.isArray(next.group_videos) && next.group_videos.length > 0) {
+          next.group_videos = next.group_videos.map((sib) => {
+            const sibMsgKey = String(sib.message_id || "");
+            const sibGroupKey = sib.media_group_id && sib.media_group_id !== "none" ? String(sib.media_group_id) : groupKey;
+            if (unlockedMsgSet.has(sibMsgKey) || (sibGroupKey && unlockedGroupSet.has(sibGroupKey))) {
+              return { ...sib, is_unlocked: true };
+            }
+            return sib;
+          });
+        }
       }
       return next;
     });
@@ -577,6 +599,7 @@ export async function getPersonalizedForYouVideos(
     apiBaseUrl,
     mapVideoToResponse,
     interleaveByAuthor,
+    attachAlbumSiblings = null,
     VIDEO_SAFE_SQL
   }
 ) {
@@ -584,11 +607,12 @@ export async function getPersonalizedForYouVideos(
   const cacheKey = `${viewer?.viewerKey || "anon"}:${seed}:${category || "all"}:${isCommunity ? 1 : 0}`;
   const cached = forYouRankCache.get(cacheKey);
   if (cached && Date.now() - cached.createdAt < FOR_YOU_CACHE_TTL_MS) {
-    const slice = cached.items.slice(offset, offset + limit);
+    const rawSlice = cached.items.slice(offset, offset + limit);
+    const sliceWithAlbums = attachAlbumSiblings ? await attachAlbumSiblings(rawSlice) : rawSlice;
     return {
-      videos: await attachWatchStateToVideos(pool, viewer, slice),
+      videos: await attachWatchStateToVideos(pool, viewer, sliceWithAlbums),
       total: cached.items.length,
-      hasMore: offset + slice.length < cached.items.length
+      hasMore: offset + rawSlice.length < cached.items.length
     };
   }
 
@@ -866,8 +890,9 @@ export async function getPersonalizedForYouVideos(
   forYouRankCache.set(cacheKey, { createdAt: Date.now(), items: mappedAll });
 
   const slice = mappedAll.slice(offset, offset + limit);
+  const sliceWithAlbums = attachAlbumSiblings ? await attachAlbumSiblings(slice) : slice;
   return {
-    videos: await attachWatchStateToVideos(pool, viewer, slice),
+    videos: await attachWatchStateToVideos(pool, viewer, sliceWithAlbums),
     total: mappedAll.length,
     hasMore: offset + slice.length < mappedAll.length
   };

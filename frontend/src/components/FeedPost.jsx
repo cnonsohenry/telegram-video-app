@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { 
   Heart, MessageCircle, Eye, Play, Lock, 
   ChevronLeft, ChevronRight, MoreVertical, Bookmark, Repeat2, Volume2, VolumeOff 
@@ -370,34 +370,38 @@ const vipUnlockedBadgeStyle = {
 const albumWrapperStyle = {
   position: "relative",
   width: "100%",
-  margin: "0 0 2px 0"
+  margin: "2px 0 4px 0"
 };
 
 const albumRowTrackStyle = {
   display: "flex",
   flexDirection: "row",
-  gap: "12px",
+  gap: "10px",
   overflowX: "auto",
   overflowY: "hidden",
-  scrollSnapType: "x proximity",
+  scrollSnapType: "x mandatory",
   overscrollBehaviorX: "contain",
   touchAction: "pan-x pan-y",
   WebkitOverflowScrolling: "touch",
   scrollbarWidth: "none",
   msOverflowStyle: "none",
-  padding: "4px 0 6px 0",
-  width: "100%"
+  padding: "2px 0 4px 0",
+  width: "100%",
+  boxSizing: "border-box"
 };
 
 const albumVideoCardStyle = {
-  flex: "0 0 min(260px, 80%)",
-  width: "min(260px, 80%)",
-  height: "360px",
-  borderRadius: "14px 14px 0 0",
+  flex: "0 0 min(272px, 82%)",
+  width: "min(272px, 82%)",
+  aspectRatio: "4 / 5",
+  maxHeight: "380px",
+  minHeight: "260px",
+  borderRadius: "14px",
   overflow: "hidden",
   position: "relative",
   background: "#09090b",
-  border: "none",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  boxSizing: "border-box",
   boxShadow: "0 6px 20px rgba(0, 0, 0, 0.42)",
   scrollSnapAlign: "start",
   scrollSnapStop: "normal",
@@ -552,43 +556,46 @@ function FeedPost({
   // Track vertical vs landscape orientation. Default to true (portrait card).
   const [isPortrait, setIsPortrait] = useState(true);
 
-  const thumbSrc = React.useMemo(() => {
-    let url = video.thumbnail_url;
-    if (!url && video.chat_id && video.message_id) {
-      if (video.chat_id === "internal") {
-        url = `https://bucket.naijahomemade.com/thumbs/internal_${video.message_id}.jpg`;
+  const resolveVideoThumbUrl = useCallback((target) => {
+    if (!target) return "/assets/default-thumbnail.jpg";
+    let url = target.thumbnail_url;
+    if (!url && target.chat_id && target.message_id) {
+      if (target.chat_id === "internal") {
+        url = `https://bucket.naijahomemade.com/thumbs/internal_${target.message_id}.jpg`;
       } else {
-        url = `/api/thumbnail?chat_id=${video.chat_id}&message_id=${video.message_id}`;
+        url = `/api/thumbnail?chat_id=${target.chat_id}&message_id=${target.message_id}`;
       }
     }
-    if (!url) return '/assets/default-thumbnail.jpg';
-    if (url.includes('chat_id=internal') && url.includes('message_id=')) {
+    if (!url) return "/assets/default-thumbnail.jpg";
+    if (url.includes("chat_id=internal") && url.includes("message_id=")) {
       const match = url.match(/message_id=([^&]+)/);
       if (match && match[1]) {
         return `https://bucket.naijahomemade.com/thumbs/internal_${match[1]}.jpg`;
       }
     }
-    if (url.includes('/api/thumb?')) {
-      url = url.replace('/api/thumb?', '/api/thumbnail?');
+    if (url.includes("/api/thumb?")) {
+      url = url.replace("/api/thumb?", "/api/thumbnail?");
     }
-    if (url.startsWith('/')) {
+    if (url.startsWith("/")) {
       url = `${APP_CONFIG.apiUrl}${url}`;
     }
     return url;
-  }, [video.thumbnail_url, video.chat_id, video.message_id]);
+  }, []);
+
+  const thumbSrc = React.useMemo(
+    () => resolveVideoThumbUrl(video),
+    [resolveVideoThumbUrl, video.thumbnail_url, video.chat_id, video.message_id]
+  );
 
   const [thumbOverrideSrc, setThumbOverrideSrc] = useState(null);
   const [imgError, setImgError] = useState(false);
   const [albumThumbOverrides, setAlbumThumbOverrides] = useState({});
   const [albumThumbErrors, setAlbumThumbErrors] = useState({});
+  const [albumSlidesLoaded, setAlbumSlidesLoaded] = useState({});
   const thumbImgRef = useRef(null);
   const activeThumbSrc = thumbOverrideSrc || thumbSrc;
 
   const [imgLoaded, setImgLoaded] = useState(() => Boolean(activeThumbSrc && loadedThumbnailsCache.has(activeThumbSrc)));
-  const [albumSlideLoaded, setAlbumSlideLoaded] = useState(() => {
-    const firstAlbumThumb = Array.isArray(video.group_videos) && video.group_videos[0]?.thumbnail_url;
-    return Boolean(firstAlbumThumb && loadedThumbnailsCache.has(firstAlbumThumb));
-  });
 
   useEffect(() => {
     setThumbOverrideSrc(null);
@@ -599,7 +606,8 @@ function FeedPost({
   useEffect(() => {
     setAlbumThumbOverrides({});
     setAlbumThumbErrors({});
-  }, [video.message_id]);
+    setAlbumSlidesLoaded({});
+  }, [video.message_id, video.media_group_id]);
 
   useEffect(() => {
     const imgEl = thumbImgRef.current;
@@ -653,21 +661,61 @@ function FeedPost({
     return () => window.removeEventListener("videoRepostChanged", handleRepostSync);
   }, [video.message_id]);
 
-  const isPremium = video.category === "premium" || video.is_premium === true;
-  const [localUnlocked, setLocalUnlocked] = useState(false);
+  const isAlbum = Boolean(video.is_group || (Array.isArray(video.group_videos) && video.group_videos.length > 1));
+  const [albumVideos, setAlbumVideos] = useState(() =>
+    Array.isArray(video.group_videos) && video.group_videos.length > 0
+      ? video.group_videos
+      : (isAlbum ? [video] : [])
+  );
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [carouselMetrics, setCarouselMetrics] = useState({ canLeft: false, canRight: false, hasOverflow: false, trackWidth: 0 });
+  const carouselRef = useRef(null);
 
   useEffect(() => {
-    if (!isPremium) return;
+    if (Array.isArray(video.group_videos) && video.group_videos.length > 0) {
+      setAlbumVideos(video.group_videos);
+    } else if (isAlbum) {
+      setAlbumVideos([video]);
+    } else {
+      setAlbumVideos([]);
+    }
+    setActiveSlide(0);
+  }, [video.message_id, video.media_group_id, video.group_videos, isAlbum]);
+
+  const isAlbumRendered = Boolean(isAlbum && albumVideos.length > 1);
+  const isDesktopTwoUpAlbum = Boolean(isAlbumRendered && albumVideos.length === 2 && carouselMetrics.trackWidth >= 440);
+
+  const isPremium = video.category === "premium" || video.is_premium === true;
+  const [localUnlocked, setLocalUnlocked] = useState(false);
+  const [unlockedSlideIds, setUnlockedSlideIds] = useState(() => new Set());
+
+  const hasAnyPremiumSlide = useMemo(() => {
+    if (isPremium) return true;
+    return albumVideos.some((item) => item?.category === "premium" || item?.is_premium === true);
+  }, [isPremium, albumVideos]);
+
+  useEffect(() => {
+    if (!hasAnyPremiumSlide) return;
     const onUnlockOrRefresh = (e) => {
       const d = e?.detail;
       if (
         e.type === "refreshUser" ||
         !d?.message_id ||
         String(d.message_id) === String(video.message_id) ||
-        (video.media_group_id && d.media_group_id === video.media_group_id)
+        (video.media_group_id && video.media_group_id !== "none" && d.media_group_id === video.media_group_id) ||
+        albumVideos.some((it) => String(it?.message_id) === String(d?.message_id))
       ) {
-        if (d?.message_id && String(d.message_id) === String(video.message_id)) {
+        if (
+          (d?.message_id && String(d.message_id) === String(video.message_id)) ||
+          (video.media_group_id && video.media_group_id !== "none" && d?.media_group_id === video.media_group_id)
+        ) {
           setLocalUnlocked(true);
+        } else if (d?.message_id) {
+          setUnlockedSlideIds((prev) => {
+            const next = new Set(prev);
+            next.add(String(d.message_id));
+            return next;
+          });
         } else {
           setLocalUnlocked((prev) => prev || isUserSubscribedToCreator(user, video));
         }
@@ -679,11 +727,32 @@ function FeedPost({
       window.removeEventListener("videoUnlocked", onUnlockOrRefresh);
       window.removeEventListener("refreshUser", onUnlockOrRefresh);
     };
-  }, [isPremium, video, user]);
+  }, [hasAnyPremiumSlide, video, albumVideos, user]);
 
-  const isUnlocked = !isPremium || localUnlocked || isUserSubscribedToCreator(user, video);
+  const getSlideLockState = useCallback((item) => {
+    const target = item || video;
+    const itemIsPremium = target.category === "premium" || target.is_premium === true;
+    const itemIsUnlocked =
+      !itemIsPremium ||
+      localUnlocked ||
+      Boolean(target.is_unlocked) ||
+      unlockedSlideIds.has(String(target.message_id || "")) ||
+      isUserSubscribedToCreator(user, target);
+    const itemUnlockStars = itemIsPremium ? getPremiumVideoUnlockStars(target) : 0;
+    return { itemIsPremium, itemIsUnlocked, itemUnlockStars };
+  }, [video, localUnlocked, unlockedSlideIds, user]);
+
+  const isUnlocked = !isPremium || localUnlocked || Boolean(video.is_unlocked) || isUserSubscribedToCreator(user, video);
+  const firstLockedAlbumItem = useMemo(() => {
+    if (!isAlbumRendered) return null;
+    return albumVideos.find((item) => !getSlideLockState(item).itemIsUnlocked) || null;
+  }, [isAlbumRendered, albumVideos, getSlideLockState]);
+  const activeTargetItem = isAlbumRendered ? (albumVideos[activeSlide] || albumVideos[0] || video) : video;
+  const activeSlideUnlocked = isAlbumRendered ? getSlideLockState(activeTargetItem).itemIsUnlocked : isUnlocked;
   const creatorHandle = getVideoCreatorHandle(video);
-  const unlockStars = isPremium ? getPremiumVideoUnlockStars(video) : 0;
+  const unlockStars = isPremium
+    ? getPremiumVideoUnlockStars(video)
+    : (firstLockedAlbumItem ? getPremiumVideoUnlockStars(firstLockedAlbumItem) : 0);
   const unlockUsdText = unlockStars > 0 ? starsToUsd(unlockStars) : "";
   const creatorSubPrice = Math.max(0, Math.round(Number(video.subscription_price || 0)));
 
@@ -692,10 +761,26 @@ function FeedPost({
     openPremiumUnlockModal({
       video: targetVideo,
       onUnlocked: (unlockedVid) => {
-        setLocalUnlocked(true);
+        if (targetVideo?.media_group_id && targetVideo.media_group_id !== "none") {
+          setLocalUnlocked(true);
+        } else if (targetVideo?.message_id) {
+          setUnlockedSlideIds((prev) => {
+            const next = new Set(prev);
+            next.add(String(targetVideo.message_id));
+            return next;
+          });
+          if (String(targetVideo.message_id) === String(video.message_id)) {
+            setLocalUnlocked(true);
+          }
+        } else {
+          setLocalUnlocked(true);
+        }
         if (unlockedVid?.video_url) setVideoUrl(unlockedVid.video_url);
         if (onVideoClick) {
-          onVideoClick(unlockedVid, e);
+          onVideoClick(
+            isAlbumRendered ? { ...unlockedVid, _albumPlaylist: albumVideos } : unlockedVid,
+            e
+          );
         }
       },
       onOpenCreator: (uname, opts) => {
@@ -711,16 +796,11 @@ function FeedPost({
       }
     });
   };
-  
-  const isAlbum = Boolean(video.is_group);
-  const [albumVideos, setAlbumVideos] = useState(() => (Array.isArray(video.group_videos) && video.group_videos.length > 0 ? video.group_videos : (isAlbum ? [video] : [])));
-  const [activeSlide, setActiveSlide] = useState(0);
-  const carouselRef = useRef(null);
 
   useEffect(() => {
     if (isAlbum && video.media_group_id && video.media_group_id !== 'none' && albumVideos.length <= 1) {
       let isMounted = true;
-      fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${video.media_group_id}`, {
+      fetch(`${APP_CONFIG.apiUrl}/api/group?media_group_id=${encodeURIComponent(video.media_group_id)}`, {
         headers: getAuthAndViewerHeaders()
       })
         .then(res => res.ok ? res.json() : [])
@@ -755,8 +835,44 @@ function FeedPost({
     };
   }, [video.message_id]);
 
+  const updateCarouselMetrics = useCallback(() => {
+    const track = carouselRef.current;
+    if (!track) return;
+    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+    const hasOverflow = maxScroll > 8;
+    const canLeft = hasOverflow && track.scrollLeft > 8;
+    const canRight = hasOverflow && track.scrollLeft < maxScroll - 8;
+    const trackWidth = track.clientWidth || 0;
+    setCarouselMetrics((prev) =>
+      prev.canLeft === canLeft &&
+      prev.canRight === canRight &&
+      prev.hasOverflow === hasOverflow &&
+      Math.abs(prev.trackWidth - trackWidth) < 2
+        ? prev
+        : { canLeft, canRight, hasOverflow, trackWidth }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!isAlbumRendered) return;
+    const track = carouselRef.current;
+    if (!track) return;
+    updateCarouselMetrics();
+    const raf = requestAnimationFrame(updateCarouselMetrics);
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateCarouselMetrics);
+      ro.observe(track);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      if (ro) ro.disconnect();
+    };
+  }, [isAlbumRendered, albumVideos.length, updateCarouselMetrics]);
+
   const handleCarouselScroll = (e) => {
     const track = e.currentTarget;
+    updateCarouselMetrics();
     if (track && track.children) {
       const scrollLeft = track.scrollLeft;
       let closestIdx = 0;
@@ -804,7 +920,7 @@ function FeedPost({
   const isAnyModalOpenRef = useRef(isAnyModalOpen);
   const isEligibleRef = useRef(false);
 
-  isEligibleRef.current = Boolean(shouldAutoplayFeed && isUnlocked && !isAnyModalOpen);
+  isEligibleRef.current = Boolean(shouldAutoplayFeed && activeSlideUnlocked && !isAnyModalOpen);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -825,27 +941,32 @@ function FeedPost({
 
   useEffect(() => {
     scheduleFeedPlayEval(true);
-  }, [shouldAutoplayFeed, isUnlocked, isAnyModalOpen]);
+  }, [shouldAutoplayFeed, activeSlideUnlocked, isAnyModalOpen, isAlbumRendered, activeSlide]);
 
-  const thumbnailReady = isAlbum ? albumSlideLoaded : (!thumbSrc || imgLoaded);
+  const activeAlbumThumbUrl = isAlbumRendered
+    ? (albumThumbOverrides[activeSlide] || resolveVideoThumbUrl(activeTargetItem))
+    : null;
+  const thumbnailReady = isAlbumRendered
+    ? Boolean(albumSlidesLoaded[activeSlide] || (activeAlbumThumbUrl && loadedThumbnailsCache.has(activeAlbumThumbUrl)))
+    : (!thumbSrc || imgLoaded);
   const canAttachVideoStream = Boolean(
     isPlaying &&
     !isAnyModalOpen &&
     shouldAutoplayFeed &&
-    isUnlocked &&
+    activeSlideUnlocked &&
     activeVideoUrl &&
     (thumbnailReady || streamDelayElapsed)
   );
 
   // If playing in viewport and thumbnail takes too long, allow video stream after 900ms fallback
   useEffect(() => {
-    if (!isPlaying || isAnyModalOpen || !shouldAutoplayFeed || !isUnlocked || thumbnailReady) {
+    if (!isPlaying || isAnyModalOpen || !shouldAutoplayFeed || !activeSlideUnlocked || thumbnailReady) {
       setStreamDelayElapsed(false);
       return;
     }
     const timer = setTimeout(() => setStreamDelayElapsed(true), 900);
     return () => clearTimeout(timer);
-  }, [isPlaying, isAnyModalOpen, shouldAutoplayFeed, isUnlocked, thumbnailReady]);
+  }, [isPlaying, isAnyModalOpen, shouldAutoplayFeed, activeSlideUnlocked, thumbnailReady]);
 
   useEffect(() => {
     if (!canAttachVideoStream) {
@@ -877,12 +998,12 @@ function FeedPost({
     .catch(err => console.error("Failed to fetch interaction state", err));
   }, [isPlaying, video.message_id, video.is_liked, video.is_saved, video.is_reposted]);
 
-  // Keep videoUrl synced if feed provides direct public CDN url
+  // Sync videoUrl whenever the active video (or active album slide) changes
   useEffect(() => {
-    if (video.video_url && !videoUrl) {
-      setVideoUrl(video.video_url);
-    }
-  }, [video.video_url, videoUrl]);
+    setFallbackVideoUrl(null);
+    setVideoFrameReady(false);
+    setVideoUrl(activeTargetItem?.video_url || null);
+  }, [activeTargetItem?.message_id, activeTargetItem?.video_url]);
 
   // Two-stage observer: resolve legacy stream JSON near viewport; coordinate strictly one active playing FeedPost
   useEffect(() => {
@@ -943,7 +1064,7 @@ function FeedPost({
       playObserver.disconnect();
       cleanupGlobalFeedListenersIfEmpty();
     };
-  }, []);
+  }, [isAlbumRendered, video.message_id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -963,17 +1084,18 @@ function FeedPost({
       return;
     }
 
-    if ((isNear || isPlaying) && isUnlocked) {
-      if (video.video_url) {
-        if (videoUrl !== video.video_url) {
-          setVideoUrl(video.video_url);
+    if ((isNear || isPlaying) && activeSlideUnlocked) {
+      const targetUrl = activeTargetItem?.video_url;
+      if (targetUrl) {
+        if (videoUrl !== targetUrl) {
+          setVideoUrl(targetUrl);
         }
         return;
       }
-      if (!videoUrl) {
+      if (!videoUrl && activeTargetItem?.chat_id && activeTargetItem?.message_id) {
         const token = localStorage.getItem("token");
         const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}&noview=1`, { headers })
+        fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(activeTargetItem.chat_id)}&message_id=${encodeURIComponent(activeTargetItem.message_id)}&noview=1`, { headers })
           .then(res => res.ok ? res.json() : null)
           .then(data => {
             if (!cancelled && data?.video_url) {
@@ -994,15 +1116,14 @@ function FeedPost({
         videoRef.current.removeAttribute('src');
         videoRef.current.load();
       }
-      if (!video.video_url) {
+      if (!activeTargetItem?.video_url) {
         setVideoUrl(null);
       }
     }
 
     return () => { cancelled = true; };
-  }, [isNear, isPlaying, isUnlocked, shouldAutoplayFeed, video.chat_id, video.message_id, video.video_url, videoUrl]);
+  }, [isNear, isPlaying, activeSlideUnlocked, shouldAutoplayFeed, activeTargetItem?.chat_id, activeTargetItem?.message_id, activeTargetItem?.video_url, videoUrl]);
 
-  const activeTargetItem = isAlbum ? (albumVideos[0] || video) : video;
   const activeTargetItemRef = useRef(activeTargetItem);
   activeTargetItemRef.current = activeTargetItem;
 
@@ -1147,7 +1268,7 @@ function FeedPost({
   // Mount & manage unmanaged <video> inside feedVideoSlotRef so FullscreenPlayer can adopt & return it seamlessly
   useEffect(() => {
     const slot = feedVideoSlotRef.current;
-    if (!isUnlocked || !shouldAutoplayFeed || !slot) {
+    if (!activeSlideUnlocked || !shouldAutoplayFeed || !slot) {
       if (!isLoanedToFullscreenRef.current) {
         detachFeedVideoListeners();
         if (hlsRef.current) {
@@ -1181,12 +1302,12 @@ function FeedPost({
       el.setAttribute("playsinline", "");
       el.setAttribute("webkit-playsinline", "");
       el.setAttribute("controlsList", "nodownload noplaybackrate noremoteplayback");
-      styleFeedVideoElement(el, isAlbum);
+      styleFeedVideoElement(el, isAlbumRendered);
       slot.appendChild(el);
       videoRef.current = el;
       attachFeedVideoListeners(el);
     } else {
-      styleFeedVideoElement(el, isAlbum);
+      styleFeedVideoElement(el, isAlbumRendered);
       if (el.parentElement !== slot) {
         slot.appendChild(el);
       }
@@ -1211,7 +1332,7 @@ function FeedPost({
         videoRef.current = null;
       }
     };
-  }, [isUnlocked, shouldAutoplayFeed, isAlbum, video.message_id]);
+  }, [activeSlideUnlocked, shouldAutoplayFeed, isAlbumRendered, activeSlide, activeTargetItem?.message_id]);
 
   // Attach HLS or video src only when actively playing & thumbnail already loaded (avoids competing with thumbnail JPEGs)
   useEffect(() => {
@@ -1438,7 +1559,7 @@ function FeedPost({
             const preservedFeedMuted = Boolean(isMutedRef.current);
             returnedEl.muted = preservedFeedMuted;
             setIsMuted(preservedFeedMuted);
-            styleFeedVideoElement(returnedEl, isAlbum);
+            styleFeedVideoElement(returnedEl, isAlbumRendered);
             returnedEl.preload = "auto";
             if (returnedEl.parentElement !== returnSlot) {
               returnSlot.appendChild(returnedEl);
@@ -1488,7 +1609,7 @@ function FeedPost({
     const el = videoRef.current;
     if (el) {
       el.muted = nextMuted;
-      if (!nextMuted && el.paused && isUnlocked && !isAnyModalOpenRef.current) {
+      if (!nextMuted && el.paused && activeSlideUnlocked && !isAnyModalOpenRef.current) {
         safePlay(el);
       }
     }
@@ -1904,204 +2025,262 @@ function FeedPost({
           {renderClickableCaption(video.caption || APP_CONFIG.defaultCaption, onCreatorClick)}
         </p>
 
-        {/* 🟢 Album: Separate videos with clear boundaries, aligned horizontally and swipable */}
-        {isAlbum && albumVideos.length > 1 ? (
+        {/* 🟢 Album: Responsive 2-up desktop grid or smooth horizontal swipe carousel with per-slide autoplay & lock controls */}
+        {isAlbumRendered ? (
           <div ref={containerRef} style={albumWrapperStyle}>
-            {/* Desktop Nav Arrows (Left / Right) */}
-            {activeSlide > 0 && (
+            {/* Desktop Nav Arrows (only when real horizontal overflow exists in that direction) */}
+            {carouselMetrics.trackWidth >= 440 && carouselMetrics.canLeft && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   scrollByCards(-1);
                 }}
-                style={{ ...carouselNavBtnStyle, left: "6px" }}
+                style={{ ...carouselNavBtnStyle, left: "8px" }}
                 aria-label="Previous video"
               >
-                <ChevronLeft size={22} color="#d4d4d8" />
+                <ChevronLeft size={20} color="#f4f4f5" />
               </button>
             )}
 
-            {activeSlide < albumVideos.length - 1 && (
+            {carouselMetrics.trackWidth >= 440 && carouselMetrics.canRight && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   scrollByCards(1);
                 }}
-                style={{ ...carouselNavBtnStyle, right: "6px" }}
+                style={{ ...carouselNavBtnStyle, right: "8px" }}
                 aria-label="Next video"
               >
-                <ChevronRight size={22} color="#d4d4d8" />
+                <ChevronRight size={20} color="#f4f4f5" />
               </button>
             )}
 
-            {/* Horizontal Swipable Track of Separate Videos */}
+            {/* Horizontal Track (or equal 2-column grid on desktop for 2-clip albums) */}
             <div
               ref={carouselRef}
+              className="slidable-category-tabs"
               onScroll={handleCarouselScroll}
-              style={albumRowTrackStyle}
+              style={{
+                ...albumRowTrackStyle,
+                ...(isDesktopTwoUpAlbum
+                  ? { gap: "8px", overflowX: "hidden", scrollSnapType: "none" }
+                  : {})
+              }}
             >
-              {albumVideos.map((item, idx) => (
-                <div
-                  key={item.message_id || item.id || idx}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!isUnlocked) {
-                      triggerLockedUnlock(e, video);
-                      return;
+              {albumVideos.map((item, idx) => {
+                const { itemIsPremium, itemIsUnlocked, itemUnlockStars } = getSlideLockState(item);
+                const resolvedItemThumb = albumThumbOverrides[idx] || resolveVideoThumbUrl(item);
+                const isActiveAlbumSlide = idx === activeSlide;
+                const slideCardStyle = isDesktopTwoUpAlbum
+                  ? {
+                      ...albumVideoCardStyle,
+                      flex: "1 1 0",
+                      width: "auto",
+                      minWidth: 0,
+                      aspectRatio: "4 / 5",
+                      maxHeight: "370px",
+                      scrollSnapAlign: "none"
                     }
-                    openFeedVideoFullscreen(
-                      { ...item, video_url: idx === 0 ? activeVideoUrl : null },
-                      e,
-                      idx === 0
-                    );
-                  }}
-                  style={albumVideoCardStyle}
-                >
-                  {/* Thumbnail / Video (always keep crisp thumbnail underneath playing video) */}
-                  {!albumThumbErrors[idx] ? (
-                    <img 
-                      src={albumThumbOverrides[idx] || item.thumbnail_url} 
-                      alt={`Video ${idx + 1}`} 
-                      referrerPolicy="no-referrer-when-downgrade"
-                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", position: "absolute", inset: 0, zIndex: 1, borderRadius: "inherit" }} 
-                      loading={priority && idx <= 1 ? "eager" : "lazy"}
-                      decoding={priority && idx === 0 ? "sync" : "async"}
-                      fetchPriority={priority && idx === 0 ? "high" : "auto"}
-                      onLoad={(e) => {
-                        const loadedUrl = albumThumbOverrides[idx] || item.thumbnail_url;
-                        if (loadedUrl) loadedThumbnailsCache.add(loadedUrl);
-                        if (idx === 0) setAlbumSlideLoaded(true);
-                        handleMediaLoad(e, item);
-                      }}
-                      onError={(e) => {
-                        const failedUrl = e.currentTarget.currentSrc || e.currentTarget.getAttribute("src") || "";
-                        const repairUrl = buildRepairThumbnailUrl(item, failedUrl);
-                        if (repairUrl && !albumThumbOverrides[idx]) {
-                          setAlbumThumbOverrides((prev) => ({ ...prev, [idx]: repairUrl }));
-                          return;
-                        }
-                        setAlbumThumbErrors((prev) => ({ ...prev, [idx]: true }));
-                        if (idx === 0) setAlbumSlideLoaded(true);
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        zIndex: 1,
-                        borderRadius: "inherit",
-                        background: "linear-gradient(180deg, #16171d 0%, #0f1014 100%)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center"
-                      }}
-                    >
-                      <Play size={34} color="rgba(255,255,255,0.28)" fill="rgba(255,255,255,0.08)" />
-                    </div>
-                  )}
-                  {idx === 0 && isUnlocked && shouldAutoplayFeed && (
-                    <div
-                      ref={feedVideoSlotRef}
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        borderRadius: "inherit",
-                        display: "block",
-                        position: "absolute",
-                        inset: 0,
-                        zIndex: 2,
-                        opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
-                        transition: "opacity 0.2s ease",
-                        pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
-                        overflow: "hidden",
-                        userSelect: "none",
-                        WebkitUserSelect: "none",
-                        WebkitTouchCallout: "none"
-                      }}
-                    />
-                  )}
+                  : carouselMetrics.trackWidth >= 440
+                    ? {
+                        ...albumVideoCardStyle,
+                        flex: "0 0 calc((100% - 10px) / 2.12)",
+                        width: "calc((100% - 10px) / 2.12)",
+                        maxHeight: "370px"
+                      }
+                    : albumVideoCardStyle;
 
-                  {/* Star Unlock Badge on Top Left */}
-                  {isPremium && (
-                    <AtelierStarUnlockTag
-                      stars={unlockStars}
-                      unlocked={isUnlocked}
-                      compact
-                      style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
-                    />
-                  )}
-
-                  {/* Clip index counter on Top Right */}
-                  <div style={albumCardCounterStyle}>
-                    {String(idx + 1).padStart(2, "0")} / {String(albumVideos.length).padStart(2, "0")}
-                  </div>
-
-                  {/* Unlocked Play Icon Overlay */}
-                  {isUnlocked && (!isPlaying || !shouldAutoplayFeed || idx !== 0 || isAnyModalOpen) && (
-                    <div style={playOverlayStyle}>
-                      <Play size={24} fill="#f2efe9" strokeWidth={0} style={{ marginLeft: "2px" }} />
-                    </div>
-                  )}
-
-                  {isUnlocked && idx === 0 && renderFeedMuteBtn()}
-
-                  {/* Locked Overlay */}
-                  {!isUnlocked && (
-                    <div style={albumLockedCardOverlayStyle}>
-                      <div style={albumLockCircleStyle}>
-                        <Lock size={20} color="#d1d5db" strokeWidth={1.65} />
+                return (
+                  <div
+                    key={item.message_id || item.id || idx}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!itemIsUnlocked) {
+                        triggerLockedUnlock(e, item);
+                        return;
+                      }
+                      openFeedVideoFullscreen(
+                        {
+                          ...item,
+                          video_url: isActiveAlbumSlide ? (activeVideoUrl || item.video_url) : item.video_url,
+                          _albumPlaylist: albumVideos
+                        },
+                        e,
+                        isActiveAlbumSlide
+                      );
+                    }}
+                    style={slideCardStyle}
+                  >
+                    {/* Thumbnail (always keep crisp normalized thumbnail underneath playing video) */}
+                    {!albumThumbErrors[idx] ? (
+                      <img
+                        src={resolvedItemThumb}
+                        alt={`Video ${idx + 1} of ${albumVideos.length}`}
+                        referrerPolicy="no-referrer-when-downgrade"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                          position: "absolute",
+                          inset: 0,
+                          zIndex: 1,
+                          borderRadius: "inherit"
+                        }}
+                        loading={idx <= 2 ? "eager" : "lazy"}
+                        decoding={priority && idx === 0 ? "sync" : "async"}
+                        fetchPriority={priority && idx === 0 ? "high" : "auto"}
+                        onLoad={(e) => {
+                          if (resolvedItemThumb) loadedThumbnailsCache.add(resolvedItemThumb);
+                          setAlbumSlidesLoaded((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+                          handleMediaLoad(e, item);
+                        }}
+                        onError={(e) => {
+                          const failedUrl = e.currentTarget.currentSrc || e.currentTarget.getAttribute("src") || "";
+                          const repairUrl = buildRepairThumbnailUrl(item, failedUrl);
+                          if (repairUrl && !albumThumbOverrides[idx]) {
+                            setAlbumThumbOverrides((prev) => ({ ...prev, [idx]: repairUrl }));
+                            return;
+                          }
+                          setAlbumThumbErrors((prev) => ({ ...prev, [idx]: true }));
+                          setAlbumSlidesLoaded((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          zIndex: 1,
+                          borderRadius: "inherit",
+                          background: "linear-gradient(180deg, #16171d 0%, #0f1014 100%)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center"
+                        }}
+                      >
+                        <Play size={34} color="rgba(255,255,255,0.28)" fill="rgba(255,255,255,0.08)" />
                       </div>
-                      <span style={{
-                        color: "#f4f4f5",
-                        fontFamily: "inherit",
-                        fontSize: "12.5px",
-                        fontWeight: "700",
-                        marginTop: "6px",
-                        letterSpacing: "0.01em",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "4px"
-                      }}>
-                        <span>Unlock · {unlockStars}</span>
-                        <StarMark size={11} />
-                      </span>
+                    )}
+
+                    {/* Active slide live autoplay slot */}
+                    {isActiveAlbumSlide && itemIsUnlocked && shouldAutoplayFeed && (
+                      <div
+                        ref={feedVideoSlotRef}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          borderRadius: "inherit",
+                          display: "block",
+                          position: "absolute",
+                          inset: 0,
+                          zIndex: 2,
+                          opacity: (canAttachVideoStream && videoFrameReady) ? 1 : 0,
+                          transition: "opacity 0.2s ease",
+                          pointerEvents: (canAttachVideoStream && videoFrameReady) ? "auto" : "none",
+                          overflow: "hidden",
+                          userSelect: "none",
+                          WebkitUserSelect: "none",
+                          WebkitTouchCallout: "none"
+                        }}
+                      />
+                    )}
+
+                    {/* Subtle lower edge scrim for legibility */}
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        zIndex: 3,
+                        borderRadius: "inherit",
+                        pointerEvents: "none",
+                        background: "linear-gradient(180deg, rgba(9,9,11,0.18) 0%, transparent 28%, transparent 72%, rgba(9,9,11,0.48) 100%)"
+                      }}
+                    />
+
+                    {/* Per-slide Star Unlock Badge on Top Left */}
+                    {itemIsPremium && (
+                      <AtelierStarUnlockTag
+                        stars={itemUnlockStars}
+                        unlocked={itemIsUnlocked}
+                        compact
+                        style={{ position: "absolute", top: "10px", left: "10px", zIndex: 11 }}
+                      />
+                    )}
+
+                    {/* Clip index counter on Top Right */}
+                    <div style={albumCardCounterStyle}>
+                      {String(idx + 1).padStart(2, "0")} / {String(albumVideos.length).padStart(2, "0")}
                     </div>
-                  )}
-                </div>
-              ))}
+
+                    {/* Unlocked Play Icon Overlay */}
+                    {itemIsUnlocked && (!isPlaying || !shouldAutoplayFeed || !isActiveAlbumSlide || !videoFrameReady || isAnyModalOpen) && (
+                      <div style={{ ...playOverlayStyle, zIndex: 4, pointerEvents: "none" }}>
+                        <Play size={22} fill="#f2efe9" strokeWidth={0} style={{ marginLeft: "2px" }} />
+                      </div>
+                    )}
+
+                    {itemIsUnlocked && isActiveAlbumSlide && renderFeedMuteBtn()}
+
+                    {/* Per-slide Locked Overlay */}
+                    {!itemIsUnlocked && (
+                      <div style={albumLockedCardOverlayStyle}>
+                        <div style={albumLockCircleStyle}>
+                          <Lock size={20} color="#d1d5db" strokeWidth={1.65} />
+                        </div>
+                        <span style={{
+                          color: "#f4f4f5",
+                          fontFamily: "inherit",
+                          fontSize: "12.5px",
+                          fontWeight: "700",
+                          marginTop: "6px",
+                          letterSpacing: "0.01em",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "4px"
+                        }}>
+                          <span>Unlock · {itemUnlockStars}</span>
+                          <StarMark size={11} />
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            {/* Indicator Dots Below Row */}
-            <div style={albumDotsContainerStyle}>
-              {albumVideos.map((_, dotIdx) => (
-                <div
-                  key={dotIdx}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    scrollToSlide(dotIdx);
-                  }}
-                  style={{
-                    width: dotIdx === activeSlide ? "14px" : "4px",
-                    height: "3px",
-                    borderRadius: "2px",
-                    background: dotIdx === activeSlide ? "#d1d5db" : "rgba(255, 255, 255, 0.24)",
-                    cursor: "pointer",
-                    transition: "all 0.2s ease"
-                  }}
-                />
-              ))}
-            </div>
+            {/* Indicator Dots Below Row (only when slides actually scroll horizontally) */}
+            {carouselMetrics.hasOverflow && (
+              <div style={albumDotsContainerStyle}>
+                {albumVideos.map((_, dotIdx) => (
+                  <div
+                    key={dotIdx}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      scrollToSlide(dotIdx);
+                    }}
+                    style={{
+                      width: dotIdx === activeSlide ? "14px" : "4px",
+                      height: "3px",
+                      borderRadius: "2px",
+                      background: dotIdx === activeSlide ? "#d1d5db" : "rgba(255, 255, 255, 0.24)",
+                      cursor: "pointer",
+                      transition: "all 0.2s ease"
+                    }}
+                  />
+                ))}
+              </div>
+            )}
 
-            {/* If Locked: Watch with Stars OR Subscribe below album row */}
-            {!isUnlocked && (
+            {/* If Any Slide Locked: Watch Album with Stars OR Subscribe below album row */}
+            {firstLockedAlbumItem && (
               <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "10px" }}>
                 <button
                   type="button"
                   style={{ ...albumSubscribeBarBtnStyle, marginTop: 0 }}
-                  onClick={(e) => triggerLockedUnlock(e, video)}
+                  onClick={(e) => triggerLockedUnlock(e, firstLockedAlbumItem)}
                 >
                   <span>Watch Album · {unlockStars}</span>
                   <StarMark size={13} tone="mono" />
