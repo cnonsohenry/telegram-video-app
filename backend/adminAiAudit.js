@@ -8,6 +8,8 @@ import {
   buildRangePredicate,
   runExternalAiTelemetryAnalysis,
   isTelemetryTextRefusal,
+  ADMIN_AI_MODEL_CATALOG,
+  normalizePreferredAiModel,
 } from "./behaviorAnalytics.js";
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { fetchEngagementAnalytics, ENGAGEMENT_SPECS } from "./adminEngagement.js";
@@ -2040,7 +2042,18 @@ export function createAdminAiAuditRouter({ authenticateToken, isAdmin, fetchAdmi
    * GET /api/admin/ai-audit/domains
    */
   router.get("/domains", authenticateToken, isAdmin, (req, res) => {
-    res.json({ success: true, domains: Object.values(ADMIN_AI_DOMAINS) });
+    res.json({
+      success: true,
+      domains: Object.values(ADMIN_AI_DOMAINS),
+      models: ADMIN_AI_MODEL_CATALOG,
+    });
+  });
+
+  /**
+   * GET /api/admin/ai-audit/models
+   */
+  router.get("/models", authenticateToken, isAdmin, (req, res) => {
+    res.json({ success: true, models: ADMIN_AI_MODEL_CATALOG });
   });
 
   /**
@@ -2132,8 +2145,15 @@ export function createAdminAiAuditRouter({ authenticateToken, isAdmin, fetchAdmi
 
       const win = normalizeAuditQueryWindow(domain, body);
       const forceRefresh = Boolean(body.forceRefresh);
+      const preferredModel = normalizePreferredAiModel(body.model || body.preferredModel);
 
       if (!forceRefresh && win.preset !== "custom") {
+        const cacheParams = [domain, win.preset];
+        let modelClause = "";
+        if (preferredModel) {
+          cacheParams.push(preferredModel);
+          modelClause = ` AND r.model_used = $${cacheParams.length}`;
+        }
         const cached = await pool.query(
           `SELECT r.*, u.username AS created_by_username
            FROM admin_ai_reports r
@@ -2142,10 +2162,11 @@ export function createAdminAiAuditRouter({ authenticateToken, isAdmin, fetchAdmi
              AND r.target_user_id IS NULL
              AND r.focus_area = $1
              AND r.time_window = $2
+             ${modelClause}
              AND r.created_at >= NOW() - INTERVAL '3 minutes'
            ORDER BY r.created_at DESC
            LIMIT 1`,
-          [domain, win.preset]
+          cacheParams
         );
         if (cached.rows.length > 0) {
           return res.json({
@@ -2166,6 +2187,7 @@ export function createAdminAiAuditRouter({ authenticateToken, isAdmin, fetchAdmi
         focusArea: domain,
         timeRangeLabel: win.label,
         digest,
+        preferredModel,
       });
 
       const modelUsed = aiResult?.modelUsed || "quantitative-baseline-v1";
@@ -2176,6 +2198,7 @@ export function createAdminAiAuditRouter({ authenticateToken, isAdmin, fetchAdmi
         domain_label: domainSpec.label,
         domain_group: domainSpec.group,
         window: win,
+        requested_model: preferredModel || "auto",
         metrics,
         collected_at: new Date().toISOString(),
       };

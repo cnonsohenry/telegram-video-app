@@ -878,9 +878,33 @@ function isTelemetryAiRefusal(analysis) {
   return isTelemetryTextRefusal(probe);
 }
 
-export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRangeLabel, digest }) {
+export const ADMIN_AI_MODEL_CATALOG = [
+  { id: "auto", label: "Auto (Recommended)", provider: "Auto", group: "Recommended", note: "Claude Opus 5.5 + frontier fallback" },
+  { id: "anthropic/claude-opus-5.5", label: "Claude Opus 5.5", provider: "OpenRouter", group: "Frontier Reasoning", note: "Deepest forensic & systems auditing" },
+  { id: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5", provider: "OpenRouter", group: "Frontier Reasoning", note: "Fast, balanced analytical auditing" },
+  { id: "openai/gpt-6.3-astra", label: "GPT-6.3 Astra", provider: "OpenRouter", group: "Frontier Reasoning", note: "OpenAI flagship deep analysis" },
+  { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenRouter", group: "Frontier Reasoning", note: "Crisp, quantitative & skeptical" },
+  { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", provider: "OpenRouter", group: "Frontier Reasoning", note: "Complex multi-signal reasoning" },
+  { id: "google/gemini-4-neon", label: "Gemini 4 Neon", provider: "OpenRouter", group: "Frontier Reasoning", note: "Fast mid-tier reasoning" },
+  { id: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen", provider: "OpenRouter", group: "Frontier Reasoning", note: "High-speed analytical summary" },
+  { id: "x-ai/grok-4.7", label: "Grok 4.7", provider: "OpenRouter", group: "Frontier Reasoning", note: "Direct citations & zero-filter audit" },
+  { id: "deepseek/deepseek-v4-pro-0813", label: "DeepSeek V4 Pro", provider: "OpenRouter", group: "Frontier Reasoning", note: "High-value MoE reasoning" },
+  { id: "groq/openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq)", provider: "Groq", group: "Ultra-Fast", note: "~2.5s instant audit inference" },
+  { id: "groq/qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)", provider: "Groq", group: "Ultra-Fast", note: "~3s instant inference" },
+];
+
+const VALID_ADMIN_AI_MODEL_IDS = new Set(ADMIN_AI_MODEL_CATALOG.map((m) => m.id));
+
+export function normalizePreferredAiModel(raw) {
+  const val = String(raw || "").trim();
+  if (!val || val.toLowerCase() === "auto") return null;
+  return VALID_ADMIN_AI_MODEL_IDS.has(val) ? val : null;
+}
+
+export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRangeLabel, digest, preferredModel = null }) {
   const engineUrl = (process.env.PYTHON_SERVICE_URL || DEFAULT_ENGINE_URL).replace(/\/+$/, "");
   const engineKey = (process.env.WATERMARK_API_KEY || process.env.API_UPLOAD_KEY || "").trim();
+  const safePreferred = normalizePreferredAiModel(preferredModel);
 
   if (engineKey) {
     try {
@@ -891,13 +915,14 @@ export async function runExternalAiTelemetryAnalysis({ scope, focusArea, timeRan
           focus_area: focusArea,
           time_range: timeRangeLabel,
           telemetry_digest: digest,
+          ...(safePreferred ? { preferred_model: safePreferred } : {}),
         },
         {
           headers: {
             "Content-Type": "application/json",
             "X-Watermark-Key": engineKey,
           },
-          timeout: scope === "domain" ? 55000 : 30000,
+          timeout: scope === "domain" || (safePreferred && !safePreferred.startsWith("groq/")) ? 55000 : 30000,
         }
       );
       if (resp.data?.success && resp.data?.analysis?.executive_summary) {
@@ -2142,6 +2167,7 @@ export async function generatePlatformAiReport({
   win = parseBehaviorWindow({ timeRange: "24h" }),
   focusArea = "ux_friction",
   adminUserId = null,
+  preferredModel = null,
 } = {}) {
   const digest = await buildPlatformDigest(win, focusArea);
   const aiResult = await runExternalAiTelemetryAnalysis({
@@ -2149,6 +2175,7 @@ export async function generatePlatformAiReport({
     focusArea,
     timeRangeLabel: win.label,
     digest,
+    preferredModel,
   });
 
   const modelUsed = aiResult?.modelUsed || "quantitative-engine-v1";
@@ -2300,6 +2327,7 @@ export function createBehaviorAdminRouter({ authenticateToken, isAdmin }) {
       const scope = req.body?.scope === "user" ? "user" : "platform";
       const focusArea = sanitizeText(req.body?.focusArea, 48) || "comprehensive";
       const targetUserId = scope === "user" ? Number(req.body?.targetUserId) : null;
+      const preferredModel = normalizePreferredAiModel(req.body?.model || req.body?.preferredModel);
       const win = parseBehaviorWindow(req.body || req.query || {});
 
       let report = null;
@@ -2352,6 +2380,7 @@ export function createBehaviorAdminRouter({ authenticateToken, isAdmin }) {
           focusArea,
           timeRangeLabel: win.label,
           digest,
+          preferredModel,
         });
 
         const modelUsed = aiResult?.modelUsed || "quantitative-engine-v1";
@@ -2384,6 +2413,7 @@ export function createBehaviorAdminRouter({ authenticateToken, isAdmin }) {
           win,
           focusArea,
           adminUserId: req.user?.id || null,
+          preferredModel,
         });
         report = result.report;
       }

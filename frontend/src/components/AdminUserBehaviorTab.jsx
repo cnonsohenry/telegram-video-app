@@ -37,6 +37,7 @@ import {
   formatActionsSectionMarkdown,
   formatBehaviorReportMarkdown,
 } from "./adminCopyUtils";
+import { AdminAiModelSelect, useSelectedAdminAiModel } from "./adminAiModels";
 
 const EVENT_CAT_TONE = {
   conversion: "success",
@@ -248,6 +249,7 @@ export function UserBehaviorDossierModal({ userId, onClose, onAiReportSaved }) {
   const [analyzing, setAnalyzing] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState("timeline"); // "timeline" | "sessions"
   const [selectedReportIdx, setSelectedReportIdx] = useState(0);
+  const { selectedModel, setSelectedModel, models: aiModels } = useSelectedAdminAiModel();
 
   const loadDossier = useCallback(async () => {
     if (!userId) return;
@@ -281,7 +283,13 @@ export function UserBehaviorDossierModal({ userId, onClose, onAiReportSaved }) {
           "Content-Type": "application/json",
           Authorization: `Bearer ${localStorage.getItem("token")}`,
         },
-        body: JSON.stringify({ scope: "user", targetUserId: userId, timeRange: "all", focusArea: "comprehensive" }),
+        body: JSON.stringify({
+          scope: "user",
+          targetUserId: userId,
+          timeRange: "all",
+          focusArea: "comprehensive",
+          model: selectedModel,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.report) throw new Error(data.error || "AI analysis failed");
@@ -352,7 +360,14 @@ export function UserBehaviorDossierModal({ userId, onClose, onAiReportSaved }) {
               </div>
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <AdminAiModelSelect
+              value={selectedModel}
+              onChange={setSelectedModel}
+              models={aiModels}
+              disabled={loading || analyzing}
+              compact
+            />
             <button
               type="button"
               onClick={handleAnalyzeUser}
@@ -644,6 +659,7 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
   const [selectedReportId, setSelectedReportId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
+  const { selectedModel, setSelectedModel, models: aiModels } = useSelectedAdminAiModel();
 
   const loadBehaviorOverview = useCallback(async () => {
     setLoading(true);
@@ -709,6 +725,7 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
           startDate: timeRange === "custom" ? startDate : undefined,
           endDate: timeRange === "custom" ? endDate : undefined,
           focusArea,
+          model: selectedModel,
         }),
       });
       const json = await res.json();
@@ -793,6 +810,13 @@ export default function AdminUserBehaviorTab({ onOpenExport, onInspectUser, onOp
             <option value="monetization">AI Focus: Monetization</option>
             <option value="discovery">AI Focus: Content &amp; Search Gaps</option>
           </select>
+
+          <AdminAiModelSelect
+            value={selectedModel}
+            onChange={setSelectedModel}
+            models={aiModels}
+            disabled={analyzing}
+          />
 
           <button
             type="button"

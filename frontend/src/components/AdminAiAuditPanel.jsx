@@ -24,6 +24,7 @@ import {
   formatActionsSectionMarkdown,
   formatDomainAuditMarkdown,
 } from "./adminCopyUtils";
+import { AdminAiModelSelect, useSelectedAdminAiModel } from "./adminAiModels";
 
 const DOMAIN_META = {
   engine_tasks: {
@@ -249,6 +250,7 @@ export default function AdminAiAuditPanel({
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState("");
+  const { selectedModel, setSelectedModel, models: aiModels, selectedModelMeta } = useSelectedAdminAiModel();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -306,6 +308,7 @@ export default function AdminAiAuditPanel({
         body: JSON.stringify({
           domain,
           timeRange: activeRange,
+          model: selectedModel,
           forceRefresh: true,
         }),
       });
@@ -468,6 +471,14 @@ export default function AdminAiAuditPanel({
             ))}
           </div>
 
+          <AdminAiModelSelect
+            value={selectedModel}
+            onChange={setSelectedModel}
+            models={aiModels}
+            disabled={analyzing}
+            compact
+          />
+
           {reports.length > 1 && expanded && (
             <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
               <History
@@ -580,7 +591,8 @@ export default function AdminAiAuditPanel({
               <RefreshCw size={16} color={CF.accent} style={{ animation: "spin 1s linear infinite" }} />
               <span>
                 Collecting live telemetry, scanning anomalies, and synthesizing executive audit for{" "}
-                <strong style={{ color: CF.textPrimary }}>{meta.title}</strong>...
+                <strong style={{ color: CF.textPrimary }}>{meta.title}</strong> using{" "}
+                <strong style={{ color: CF.accent }}>{selectedModelMeta?.label || selectedModel}</strong>...
               </span>
             </div>
           )}
