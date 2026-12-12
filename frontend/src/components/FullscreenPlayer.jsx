@@ -46,7 +46,12 @@ import {
   isSignedR2Url,
   safePlay
 } from "../utils/mediaFallback";
-import { adoptFeedMediaHandoff, peekFeedMediaHandoff, releaseFeedMediaHandoff } from "../utils/mediaHandoff";
+import {
+  adoptFeedMediaHandoff,
+  peekFeedMediaHandoff,
+  releaseFeedMediaHandoff,
+  notifyFeedFullscreenReturning
+} from "../utils/mediaHandoff";
 
 export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, isActive = true, isExiting = false, onCommentClick, onCreatorClick }) {
   const isCoveredByOverlayRef = useRef(isCoveredByOverlay);
@@ -57,6 +62,10 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   useEffect(() => {
     isActiveRef.current = isActive;
   }, [isActive]);
+  const isExitingRef = useRef(isExiting);
+  isExitingRef.current = isExiting;
+  const wasPlayingOnExitRef = useRef(false);
+  const didNotifyReturnRef = useRef(false);
   const videoRef = useRef(null);
   const adoptedSlotRef = useRef(null);
   const fallbackVideoRef = useRef(null);
@@ -425,6 +434,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     const handleGlobalPause = (e) => {
       if (e?.detail?.except === "fullscreen") return;
       pauseMediaElement(adVideoRef.current);
+      if (e?.detail?.exceptElement && e.detail.exceptElement === videoRef.current) {
+        return;
+      }
       pauseMediaElement(videoRef.current);
       setIsPlaying(false);
     };
@@ -642,10 +654,28 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   pauseFullscreenMediaRef.current = pauseFullscreenMedia;
 
   useEffect(() => {
-    if (isCoveredByOverlay || !isActive) {
+    if (isCoveredByOverlay) {
+      pauseFullscreenMediaRef.current({ flush: true, keepalive: false });
+      return;
+    }
+    if (!isActive) {
+      const adopted = adoptedRecordRef.current;
+      const isLiveAdoptedExit = Boolean(
+        isExiting &&
+        adopted &&
+        videoRef.current === adopted.videoEl &&
+        !adoptedFallbackReleased &&
+        adState === "finished"
+      );
+      if (isLiveAdoptedExit) {
+        clearStallTimers();
+        flushWatchTelemetry(false, true);
+        pauseMediaElement(adVideoRef.current);
+        return;
+      }
       pauseFullscreenMediaRef.current({ flush: true, keepalive: false });
     }
-  }, [isCoveredByOverlay, isActive]);
+  }, [isCoveredByOverlay, isActive, isExiting, adoptedFallbackReleased, adState]);
 
   const handleCreatorClick = (e, customHandle) => {
     e?.stopPropagation?.();
@@ -958,7 +988,23 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   }, [video?.message_id]);
 
   const handleClose = () => {
-    pauseFullscreenMedia({ flush: true, keepalive: true });
+    const el = videoRef.current;
+    wasPlayingOnExitRef.current = Boolean(el && !el.paused && !el.ended);
+    const adopted = adoptedRecordRef.current;
+    const isLiveAdoptedReturn = Boolean(
+      adopted &&
+      el &&
+      el === adopted.videoEl &&
+      !adoptedFallbackReleased &&
+      adState === "finished"
+    );
+    if (isLiveAdoptedReturn) {
+      clearStallTimers();
+      flushWatchTelemetry(false, true);
+      pauseMediaElement(adVideoRef.current);
+    } else {
+      pauseFullscreenMedia({ flush: true, keepalive: true });
+    }
     onClose();
   };
   handleCloseRef.current = handleClose;
@@ -1439,23 +1485,168 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
       el.removeEventListener("error", onError);
 
       flushWatchTelemetry(false, true);
+      const returningTime = Number(el.currentTime || latestPosRef.current || 0);
+      const returningWasPlaying = Boolean(wasPlayingOnExitRef.current || (!el.paused && !el.ended));
+      const returningUrl = el.currentSrc || el.getAttribute?.("src") || handoff.videoUrl || null;
       if (videoRef.current === el) videoRef.current = null;
       if (hlsRef.current === handoff.hlsInstance) hlsRef.current = null;
       adoptedRecordRef.current = null;
-      releaseFeedMediaHandoff(handoff.handoffId, { returnToFeed: true });
+      releaseFeedMediaHandoff(handoff.handoffId, {
+        returnToFeed: true,
+        wasPlaying: returningWasPlaying,
+        currentTime: returningTime,
+        videoUrl: returningUrl,
+        resumeInFeed: !isCoveredByOverlayRef.current,
+      });
     };
   }, [video?.message_id, video?.handoff_id, adoptedFallbackReleased]);
+
+  // Reverse GPU FLIP on close: smoothly glides live adopted <video> pixel-perfectly into
+  // FeedPost's live bounding rect + corner radius, and broadcasts currentTime for non-adopted sync.
+  useLayoutEffect(() => {
+    if (!isExiting) {
+      didNotifyReturnRef.current = false;
+      const stageEl = stageTransformRef.current;
+      if (stageEl) {
+        stageEl.style.clipPath = "";
+      }
+      return;
+    }
+
+    const el = videoRef.current;
+    if (!wasPlayingOnExitRef.current && el && !el.paused && !el.ended) {
+      wasPlayingOnExitRef.current = true;
+    }
+
+    const adopted = adoptedRecordRef.current;
+    const isLiveAdopted = Boolean(
+      adopted &&
+      el &&
+      adopted.videoEl === el &&
+      !adoptedFallbackReleased &&
+      adState === "finished"
+    );
+
+    if (!didNotifyReturnRef.current && video?.message_id) {
+      didNotifyReturnRef.current = true;
+      notifyFeedFullscreenReturning({
+        messageId: video.message_id,
+        currentTime: Number(el?.currentTime || latestPosRef.current || 0),
+        duration: Number(el?.duration || latestDurRef.current || video?.duration || 0),
+        videoUrl: el?.currentSrc || el?.getAttribute?.("src") || effectiveVideoUrl || null,
+        wasPlaying: Boolean(wasPlayingOnExitRef.current),
+        isAdopted: isLiveAdopted,
+      });
+    }
+
+    if (!isLiveAdopted) return;
+
+    // Immediately match the FeedPost's mute state on exit so audio cuts cleanly if the feed post was muted
+    // (or stays continuously on if the user had unmuted the feed post).
+    if (typeof adopted.getReturnMuted === "function") {
+      try {
+        el.muted = Boolean(adopted.getReturnMuted());
+      } catch (_) {}
+    }
+
+    const stageEl = stageTransformRef.current;
+    if (!stageEl) return;
+
+    // Clear any in-flight open FLIP transform before measuring live geometry for close FLIP
+    if (desktopTheaterStageRef.current) {
+      desktopTheaterStageRef.current.style.transition = "none";
+      desktopTheaterStageRef.current.style.transform = "";
+    }
+    stageEl.style.transition = "none";
+    stageEl.style.transform = "translate3d(0, 0, 0) scale(1)";
+    stageEl.style.clipPath = "inset(0px 0px 0px 0px round 0px)";
+
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const targetRect =
+      (typeof adopted.getReturnRect === "function" ? adopted.getReturnRect() : null) ||
+      adopted.sourceRect;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 0;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 0;
+    const hasVisibleTarget = Boolean(
+      targetRect &&
+      targetRect.width > 24 &&
+      targetRect.height > 24 &&
+      targetRect.bottom > 0 &&
+      targetRect.top < vh &&
+      targetRect.right > 0 &&
+      targetRect.left < vw
+    );
+    const dst = stageEl.getBoundingClientRect();
+
+    if (!prefersReduced && !isRotated && hasVisibleTarget && dst.width > 24 && dst.height > 24) {
+      const nw = el.videoWidth || adopted.dims?.width || dst.width;
+      const nh = el.videoHeight || adopted.dims?.height || dst.height;
+      const ar = nw > 0 && nh > 0 ? nw / nh : dst.width / dst.height;
+      let renderedW = dst.width;
+      let renderedH = dst.height;
+      if (isZoomed) {
+        if (dst.width / dst.height > ar) {
+          renderedW = dst.width;
+          renderedH = dst.width / ar;
+        } else {
+          renderedH = dst.height;
+          renderedW = dst.height * ar;
+        }
+      } else {
+        if (dst.width / dst.height > ar) {
+          renderedH = dst.height;
+          renderedW = dst.height * ar;
+        } else {
+          renderedW = dst.width;
+          renderedH = dst.width / ar;
+        }
+      }
+
+      const minCoverScale = Math.max(targetRect.width / dst.width, targetRect.height / dst.height);
+      const renderedScale = Math.max(targetRect.width / renderedW, targetRect.height / renderedH);
+      const scale = Math.max(0.15, minCoverScale, renderedScale);
+      const dx = (targetRect.left + targetRect.width / 2) - (dst.left + dst.width / 2);
+      const dy = (targetRect.top + targetRect.height / 2) - (dst.top + dst.height / 2);
+      const clipW = targetRect.width / scale;
+      const clipH = targetRect.height / scale;
+      const insetX = Math.max(0, (dst.width - clipW) / 2);
+      const insetY = Math.max(0, (dst.height - clipH) / 2);
+      const rawRadii =
+        typeof adopted.getReturnRadii === "function" ? adopted.getReturnRadii() : [8, 8, 8, 8];
+      const rCss = (Array.isArray(rawRadii) && rawRadii.length === 4 ? rawRadii : [8, 8, 8, 8])
+        .map((r) => `${(Number(r || 0) / Math.max(scale, 0.05)).toFixed(1)}px`)
+        .join(" ");
+
+      stageEl.style.transition = "none";
+      stageEl.style.willChange = "transform, clip-path";
+      stageEl.style.transform = "translate3d(0, 0, 0) scale(1)";
+      stageEl.style.clipPath = "inset(0px 0px 0px 0px round 0px)";
+      void stageEl.offsetWidth;
+
+      stageEl.style.transition =
+        "transform 170ms cubic-bezier(0.22, 1, 0.36, 1), clip-path 170ms cubic-bezier(0.22, 1, 0.36, 1)";
+      stageEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+      stageEl.style.clipPath = `inset(${insetY.toFixed(1)}px ${insetX.toFixed(1)}px ${insetY.toFixed(1)}px ${insetX.toFixed(1)}px round ${rCss})`;
+    } else if (!prefersReduced) {
+      stageEl.style.transition =
+        "transform 170ms cubic-bezier(0.32, 0.72, 0, 1), opacity 170ms ease-out";
+      stageEl.style.transform = "scale(0.95) translate3d(0, 14px, 0)";
+      stageEl.style.opacity = "0";
+    }
+  }, [isExiting, adoptedFallbackReleased, adState, isZoomed, isRotated, video?.message_id, video?.duration, effectiveVideoUrl]);
 
   // Keep adopted <video> element styles/mute in sync with interactive Fullscreen toggles
   useEffect(() => {
     const adopted = adoptedRecordRef.current;
-    if (!hasAdoptedVideo || !adopted?.videoEl || adoptedFallbackReleased) return;
+    if (isExiting || !hasAdoptedVideo || !adopted?.videoEl || adoptedFallbackReleased) return;
     const el = adopted.videoEl;
     el.style.objectFit = isZoomed ? "cover" : "contain";
     el.style.transform = isRotated ? "rotate(90deg)" : "none";
     el.style.display = adState === "playing" ? "none" : "block";
     el.muted = Boolean(isMuted);
-  }, [hasAdoptedVideo, adoptedFallbackReleased, isZoomed, isRotated, adState, isMuted]);
+  }, [isExiting, hasAdoptedVideo, adoptedFallbackReleased, isZoomed, isRotated, adState, isMuted]);
 
   useEffect(() => {
     const adopted = adoptedRecordRef.current;
@@ -2809,6 +3000,14 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     </div>
   );
 
+  const isLiveAdoptedExit = Boolean(
+    isExiting &&
+    hasAdoptedVideo &&
+    !adoptedFallbackReleased &&
+    adState === "finished"
+  );
+  const chromeVisible = Boolean(hasRevealedHandoff && !isExiting);
+
   return (
     <div 
       ref={containerRef} 
@@ -2816,13 +3015,13 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
         ...desktopOverlayStyle,
         pointerEvents: isExiting ? "none" : "auto",
         backgroundColor: (!hasRevealedHandoff || isExiting) ? "rgba(9, 9, 11, 0)" : desktopOverlayStyle.backgroundColor,
-        transition: "background-color 180ms ease-out",
+        transition: "background-color 165ms ease-out",
         padding: viewportSize.height < 640 ? "10px 20px" : desktopOverlayStyle.padding
       } : {
         ...overlayStyle,
         pointerEvents: isExiting ? "none" : "auto",
         backgroundColor: (!hasRevealedHandoff || isExiting) ? "rgba(9, 9, 11, 0)" : overlayStyle.backgroundColor,
-        transition: "background-color 180ms ease-out"
+        transition: "background-color 165ms ease-out"
       }} 
       onClick={handleClose}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
@@ -2832,8 +3031,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           aria-hidden="true"
           style={{
             ...desktopAmbientWrapStyle,
-            opacity: hasRevealedHandoff ? 1 : 0,
-            transition: "opacity 200ms ease-out"
+            opacity: chromeVisible ? 1 : 0,
+            transition: isExiting ? "opacity 120ms ease-out" : "opacity 200ms ease-out"
           }}
         >
           <img
@@ -2848,14 +3047,15 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
       {!isDesktop && (
         <>
-          <div style={{ ...topGradientStyle, opacity: showControls && hasRevealedHandoff ? 1 : 0, pointerEvents: "none" }} />
+          <div style={{ ...topGradientStyle, opacity: showControls && chromeVisible ? 1 : 0, transition: isExiting ? "opacity 110ms ease-out" : topGradientStyle.transition, pointerEvents: "none" }} />
 
           <button 
             onClick={(e) => { e.stopPropagation(); handleClose(); }} 
             style={{ 
               ...mobileBackButtonStyle, 
-              opacity: (showControls && hasRevealedHandoff) || adState === "playing" ? 1 : 0, 
-              pointerEvents: (showControls || adState === "playing") ? "auto" : "none", 
+              opacity: ((showControls && chromeVisible) || (adState === "playing" && !isExiting)) ? 1 : 0, 
+              transition: isExiting ? "opacity 110ms ease-out" : mobileBackButtonStyle.transition,
+              pointerEvents: ((showControls || adState === "playing") && !isExiting) ? "auto" : "none", 
               zIndex: 10010 
             }}
             title="Back"
@@ -2868,8 +3068,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
           {adState === "finished" && renderMoreMenuButton({
             right: "16px",
-            opacity: showControls && hasRevealedHandoff ? 1 : 0,
-            pointerEvents: showControls ? "auto" : "none",
+            opacity: showControls && chromeVisible ? 1 : 0,
+            transition: isExiting ? "opacity 110ms ease-out" : undefined,
+            pointerEvents: (showControls && !isExiting) ? "auto" : "none",
             zIndex: 10006
           })}
         </>
@@ -3054,12 +3255,17 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           height: `${desktopFrameMetrics.stageHeight}px`,
           opacity: hasRevealedHandoff ? 1 : 0.92,
           transition: "opacity 180ms ease-out",
-          ...(isExiting ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
+          ...(isLiveAdoptedExit ? {
+            backgroundColor: "transparent",
+            boxShadow: "none",
+            overflow: "visible"
+          } : {}),
+          ...(isExiting && !isLiveAdoptedExit ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
         } : {
           ...stageStyle,
           background: "transparent",
           flexDirection: "column",
-          ...(isExiting ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
+          ...(isExiting && !isLiveAdoptedExit ? { animation: "nhmPlayerExit 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards" } : {})
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -3067,7 +3273,11 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           ref={isDesktop ? desktopVideoPaneRef : undefined}
           style={isDesktop && desktopFrameMetrics ? {
             ...desktopVideoPaneStyle,
-            width: `${desktopFrameMetrics.videoWidth}px`
+            width: `${desktopFrameMetrics.videoWidth}px`,
+            ...(isLiveAdoptedExit ? {
+              backgroundColor: "transparent",
+              overflow: "visible"
+            } : {})
           } : { display: "flex", flex: 1, width: "100%", height: "100%", position: "relative" }}
           onMouseEnter={isDesktop ? wakeDesktopVideoControls : undefined}
           onMouseMove={isDesktop ? wakeDesktopVideoControls : undefined}
@@ -3079,7 +3289,8 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 aria-hidden="true"
                 style={{
                   ...desktopVideoTopVignetteStyle,
-                  opacity: showDesktopVideoControls ? 1 : 0.35
+                  opacity: isExiting ? 0 : (showDesktopVideoControls ? 1 : 0.35),
+                  transition: isExiting ? "opacity 110ms ease-out" : desktopVideoTopVignetteStyle.transition
                 }}
               />
               <button
@@ -3087,7 +3298,9 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
                 onClick={(e) => { e.stopPropagation(); handleClose(); }}
                 style={{
                   ...desktopStageCloseButtonStyle,
-                  opacity: showDesktopVideoControls ? 0.96 : 0.45,
+                  opacity: isExiting ? 0 : (showDesktopVideoControls ? 0.96 : 0.45),
+                  transition: isExiting ? "opacity 110ms ease-out" : desktopStageCloseButtonStyle.transition,
+                  pointerEvents: isExiting ? "none" : "auto",
                   zIndex: 10010
                 }}
                 aria-label="Close"
@@ -3544,14 +3757,15 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
 
           {!isDesktop && adState === "finished" && (
             <>
-              <div style={{ ...bottomGradientStyle, opacity: showControls && hasRevealedHandoff ? 1 : 0 }} />
+              <div style={{ ...bottomGradientStyle, opacity: showControls && chromeVisible ? 1 : 0, transition: isExiting ? "opacity 110ms ease-out" : bottomGradientStyle.transition }} />
 
               <div 
                 style={{
                   ...bottomUIWrapper,
-                  opacity: showControls && hasRevealedHandoff ? 1 : 0,
-                  transform: showControls && hasRevealedHandoff ? "translateY(0)" : "translateY(8px)",
-                  pointerEvents: showControls ? "auto" : "none"
+                  opacity: showControls && chromeVisible ? 1 : 0,
+                  transform: showControls && chromeVisible ? "translateY(0)" : "translateY(8px)",
+                  transition: isExiting ? "opacity 110ms ease-out, transform 110ms ease-out" : bottomUIWrapper.transition,
+                  pointerEvents: (showControls && !isExiting) ? "auto" : "none"
                 }}
                 onClick={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
@@ -3574,16 +3788,17 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
           )}
 
           {isDesktop && (
-            <div aria-hidden="true" style={desktopVideoRightSeamFeatherStyle} />
+            <div aria-hidden="true" style={{ ...desktopVideoRightSeamFeatherStyle, opacity: isExiting ? 0 : 1, transition: "opacity 100ms ease-out" }} />
           )}
 
           {isDesktop && adState === "finished" && (
             <div
               style={{
                 ...desktopVideoControlsScrimStyle,
-                opacity: showDesktopVideoControls ? 1 : 0,
-                transform: showDesktopVideoControls ? "translateY(0)" : "translateY(6px)",
-                pointerEvents: showDesktopVideoControls ? "auto" : "none"
+                opacity: (showDesktopVideoControls && !isExiting) ? 1 : 0,
+                transform: (showDesktopVideoControls && !isExiting) ? "translateY(0)" : "translateY(6px)",
+                transition: isExiting ? "opacity 110ms ease-out, transform 110ms ease-out" : desktopVideoControlsScrimStyle.transition,
+                pointerEvents: (showDesktopVideoControls && !isExiting) ? "auto" : "none"
               }}
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
@@ -3606,7 +3821,10 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
             data-desktop-player-side-pane="true"
             style={{
               ...desktopSidePaneStyle,
-              width: `${desktopFrameMetrics.sideWidth}px`
+              width: `${desktopFrameMetrics.sideWidth}px`,
+              opacity: isExiting ? 0 : 1,
+              transition: isExiting ? "opacity 110ms ease-out" : undefined,
+              pointerEvents: isExiting ? "none" : "auto"
             }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}

@@ -26,6 +26,9 @@ export function createFeedMediaHandoff({
   hlsInstance = null,
   videoUrl = null,
   sourceRect = null,
+  getReturnRect = null,
+  getReturnRadii = null,
+  getReturnMuted = null,
   dims = null,
   onReturnToFeed = null,
 }) {
@@ -39,7 +42,10 @@ export function createFeedMediaHandoff({
     activeHandoff = null;
     if (!stale.adopted) {
       if (typeof stale.onReturnToFeed === "function") {
-        stale.onReturnToFeed(stale.videoEl, stale.hlsInstance);
+        stale.onReturnToFeed(stale.videoEl, stale.hlsInstance, {
+          wasPlaying: false,
+          aborted: true,
+        });
       } else {
         disposeHandoffRecord(stale);
       }
@@ -61,6 +67,9 @@ export function createFeedMediaHandoff({
           height: Number(sourceRect.height || 0),
         }
       : null,
+    getReturnRect: typeof getReturnRect === "function" ? getReturnRect : null,
+    getReturnRadii: typeof getReturnRadii === "function" ? getReturnRadii : null,
+    getReturnMuted: typeof getReturnMuted === "function" ? getReturnMuted : null,
     dims:
       dims && Number(dims.width) > 0 && Number(dims.height) > 0
         ? { width: Number(dims.width), height: Number(dims.height) }
@@ -82,6 +91,12 @@ export function peekFeedMediaHandoff(handoffId, messageId) {
   return activeHandoff;
 }
 
+export function getActiveHandoffVideoEl(handoffId = null) {
+  if (!activeHandoff) return null;
+  if (handoffId && activeHandoff.handoffId !== handoffId) return null;
+  return activeHandoff.videoEl || null;
+}
+
 export function adoptFeedMediaHandoff(handoffId, messageId) {
   const match = peekFeedMediaHandoff(handoffId, messageId);
   if (!match) return null;
@@ -95,19 +110,64 @@ export function clearUnadoptedFeedMediaHandoff(handoffId) {
   const record = activeHandoff;
   activeHandoff = null;
   if (typeof record.onReturnToFeed === "function") {
-    record.onReturnToFeed(record.videoEl, record.hlsInstance);
+    record.onReturnToFeed(record.videoEl, record.hlsInstance, {
+      wasPlaying: false,
+      aborted: true,
+    });
   } else {
     disposeHandoffRecord(record);
   }
 }
 
-export function releaseFeedMediaHandoff(handoffId, { returnToFeed = true } = {}) {
+export function releaseFeedMediaHandoff(handoffId, options = {}) {
+  const {
+    returnToFeed = true,
+    wasPlaying = false,
+    currentTime = null,
+    videoUrl = null,
+    resumeInFeed = true,
+  } = options || {};
   if (!handoffId || !activeHandoff || activeHandoff.handoffId !== handoffId) return;
   const record = activeHandoff;
   activeHandoff = null;
   if (returnToFeed && typeof record.onReturnToFeed === "function") {
-    record.onReturnToFeed(record.videoEl, record.hlsInstance);
+    record.onReturnToFeed(record.videoEl, record.hlsInstance, {
+      wasPlaying: Boolean(wasPlaying),
+      currentTime: Number.isFinite(Number(currentTime)) ? Number(currentTime) : Number(record.videoEl?.currentTime || 0),
+      videoUrl: videoUrl || record.videoEl?.currentSrc || record.videoEl?.getAttribute?.("src") || record.videoUrl || null,
+      resumeInFeed: Boolean(resumeInFeed),
+    });
   } else {
     disposeHandoffRecord(record);
   }
+}
+
+/**
+ * Broadcasts the latest playback frame/position right as FullscreenPlayer starts closing,
+ * so non-adopted FeedPost instances can pre-seek offscreen before revealing instead of
+ * flashing an older frame or timestamp.
+ */
+export function notifyFeedFullscreenReturning({
+  messageId,
+  currentTime = 0,
+  duration = 0,
+  videoUrl = null,
+  wasPlaying = false,
+  isAdopted = false,
+}) {
+  if (typeof window === "undefined" || messageId === undefined || messageId === null) return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("fullscreenVideoReturning", {
+        detail: {
+          messageId: String(messageId),
+          currentTime: Number(currentTime || 0),
+          duration: Number(duration || 0),
+          videoUrl: videoUrl || null,
+          wasPlaying: Boolean(wasPlaying),
+          isAdopted: Boolean(isAdopted),
+        },
+      })
+    );
+  } catch (_) {}
 }

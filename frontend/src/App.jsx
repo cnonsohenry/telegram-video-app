@@ -60,7 +60,7 @@ import { APP_CONFIG } from "./config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle, isSessionAdExempt, syncStoredUnlocksFromUser } from "./utils/subscription";
 import { openPremiumUnlockModal } from "./utils/stars";
 import { evaluateAndTriggerPreOpenAd, syncVipAdFreeState } from "./utils/adManager";
-import { clearUnadoptedFeedMediaHandoff } from "./utils/mediaHandoff";
+import { clearUnadoptedFeedMediaHandoff, getActiveHandoffVideoEl } from "./utils/mediaHandoff";
 import { showToast, promptLogin, promptEmailVerification } from "./utils/toast";
 import { isBackgroundScrollLocked, acquireScrollLock, getLockedScrollY, updateLockedScrollY } from "./utils/scrollLock";
 import { claimAnonymousViewer, getAuthAndViewerHeaders, dispatchPauseAllMedia } from "./utils/viewer";
@@ -703,7 +703,11 @@ export default function App() {
 
       // 2. If video player was open and state no longer has videoPlayer, close video
       if (activeVideoRef.current && !state.videoPlayer) {
-        dispatchPauseAllMedia({ reason: "popstateCloseVideo" });
+        const handoffVideoEl = getActiveHandoffVideoEl(activeVideoRef.current?.handoff_id);
+        dispatchPauseAllMedia({
+          reason: "popstateCloseVideo",
+          ...(handoffVideoEl ? { exceptElement: handoffVideoEl } : {})
+        });
         activeVideoRef.current = null;
         setActiveVideo(null);
         setIsSharedVideoView(false);
@@ -1322,7 +1326,11 @@ export default function App() {
   }, []);
 
   const handleCloseVideo = useCallback(() => {
-    dispatchPauseAllMedia({ reason: "closeVideo" });
+    const handoffVideoEl = getActiveHandoffVideoEl(activeVideoRef.current?.handoff_id);
+    dispatchPauseAllMedia({
+      reason: "closeVideo",
+      ...(handoffVideoEl ? { exceptElement: handoffVideoEl } : {})
+    });
     const hadCommentModal = Boolean(activeCommentVideoRef.current && window.history.state?.commentModal);
     activeCommentVideoRef.current = null;
     setActiveCommentVideo(null);
@@ -1971,7 +1979,11 @@ export default function App() {
       setActiveCommentVideo(null);
       setIsSearchModalOpen(false);
       // Pause other background media synchronously without breaking any handed-off video element
-      dispatchPauseAllMedia({ reason: "openVideo" });
+      const handoffVideoEl = pendingHandoffId ? getActiveHandoffVideoEl(pendingHandoffId) : null;
+      dispatchPauseAllMedia({
+        reason: "openVideo",
+        ...(handoffVideoEl ? { exceptElement: handoffVideoEl } : {})
+      });
       setVideoZIndex(getNextZIndex());
 
       const headers = getAuthAndViewerHeaders();

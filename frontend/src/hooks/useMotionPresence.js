@@ -77,10 +77,13 @@ export function useMotionPresence(value, durationMs = MOTION_DURATIONS.pop) {
     };
   }, []);
 
+  const effectiveDuration = prefersReducedMotion() ? 0 : Math.max(0, Number(durationMs || 0));
+  const immediateExiting = Boolean(!isOpen && mounted && effectiveDuration > 0);
+
   return {
     mounted: isOpen || mounted,
     isActive: isOpen,
-    isExiting: !isOpen && isExiting,
+    isExiting: immediateExiting || (!isOpen && isExiting),
     value: isOpen ? value : retainedRef.current,
   };
 }
