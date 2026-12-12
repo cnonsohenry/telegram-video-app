@@ -23,6 +23,10 @@ import {
 } from "./adminExport.js";
 import { createAdminAiAuditRouter, getEngineClientConfig } from "./adminAiAudit.js";
 import { reconcilePendingCryptoTransactions, verifySingleCryptoTransactionById } from "./controllers/crypto.js";
+import {
+  fetchCreatorMonetizationReconciliation,
+  executeCreatorMonetizationRemediation,
+} from "./creatorMonetizationAudit.js";
 
 const router = express.Router();
 
@@ -1589,23 +1593,26 @@ export async function migrateLegacyVipToCreator(poolInstance) {
     const videosMoved = vidsUpdateRes.rowCount || 0;
     console.log(`[MIGRATE VIP] Reassigned ${videosMoved} unassigned legacy premium videos to @naijaxxx (ID: ${creatorAppUserId}).`);
 
-    // 3. Move all existing VIP/Premium users into creator_subscriptions for @naijahomemade
+    // 3. Backfill ONLY legacy Platform VIP accounts (is_premium = TRUE) that have no existing @naijaxxx subscription row.
+    // CRITICAL: Never grant free 10-year @naijaxxx access to non-premium buyers (e.g. star_topup / creator_tip / other creator_sub)
+    // and NEVER overwrite existing timed subscriptions' expires_at on restart!
     const subsRes = await db.query(
       `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, status, expires_at)
        SELECT DISTINCT u.id, $1::BIGINT, 15, 'active', NOW() + INTERVAL '10 years'
        FROM app_users u
-       LEFT JOIN transactions t ON u.id = t.app_user_id AND t.status = 'APPROVED'
-       WHERE (u.is_premium = TRUE OR t.id IS NOT NULL)
+       WHERE u.is_premium = TRUE
          AND u.id != $1::INTEGER
-       ON CONFLICT (subscriber_id, creator_id) DO UPDATE 
-       SET status = 'active', 
-           expires_at = GREATEST(creator_subscriptions.expires_at, NOW() + INTERVAL '10 years')
+         AND NOT EXISTS (
+           SELECT 1 FROM creator_subscriptions cs
+           WHERE cs.subscriber_id = u.id AND cs.creator_id = $1::BIGINT
+         )
+       ON CONFLICT (subscriber_id, creator_id) DO NOTHING
        RETURNING subscriber_id`,
       [Number(creatorAppUserId)]
     );
 
     const usersMoved = subsRes.rowCount || 0;
-    console.log(`[MIGRATE VIP] Subscribed ${usersMoved} legacy VIP/premium users to @naijahomemade.`);
+    console.log(`[MIGRATE VIP] Backfilled ${usersMoved} missing legacy Platform VIP subscription(s) to @naijaxxx.`);
 
     // 4. Double check subscriber count
     const countCheck = await db.query(
@@ -1652,6 +1659,10 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
           COALESCE(u.creator_category, 'Creator') AS creator_category,
           COALESCE(u.subscription_price, 0) AS subscription_price,
           COALESCE(u.is_verified, false) AS is_verified,
+          COALESCE(u.email_verified, false) AS email_verified,
+          COALESCE(u.kyc_status, 'none') AS kyc_status,
+          COALESCE(u.is_banned, false) AS is_banned,
+          COALESCE(u.earned_stars, 0)::bigint AS earned_stars,
           COALESCE(u.is_creator, false) AS is_creator,
           COALESCE(u.is_managed, false) AS is_managed,
           u.telegram_user_id,
@@ -1671,12 +1682,16 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
         SELECT
           v.uploader_id,
           COUNT(*)::bigint AS posts_count,
+          COUNT(*) FILTER (WHERE LOWER(COALESCE(v.category, '')) = 'premium')::bigint AS vip_posts_count,
           COALESCE(SUM(v.views), 0)::bigint AS total_views,
           COUNT(*) FILTER (WHERE v.created_at >= NOW() - INTERVAL '24 hours')::bigint AS posts_24h,
           MAX(v.created_at) AS last_posted_at
         FROM videos v
         WHERE v.uploader_id IS NOT NULL
         GROUP BY v.uploader_id
+      ),
+      kyc_doc_users AS (
+        SELECT DISTINCT user_id FROM creator_kyc_requests WHERE status = 'verified'
       ),
       uploader_creator_map AS (
         SELECT creator_id, ref_id AS uploader_id FROM creator_ref_ids
@@ -1690,6 +1705,7 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
         SELECT
           m.creator_id,
           COALESCE(SUM(v.posts_count), 0)::bigint AS posts_count,
+          COALESCE(SUM(v.vip_posts_count), 0)::bigint AS vip_posts_count,
           COALESCE(SUM(v.total_views), 0)::bigint AS total_views,
           COALESCE(SUM(v.posts_24h), 0)::bigint AS posts_24h,
           MAX(v.last_posted_at) AS last_posted_at
@@ -1767,6 +1783,11 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
         tc.creator_category,
         tc.subscription_price,
         tc.is_verified,
+        tc.email_verified,
+        tc.kyc_status,
+        tc.is_banned,
+        tc.earned_stars,
+        (kd.user_id IS NOT NULL) AS has_kyc_doc,
         tc.is_creator,
         tc.is_managed,
         tc.telegram_user_id,
@@ -1778,12 +1799,14 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
         COALESCE(tp.tips_count, 0) AS tips_count,
         COALESCE(tp.tips_total, 0) AS tips_total,
         COALESCE(vs.posts_count, 0) AS posts_count,
+        COALESCE(vs.vip_posts_count, 0) AS vip_posts_count,
         COALESCE(vs.total_views, 0) AS total_views,
         COALESCE(vs.posts_24h, 0) AS posts_24h,
         vs.last_posted_at,
         COALESCE(sts.active_stories_count, 0) AS active_stories_count,
         COALESCE(ns.notes_count, 0) AS notes_count
       FROM target_creators tc
+      LEFT JOIN kyc_doc_users kd ON kd.user_id = tc.id
       LEFT JOIN sub_stats ss ON ss.creator_id = tc.id
       LEFT JOIN tx_stats ts ON ts.creator_id = tc.id
       LEFT JOIN tip_stats tp ON tp.creator_id = tc.id
@@ -1815,6 +1838,12 @@ async function fetchAdminCreatorsData({ timeWindow = null } = {}) {
       tips_total: Number(c.tips_total || 0),
       gifts_total_stars: Number(c.tips_total || 0),
       posts_count: Number(c.posts_count || 0),
+      vip_posts_count: Number(c.vip_posts_count || 0),
+      earned_stars: Number(c.earned_stars || 0),
+      email_verified: Boolean(c.email_verified),
+      kyc_status: c.kyc_status || "none",
+      has_kyc_doc: Boolean(c.has_kyc_doc),
+      is_banned: Boolean(c.is_banned),
       total_views: Number(c.total_views || 0),
       posts_24h: Number(c.posts_24h || 0),
       active_stories_count: Number(c.active_stories_count || 0),
@@ -1854,6 +1883,35 @@ router.post("/creators/sync-telegram", authenticateToken, isAdmin, async (req, r
   } catch (err) {
     console.error("[ADMIN SYNC TELEGRAM CREATORS ROUTE ERROR]", err);
     res.status(500).json({ error: "Failed to sync Telegram creators" });
+  }
+});
+
+// 🟢 10B-2. CREATOR MONETIZATION RECONCILIATION & PAYWALL EFFICIENCY AUDIT
+router.get("/creators/monetization-reconciliation", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(365, Number(req.query.days) || 30));
+    const report = await fetchCreatorMonetizationReconciliation(pool, { days });
+    res.json({ success: true, ...report });
+  } catch (err) {
+    console.error("[ADMIN MONETIZATION RECONCILIATION ERROR]", err);
+    res.status(500).json({ error: "Failed to run creator monetization reconciliation" });
+  }
+});
+
+// 🟢 10B-3. SAFE IDEMPOTENT REMEDIATION OF CREATOR MONETIZATION CONTROL GAPS
+router.post("/creators/reconcile-monetization", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const actions = Array.isArray(req.body?.actions) ? req.body.actions : [];
+    const days = Math.max(1, Math.min(365, Number(req.body?.days) || 30));
+    const remediation = await executeCreatorMonetizationRemediation(pool, {
+      actions,
+      adminId: req.user?.id || null,
+    });
+    const reconciliation = await fetchCreatorMonetizationReconciliation(pool, { days });
+    res.json({ success: true, remediation, reconciliation });
+  } catch (err) {
+    console.error("[ADMIN REMEDIATE MONETIZATION ERROR]", err);
+    res.status(500).json({ error: "Failed to apply monetization remediation" });
   }
 });
 
@@ -1948,9 +2006,23 @@ router.put("/creator/:id", authenticateToken, isAdmin, async (req, res) => {
       username
     } = req.body;
 
+    const curRes = await pool.query(
+      `SELECT id, role, COALESCE(is_managed, FALSE) AS is_managed, COALESCE(is_verified, FALSE) AS is_verified,
+              COALESCE(kyc_status, 'none') AS kyc_status, COALESCE(subscription_price, 0)::numeric AS subscription_price
+       FROM app_users WHERE id = $1 LIMIT 1`,
+      [creatorId]
+    );
+    if (curRes.rows.length === 0) {
+      return res.status(404).json({ error: "Creator not found" });
+    }
+    const curCreator = curRes.rows[0];
+    const effectiveManaged = is_managed !== undefined ? Boolean(is_managed) : Boolean(curCreator.is_managed);
+    const effectiveVerified = is_verified !== undefined ? Boolean(is_verified) : (Boolean(curCreator.is_verified) && curCreator.kyc_status === "verified");
+
     const updates = [];
     const values = [];
     let idx = 1;
+    let priceExplicitlySet = false;
 
     if (is_verified !== undefined) {
       const nextVerified = Boolean(is_verified);
@@ -1975,12 +2047,21 @@ router.put("/creator/:id", authenticateToken, isAdmin, async (req, res) => {
     }
 
     if (subscription_price !== undefined) {
-      const price = Number(subscription_price);
-      if (!Number.isFinite(price) || price < 0) {
-        return res.status(400).json({ error: "Invalid subscription price" });
+      const price = Math.round(Number(subscription_price));
+      if (!Number.isFinite(price) || price < 0 || (price > 0 && (price < 500 || price > 10000))) {
+        return res.status(400).json({ error: "Monthly VIP rate must be 0 (Free) or between 500 Stars ($5) and 10,000 Stars ($100)." });
+      }
+      if (price > 0 && !effectiveManaged && curCreator.role !== "admin" && !effectiveVerified) {
+        return res.status(400).json({ error: "Verify this web creator (18+ KYC) before setting a non-zero subscription price." });
       }
       updates.push(`subscription_price = $${idx++}`);
       values.push(price);
+      priceExplicitlySet = true;
+    }
+
+    // Safety guard: revoking verification on a non-managed web creator automatically zeroes active VIP pricing
+    if (!priceExplicitlySet && is_verified === false && !effectiveManaged && curCreator.role !== "admin" && Number(curCreator.subscription_price || 0) > 0) {
+      updates.push(`subscription_price = 0`);
     }
 
     if (creator_category !== undefined) {

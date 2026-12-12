@@ -21,7 +21,7 @@ import {
   RefreshCw
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { CREATOR_STAR_PRESETS, formatStars, starsToUsd } from "../utils/stars";
+import { CREATOR_STAR_PRESETS, MIN_CREATOR_SUB_STARS, MAX_CREATOR_SUB_STARS, getPremiumVideoUnlockStars, formatStars, starsToUsd } from "../utils/stars";
 import { showToast, openFeedbackSheet } from "../utils/toast";
 import { StarMark, StarAmount } from "./StarEmblems";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
@@ -1365,7 +1365,9 @@ export default function CreatorSetupModal({ user, onClose, onSetupSuccess }) {
                 </div>
                 <span style={hintStyle}>
                   {Number(subscriptionPrice) > 0
-                    ? `Fans spend ${formatStars(subscriptionPrice)} Stars/month (${starsToUsd(subscriptionPrice)} USD) for unlimited VIP drops.`
+                    ? (Number(subscriptionPrice) < MIN_CREATOR_SUB_STARS || Number(subscriptionPrice) > MAX_CREATOR_SUB_STARS
+                        ? `Paid VIP tier must be between ${MIN_CREATOR_SUB_STARS.toLocaleString()} and ${MAX_CREATOR_SUB_STARS.toLocaleString()} Stars/month (or 0 for Free).`
+                        : `Fans spend ${formatStars(subscriptionPrice)} Stars/month (${starsToUsd(subscriptionPrice)} USD) for unlimited VIP drops · Single-clip PPV unlock: ${getPremiumVideoUnlockStars(subscriptionPrice)} Stars.`)
                     : "Fans can follow for free and send gifts or unlock individual VIP clips with Stars."}
                 </span>
               </div>

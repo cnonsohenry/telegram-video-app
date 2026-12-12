@@ -1,5 +1,7 @@
 export const STARS_PER_USD = 100; // 100 Stars = $1 USD ($0.01 / Star)
 export const MIN_STAR_DEPOSIT = 1000;
+export const MIN_CREATOR_SUB_STARS = 500;
+export const MAX_CREATOR_SUB_STARS = 10000;
 
 export const STAR_BUNDLES = [
   { id: "stars_1000", stars: 1000, price_usd: 10, price_ngn: 15000, label: "1,000 Stars", tag: "Starter" },
@@ -26,7 +28,7 @@ export const GIFT_CATALOG = [
   { id: "crown", name: "Sovereign Crown", emoji: "👑", stars: 5000, accent: "#e5c16c", tier: "Reserve" },
 ];
 
-export const CREATOR_STAR_PRESETS = [500, 1000, 1500, 2500, 5000];
+export const CREATOR_STAR_PRESETS = [500, 1000, 1500, 2500, 3500];
 
 export function getPremiumVideoUnlockStars(videoOrPrice) {
   const raw =

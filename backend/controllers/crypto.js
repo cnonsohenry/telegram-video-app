@@ -1,7 +1,14 @@
 import axios from "axios";
 import crypto from "crypto";
 import crmService from "../services/crmService.js";
-import { findStarBundleByAmountOrId, creditUserStars, STARS_PER_USD, MIN_STAR_DEPOSIT, MIN_STAR_DEPOSIT_USD } from "../stars.js";
+import {
+  findStarBundleByAmountOrId,
+  creditUserStars,
+  isCreatorMonetizationEligible,
+  STARS_PER_USD,
+  MIN_STAR_DEPOSIT,
+  MIN_STAR_DEPOSIT_USD,
+} from "../stars.js";
 import { createNotification } from "../notifications.js";
 import { recordServerBehaviorEvent } from "../behaviorAnalytics.js";
 
@@ -127,7 +134,17 @@ export const createCryptoPayment = async (req, res, pool) => {
       }
 
       const appUserRes = await pool.query(
-        "SELECT id, username, display_name FROM app_users WHERE LOWER(username) = LOWER($1)",
+        `SELECT id, username, display_name, role,
+                COALESCE(is_creator, FALSE) AS is_creator,
+                COALESCE(is_managed, FALSE) AS is_managed,
+                COALESCE(is_verified, FALSE) AS is_verified,
+                COALESCE(email_verified, FALSE) AS email_verified,
+                COALESCE(kyc_status, 'none') AS kyc_status,
+                COALESCE(is_banned, FALSE) AS is_banned,
+                COALESCE(subscription_price, 0)::int AS subscription_price
+         FROM app_users
+         WHERE LOWER(username) = LOWER($1)
+         LIMIT 1`,
         [creator_username]
       );
       targetCreator = appUserRes.rows[0];
@@ -144,12 +161,39 @@ export const createCryptoPayment = async (req, res, pool) => {
         return res.status(404).json({ success: false, error: "Creator not found" });
       }
 
+      if (targetCreator.is_banned) {
+        return res.status(403).json({ success: false, error: "This creator account is currently suspended." });
+      }
+
       creatorId = targetCreator.id;
       if (String(app_user_id) === String(creatorId)) {
         return res.status(400).json({ success: false, error: "You cannot pay yourself" });
       }
 
       if (payment_type === "creator_sub") {
+        if (!isCreatorMonetizationEligible(targetCreator)) {
+          return res.status(403).json({
+            success: false,
+            code: "CREATOR_NOT_MONETIZATION_ELIGIBLE",
+            error: "This creator has not completed 18+ identity verification to accept paid VIP subscriptions.",
+          });
+        }
+        const creatorStarPrice = Math.max(0, Math.round(Number(targetCreator.subscription_price || 0)));
+        if (creatorStarPrice <= 0) {
+          return res.status(400).json({
+            success: false,
+            error: "This creator offers free access and does not require a paid VIP checkout.",
+          });
+        }
+        const expectedUsd = Number((creatorStarPrice / STARS_PER_USD).toFixed(2));
+        if (numericAmount + 0.01 < expectedUsd) {
+          return res.status(400).json({
+            success: false,
+            error: `Creator VIP rate is $${expectedUsd} USD (${creatorStarPrice.toLocaleString()} Stars).`,
+          });
+        }
+        // Always bill the authoritative server-side creator price
+        numericAmount = expectedUsd;
         orderDescription = `VIP Subscription to @${targetCreator.username} for User ${app_user_id}`;
       } else {
         orderDescription = `Gift to @${targetCreator.username} from User ${app_user_id}`;
@@ -332,9 +376,27 @@ export const fulfillCryptoOrder = async (pool, orderId, extraMeta = null) => {
         `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
          VALUES ($1, $2, $3, $4, 'active', NOW() + INTERVAL '30 days')
          ON CONFLICT (subscriber_id, creator_id)
-         DO UPDATE SET status = 'active', amount_paid = $3, stars_paid = $4, expires_at = NOW() + INTERVAL '30 days'`,
+         DO UPDATE SET status = 'active',
+                       amount_paid = $3,
+                       stars_paid = $4,
+                       expires_at = GREATEST(COALESCE(creator_subscriptions.expires_at, NOW()), NOW()) + INTERVAL '30 days'`,
         [tx.app_user_id, tx.creator_id, tx.expected_amount, starsPaid]
       );
+      if (starsPaid > 0) {
+        const fanRow = await client.query("SELECT username FROM app_users WHERE id = $1 LIMIT 1", [tx.app_user_id]);
+        const fanHandle = fanRow.rows[0]?.username || "member";
+        await creditUserStars(client, {
+          userId: tx.creator_id,
+          stars: starsPaid,
+          txType: "sub_earned",
+          title: `VIP Subscriber @${fanHandle} (Crypto)`,
+          counterpartyId: tx.app_user_id,
+          referenceId: String(orderId),
+          usdEquivalent: Number(tx.expected_amount || 0),
+          countAsEarned: true,
+          metadata: { order_id: orderId, paid_via: "crypto", subscriber_id: tx.app_user_id, subscriber_username: fanHandle },
+        }).catch((e) => console.warn("[CRYPTO-SUB] Creator Stars credit notice:", e.message));
+      }
       await client
         .query(
           `INSERT INTO creator_follows (follower_id, creator_id)

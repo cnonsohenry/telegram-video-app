@@ -10,6 +10,55 @@ import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
 export const STARS_PER_USD = 100; // 100 Stars = $1 USD ($0.01 per Star)
 export const MIN_STAR_DEPOSIT = 1000;
 export const MIN_STAR_DEPOSIT_USD = MIN_STAR_DEPOSIT / STARS_PER_USD;
+export const MIN_CREATOR_SUB_STARS = 500;   // $5 minimum non-zero monthly VIP rate
+export const MAX_CREATOR_SUB_STARS = 10000; // $100 maximum monthly VIP rate
+export const STANDARD_CREATOR_TIERS = [
+  { id: "entry", label: "Entry", stars: 500, price_usd: 5, ppv_stars: 2 },
+  { id: "starter", label: "Starter", stars: 1000, price_usd: 10, ppv_stars: 2 },
+  { id: "standard", label: "Standard", stars: 1500, price_usd: 15, ppv_stars: 3 },
+  { id: "vip", label: "VIP", stars: 2500, price_usd: 25, ppv_stars: 4 },
+  { id: "elite", label: "Elite", stars: 3500, price_usd: 35, ppv_stars: 5 },
+];
+
+/**
+ * Shared monetization eligibility policy:
+ * - Banned accounts can NEVER accept paid subscriptions or PPV unlocks.
+ * - Admins and platform-managed creators are eligible.
+ * - Independent web creators MUST have verified email + approved 18+ KYC (is_verified && kyc_status === 'verified').
+ */
+export function isCreatorMonetizationEligible(creator) {
+  if (!creator) return false;
+  if (creator.is_banned === true) return false;
+  if (creator.role === "admin" || creator.is_managed === true) return true;
+  return (
+    Boolean(creator.is_creator) &&
+    Boolean(creator.email_verified) &&
+    Boolean(creator.is_verified) &&
+    String(creator.kyc_status || "").toLowerCase() === "verified"
+  );
+}
+
+/**
+ * Validates a creator's monthly subscription_price in Stars.
+ * Allows 0 (Free) or integers in [MIN_CREATOR_SUB_STARS, MAX_CREATOR_SUB_STARS].
+ */
+export function validateCreatorSubscriptionPrice(rawPrice) {
+  const parsed = Math.round(Number(rawPrice || 0));
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { ok: false, price: 0, error: "Invalid subscription price." };
+  }
+  if (parsed === 0) {
+    return { ok: true, price: 0, error: null };
+  }
+  if (parsed < MIN_CREATOR_SUB_STARS || parsed > MAX_CREATOR_SUB_STARS) {
+    return {
+      ok: false,
+      price: parsed,
+      error: `Monthly VIP rate must be 0 (Free) or between ${MIN_CREATOR_SUB_STARS.toLocaleString()} Stars ($${MIN_CREATOR_SUB_STARS / STARS_PER_USD}) and ${MAX_CREATOR_SUB_STARS.toLocaleString()} Stars ($${MAX_CREATOR_SUB_STARS / STARS_PER_USD}).`
+    };
+  }
+  return { ok: true, price: parsed, error: null };
+}
 
 export const STAR_BUNDLES = [
   { id: "stars_1000", stars: 1000, price_usd: 10, price_ngn: 15000, label: "1,000 Stars", tag: "Starter", bonus_stars: 0 },
@@ -338,7 +387,13 @@ async function resolveCreatorTarget(db, identifier) {
   const isNum = /^\d+$/.test(clean);
   const res = await db.query(
     `SELECT id, username, display_name, avatar_url, COALESCE(subscription_price, 0)::int AS subscription_price,
-            telegram_user_id, COALESCE(is_creator, FALSE) AS is_creator
+            telegram_user_id, role,
+            COALESCE(is_creator, FALSE) AS is_creator,
+            COALESCE(is_managed, FALSE) AS is_managed,
+            COALESCE(is_verified, FALSE) AS is_verified,
+            COALESCE(email_verified, FALSE) AS email_verified,
+            COALESCE(kyc_status, 'none') AS kyc_status,
+            COALESCE(is_banned, FALSE) AS is_banned
      FROM app_users
      WHERE LOWER(username) = LOWER($1) OR ($2::BOOLEAN AND id = $3::BIGINT)
      LIMIT 1`,
@@ -523,8 +578,19 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
         await client.query("ROLLBACK");
         return res.status(400).json({ error: "You cannot subscribe to yourself" });
       }
+      if (target.is_banned) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({ error: "This creator account is currently suspended." });
+      }
 
       const starPrice = Math.max(0, Math.round(Number(target.subscription_price || 0)));
+      if (starPrice > 0 && !isCreatorMonetizationEligible(target)) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          error: "This creator has not completed 18+ identity verification to accept paid VIP subscriptions.",
+          code: "CREATOR_NOT_MONETIZATION_ELIGIBLE"
+        });
+      }
       const usdValue = Number((starPrice / STARS_PER_USD).toFixed(2));
       let newFanBalance = null;
 
@@ -852,16 +918,36 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
       let videoCreator = null;
       if (video.uploader_id) {
         const uploaderStr = String(video.uploader_id).trim();
-        const cRes = await client.query(
-          `SELECT id, username, display_name, telegram_user_id, role, is_creator,
-                  COALESCE(subscription_price, 0)::numeric AS subscription_price
-           FROM app_users
-           WHERE id::text = $1
-              OR (telegram_user_id IS NOT NULL AND telegram_user_id::text = $1)
-              OR (username IS NOT NULL AND LOWER(username) = LOWER($1))
-           LIMIT 1`,
-          [uploaderStr]
-        );
+        const isNumUploader = /^-?\d+$/.test(uploaderStr);
+        const cRes = isNumUploader
+          ? await client.query(
+              `SELECT id, username, display_name, telegram_user_id, role,
+                      COALESCE(is_creator, FALSE) AS is_creator,
+                      COALESCE(is_managed, FALSE) AS is_managed,
+                      COALESCE(is_verified, FALSE) AS is_verified,
+                      COALESCE(email_verified, FALSE) AS email_verified,
+                      COALESCE(kyc_status, 'none') AS kyc_status,
+                      COALESCE(is_banned, FALSE) AS is_banned,
+                      COALESCE(subscription_price, 0)::numeric AS subscription_price
+               FROM app_users
+               WHERE id::bigint = $1::bigint OR telegram_user_id = $1::bigint
+               LIMIT 1`,
+              [uploaderStr]
+            )
+          : await client.query(
+              `SELECT id, username, display_name, telegram_user_id, role,
+                      COALESCE(is_creator, FALSE) AS is_creator,
+                      COALESCE(is_managed, FALSE) AS is_managed,
+                      COALESCE(is_verified, FALSE) AS is_verified,
+                      COALESCE(email_verified, FALSE) AS email_verified,
+                      COALESCE(kyc_status, 'none') AS kyc_status,
+                      COALESCE(is_banned, FALSE) AS is_banned,
+                      COALESCE(subscription_price, 0)::numeric AS subscription_price
+               FROM app_users
+               WHERE LOWER(username) = LOWER($1)
+               LIMIT 1`,
+              [uploaderStr]
+            );
         if (cRes.rows.length > 0) {
           videoCreator = cRes.rows[0];
         }
@@ -940,6 +1026,14 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
       let starsSpent = 0;
       let newBalance = Number(currentUser.stars_balance || 0);
       const unlockCost = getPremiumVideoUnlockStars(effectiveSubPrice);
+
+      if (!alreadyHasAccess && videoCreator && !isOfficialSeries && !isCreatorMonetizationEligible(videoCreator)) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          error: "This creator is not verified for paid VIP unlocks.",
+          code: "CREATOR_NOT_MONETIZATION_ELIGIBLE"
+        });
+      }
 
       if (!alreadyHasAccess) {
         const creatorLabel = videoCreator?.username ? `@${videoCreator.username}` : "VIP";

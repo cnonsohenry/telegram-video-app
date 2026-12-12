@@ -30,7 +30,7 @@ import { showToast, showConfirm } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
-import { CREATOR_STAR_PRESETS, formatStars, starsToUsd } from "../utils/stars";
+import { CREATOR_STAR_PRESETS, MIN_CREATOR_SUB_STARS, MAX_CREATOR_SUB_STARS, getPremiumVideoUnlockStars, formatStars, starsToUsd } from "../utils/stars";
 import { StarMark, StarAmount, GiftEmblem } from "./StarEmblems";
 
 function formatCompact(num) {
@@ -1261,8 +1261,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
                     </div>
                     <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "8px", lineHeight: "1.4" }}>
                       {Number(editPrice) > 0
-                        ? `Fans spend ${Number(editPrice).toLocaleString()} Stars/month (${starsToUsd(editPrice)} USD) to unlock your VIP releases.`
-                        : "Set to 0 for free access, or choose a monthly Star rate."}
+                        ? (Number(editPrice) < MIN_CREATOR_SUB_STARS || Number(editPrice) > MAX_CREATOR_SUB_STARS
+                            ? `Paid VIP rate must be between ${MIN_CREATOR_SUB_STARS.toLocaleString()} and ${MAX_CREATOR_SUB_STARS.toLocaleString()} Stars/month (or 0 for Free).`
+                            : `Fans spend ${Number(editPrice).toLocaleString()} Stars/month (${starsToUsd(editPrice)} USD) for unlimited VIP drops · Single-clip PPV unlock: ${getPremiumVideoUnlockStars(editPrice)} Stars.`)
+                        : "Set to 0 for free access, or choose a monthly Star tier (500–10,000 Stars)."}
                     </div>
                   </div>
 

@@ -18,6 +18,7 @@ import AdminExportModal from "./AdminExportModal";
 import AdminKycTab from "./AdminKycTab";
 import AdminTasksTab from "./AdminTasksTab";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
+import AdminCreatorMonetizationPanel from "./AdminCreatorMonetizationPanel";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
 import { APP_CONFIG } from "../config";
 import { showToast, showConfirm } from "../utils/toast";
@@ -528,10 +529,15 @@ export default function AdminDashboard({ user, onLogout }) {
   // Creators filtering
   const filteredCreators = useMemo(() => {
     return creatorsList.filter(c => {
+      const price = Number(c.subscription_price || 0);
+      const isKycVerified = c.is_managed || (Boolean(c.is_verified) && Boolean(c.email_verified) && String(c.kyc_status || "").toLowerCase() === "verified");
       if (creatorFilter === "verified" && !c.is_verified) return false;
       if (creatorFilter === "unverified" && c.is_verified) return false;
-      if (creatorFilter === "paid" && Number(c.subscription_price || 0) === 0) return false;
-      if (creatorFilter === "free" && Number(c.subscription_price || 0) > 0) return false;
+      if (creatorFilter === "paid" && price === 0) return false;
+      if (creatorFilter === "free" && price > 0) return false;
+      if (creatorFilter === "unverified_paid" && !(price > 0 && !isKycVerified)) return false;
+      if (creatorFilter === "empty_paywall" && !(price > 0 && Number(c.vip_posts_count || 0) === 0)) return false;
+      if (creatorFilter === "converting" && Number(c.subscribers_count || 0) === 0) return false;
       if (creatorFilter === "telegram" && !c.is_managed) return false;
       if (creatorFilter === "web" && c.is_managed) return false;
       if (creatorCategoryFilter !== "all" && c.creator_category !== creatorCategoryFilter) return false;
@@ -3348,6 +3354,14 @@ export default function AdminDashboard({ user, onLogout }) {
                     />
                   </div>
 
+                  <AdminCreatorMonetizationPanel
+                    onSelectCreatorFilter={(nextFilter) => {
+                      setCreatorFilter(nextFilter);
+                      setCurrentPage(1);
+                    }}
+                    onAfterRemediation={() => fetchData()}
+                  />
+
                   {/* Filter Toolbar */}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
@@ -3358,6 +3372,9 @@ export default function AdminDashboard({ user, onLogout }) {
                         { id: "verified", label: "Verified Only" },
                         { id: "unverified", label: "Unverified" },
                         { id: "paid", label: "Paid Subscriptions" },
+                        { id: "unverified_paid", label: "Unverified w/ Price" },
+                        { id: "empty_paywall", label: "Empty Paywall (0 VIP)" },
+                        { id: "converting", label: "Converting" },
                         { id: "free", label: "Free Follow" }
                       ].map(f => (
                         <button
@@ -3499,7 +3516,12 @@ export default function AdminDashboard({ user, onLogout }) {
                                 </td>
                                 <td style={tdStyle}>
                                   <span style={{ fontWeight: "600", color: CF.textPrimary, fontFamily: CF.mono }}>{c.posts_count || 0} posts</span>
-                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>{(c.total_views || 0).toLocaleString()} views</span>
+                                  <span style={{ display: "block", fontSize: "10px", color: CF.textMuted, fontFamily: CF.mono }}>
+                                    {(c.total_views || 0).toLocaleString()} views ·{" "}
+                                    <span style={{ color: Number(c.vip_posts_count || 0) > 0 ? CF.accent : (Number(c.subscription_price || 0) > 0 ? CF.warning : CF.textMuted) }}>
+                                      {Number(c.vip_posts_count || 0)} VIP
+                                    </span>
+                                  </span>
                                 </td>
                                 <td style={tdStyle}>
                                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -3524,22 +3546,31 @@ export default function AdminDashboard({ user, onLogout }) {
                                   </div>
                                 </td>
                                 <td style={tdStyle}>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleVerify(c)}
-                                    disabled={updatingCreatorId === c.id}
-                                    style={{
-                                      ...cfStyles.btnSecondary,
-                                      padding: "4px 9px",
-                                      fontSize: "11px",
-                                      background: c.is_verified ? CF.accentBg : CF.bgElevated,
-                                      borderColor: c.is_verified ? CF.accentBorder : CF.borderStrong,
-                                      color: c.is_verified ? CF.accent : CF.textMuted
-                                    }}
-                                  >
-                                    {c.is_verified ? <TwitterVerifiedBadge size={12} /> : <CheckCircle size={12} color={CF.textMuted} />}
-                                    <span>{c.is_verified ? "Verified" : "Unverified"}</span>
-                                  </button>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleVerify(c)}
+                                      disabled={updatingCreatorId === c.id}
+                                      style={{
+                                        ...cfStyles.btnSecondary,
+                                        padding: "4px 9px",
+                                        fontSize: "11px",
+                                        background: c.is_verified ? CF.accentBg : CF.bgElevated,
+                                        borderColor: c.is_verified ? CF.accentBorder : CF.borderStrong,
+                                        color: c.is_verified ? CF.accent : CF.textMuted
+                                      }}
+                                    >
+                                      {c.is_verified ? <TwitterVerifiedBadge size={12} /> : <CheckCircle size={12} color={CF.textMuted} />}
+                                      <span>{c.is_verified ? "Verified" : "Unverified"}</span>
+                                    </button>
+                                    {!c.is_managed && (
+                                      <span style={{ fontSize: "10px", fontFamily: CF.mono, color: c.kyc_status === "verified" ? (c.has_kyc_doc ? CF.success : CF.warning) : CF.textMuted }}>
+                                        {c.kyc_status === "verified"
+                                          ? (c.has_kyc_doc ? "KYC Doc ✓" : "Manual KYC")
+                                          : `KYC: ${c.kyc_status || "none"}`}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td style={tdStyle}>
                                   <button

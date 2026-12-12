@@ -44,7 +44,7 @@ import { queueBackgroundPrewatermark } from "./watermark.js";
 import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
 import { resolveViewerIdentity, getUserAffinityProfile, invalidateForYouCacheForViewer, attachWatchStateToVideos } from "./personalization.js";
 import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
-import { STARS_PER_USD } from "./stars.js";
+import { STARS_PER_USD, isCreatorMonetizationEligible, validateCreatorSubscriptionPrice } from "./stars.js";
 
 const router = express.Router();
 
@@ -173,10 +173,7 @@ function normalizeIdNumber(raw) {
  * with an active VIP price > 0 can publish VIP Exclusive content.
  */
 function assertVipPublishAllowed(creator) {
-  const isVerifiedCreator =
-    creator.role === "admin" ||
-    (creator.is_creator && (creator.is_managed || (creator.kyc_status === "verified" && Boolean(creator.is_verified))));
-  if (!isVerifiedCreator) {
+  if (!isCreatorMonetizationEligible(creator)) {
     const err = new Error("Only verified Creators (Email + Identity KYC approved) can publish VIP Exclusive monetized videos.");
     err.statusCode = 403;
     throw err;
@@ -1014,7 +1011,12 @@ router.post("/upgrade", authenticateToken, async (req, res) => {
     if (isAiRefusal(finalBio)) {
       finalBio = "Official creator channel. Catch all exclusive drops and daily previews here.";
     }
-    const finalPrice = subscription_price !== undefined ? Math.max(0, Math.min(10000000, Number(subscription_price) || 0)) : (Number(existing.subscription_price) || 0);
+    const rawFinalPrice = subscription_price !== undefined ? subscription_price : (Number(existing.subscription_price) || 0);
+    const priceCheck = validateCreatorSubscriptionPrice(rawFinalPrice);
+    if (!priceCheck.ok) {
+      return res.status(400).json({ error: priceCheck.error });
+    }
+    const finalPrice = priceCheck.price;
     const finalBanner = banner_url && typeof banner_url === "string" && (banner_url.startsWith("http://") || banner_url.startsWith("https://") || banner_url.startsWith("/"))
       ? banner_url.slice(0, 500)
       : (existing.banner_url || "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&q=80");
@@ -1095,7 +1097,14 @@ const handleUpdateProfile = async (req, res) => {
       cleanBio = null;
     }
     const cleanCategory = creator_category !== undefined ? String(creator_category).trim().slice(0, 50) : null;
-    const cleanPrice = subscription_price !== undefined ? Math.max(0, Math.min(10000000, Number(subscription_price) || 0)) : null;
+    let cleanPrice = null;
+    if (subscription_price !== undefined) {
+      const priceCheck = validateCreatorSubscriptionPrice(subscription_price);
+      if (!priceCheck.ok) {
+        return res.status(400).json({ error: priceCheck.error });
+      }
+      cleanPrice = priceCheck.price;
+    }
 
     // 🛑 Enforce Email + KYC verification if attempting to set a non-zero subscription price
     if (cleanPrice !== null && cleanPrice > 0) {

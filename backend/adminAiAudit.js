@@ -15,6 +15,7 @@ import { getAdminDownloadsData } from "./downloadTracker.js";
 import { fetchEngagementAnalytics, ENGAGEMENT_SPECS } from "./adminEngagement.js";
 import { getDiagnosticsDigestSnapshot } from "./userDiagnostics.js";
 import { fetchCachedCryptoLimits } from "./controllers/crypto.js";
+import { fetchCreatorMonetizationReconciliation } from "./creatorMonetizationAudit.js";
 
 /**
  * Shared engine client config so admin routes and AI audits never duplicate env resolution.
@@ -1091,8 +1092,9 @@ async function collectEngagement(typeKey, win) {
 async function collectCreators(win) {
   const cParams = [];
   const vPred = buildRangePredicate("v.created_at", win, cParams);
+  const windowDays = Math.max(1, Math.min(365, Math.round(windowHours(win, 720) / 24)));
 
-  const [summaryRes, hygieneRes, perfRes] = await Promise.all([
+  const [summaryRes, hygieneRes, perfRes, monRecon] = await Promise.all([
     pool.query(`
       SELECT
         COUNT(*)::int AS total_creators,
@@ -1110,7 +1112,7 @@ async function collectCreators(win) {
         COUNT(*) FILTER (WHERE NULLIF(avatar_url, '') IS NULL)::int AS missing_avatar,
         COUNT(*) FILTER (WHERE NULLIF(creator_bio, '') IS NULL)::int AS missing_bio,
         COUNT(*) FILTER (WHERE is_managed = TRUE AND NULLIF(source_channel, '') IS NULL)::int AS managed_missing_channel,
-        COUNT(*) FILTER (WHERE COALESCE(is_managed, FALSE) = FALSE AND kyc_status != 'verified' AND COALESCE(subscription_price, 0) > 0)::int AS unverified_kyc_with_price
+        COUNT(*) FILTER (WHERE COALESCE(is_managed, FALSE) = FALSE AND role != 'admin' AND (COALESCE(kyc_status, 'none') != 'verified' OR COALESCE(is_verified, FALSE) = FALSE OR COALESCE(email_verified, FALSE) = FALSE OR COALESCE(is_banned, FALSE) = TRUE) AND COALESCE(subscription_price, 0) > 0)::int AS unverified_kyc_with_price
       FROM app_users
       WHERE (is_creator = TRUE OR is_managed = TRUE) AND COALESCE(is_userbot, FALSE) = FALSE
     `),
@@ -1139,6 +1141,7 @@ async function collectCreators(win) {
        FROM creator_totals`,
       cParams
     ),
+    fetchCreatorMonetizationReconciliation(pool, { days: windowDays }).catch(() => null),
   ]);
 
   const s = summaryRes.rows[0] || {};
@@ -1149,18 +1152,29 @@ async function collectCreators(win) {
   const activeCreators = Math.max(0, total - dormant);
   const topActive = Array.isArray(p.all_active) ? p.all_active.slice(0, 8) : [];
 
+  const monElig = monRecon?.eligibility || {};
+  const monContent = monRecon?.content_readiness || {};
+  const monConv = monRecon?.conversions_and_revenue || {};
+  const monFunnel = monRecon?.paywall_efficiency || {};
+  const ineligibleCount = toNum(monElig.ineligible_monetized_total ?? h.unverified_kyc_with_price);
+  const emptyPaywalls = toNum(monContent.empty_paywall_0_vip);
+  const creatorConvPct = toNum(monConv.creator_conversion_rate_pct);
+  const criticalGaps = (monRecon?.control_gaps || []).filter((g) => g.severity === "CRITICAL").length;
+
   let score = 90;
   if (total > 0 && dormant / total > 0.6) score -= 12;
   if (toNum(h.managed_missing_channel) > 0) score -= Math.min(18, toNum(h.managed_missing_channel) * 3);
-  if (toNum(h.unverified_kyc_with_price) > 0) score -= 10;
+  if (ineligibleCount > 0) score -= Math.min(18, 8 + Math.ceil(ineligibleCount / 4));
+  if (toNum(monContent.unverified_web_vip_videos_total) > 0) score -= 8;
+  if (emptyPaywalls > toNum(s.monetized_creators) * 0.4) score -= 8;
   if (toNum(h.missing_avatar) > 5) score -= 6;
-  score = clampScore(score, 82);
+  score = clampScore(score, 78);
 
   const metrics = [
     { label: "Total Creators", value: total.toLocaleString(), tone: "neutral" },
     { label: "Active in Window", value: activeCreators.toLocaleString(), tone: activeCreators > 0 ? "good" : "warn" },
-    { label: "Monetized", value: toNum(s.monetized_creators).toLocaleString(), tone: "good" },
-    { label: "KYC Verified", value: toNum(s.kyc_verified).toLocaleString(), tone: "neutral" },
+    { label: "Monetized Eligible", value: `${toNum(monElig.eligible_monetized_total)}/${toNum(s.monetized_creators)}`, tone: ineligibleCount === 0 ? "good" : "bad" },
+    { label: "Paid Creator Conv", value: `${creatorConvPct}%`, tone: creatorConvPct >= 5 ? "good" : "warn" },
   ];
 
   const digest = {
@@ -1171,42 +1185,84 @@ async function collectCreators(win) {
       active_in_window: activeCreators,
       ...h,
     },
+    monetization_reconciliation: monRecon
+      ? {
+          eligibility: monRecon.eligibility,
+          pricing_and_tiers: {
+            min_price_stars: monRecon.pricing_and_tiers.min_price_stars,
+            max_price_stars: monRecon.pricing_and_tiers.max_price_stars,
+            avg_price_stars: monRecon.pricing_and_tiers.avg_price_stars,
+            median_price_stars: monRecon.pricing_and_tiers.median_price_stars,
+            distinct_price_points_managed: monRecon.pricing_and_tiers.distinct_price_points_managed,
+            below_min_stars_floor: monRecon.pricing_and_tiers.below_min_stars_floor,
+            below_min_deposit: monRecon.pricing_and_tiers.below_min_deposit,
+            below_crypto_min: monRecon.pricing_and_tiers.below_crypto_min,
+            above_3500_stars: monRecon.pricing_and_tiers.above_3500_stars,
+            tier_bands: monRecon.pricing_and_tiers.tier_bands,
+          },
+          content_readiness: monRecon.content_readiness,
+          conversions_and_revenue: monRecon.conversions_and_revenue,
+          paywall_efficiency: {
+            ...monRecon.paywall_efficiency,
+            top_demand_creators: (monRecon.paywall_efficiency.top_demand_creators || []).slice(0, 6),
+          },
+          control_gaps: monRecon.control_gaps,
+        }
+      : null,
     top_creators: topActive,
   };
 
   const fallback = {
     health_score: score,
     health_grade: gradeForScore(score),
-    headline: `Creator CRM Audit: ${activeCreators}/${total} Active Creators (${toNum(s.kyc_verified)} KYC Verified)`,
-    executive_summary: `The roster tracks ${total} creators (${toNum(s.managed_creators)} managed, ${toNum(s.web_creators)} web-native). During ${win.label}, ${activeCreators} published videos while ${dormant} posted zero clips; ${toNum(s.monetized_creators)} have priced subscriptions and ${toNum(s.kyc_verified)} passed 18+ KYC.`,
+    headline: `Creator CRM Audit: ${toNum(monElig.eligible_monetized_total)}/${toNum(s.monetized_creators)} Eligible Monetized (${creatorConvPct}% Converting, ${criticalGaps} Critical Gaps)`,
+    executive_summary: `The roster tracks ${total} creators (${toNum(s.managed_creators)} managed, ${toNum(s.web_creators)} web-native), with ${toNum(s.monetized_creators)} monetized (${toNum(monElig.eligible_monetized_total)} eligible, ${ineligibleCount} unverified/ineligible). ${emptyPaywalls} monetized creators have 0 VIP clips behind their paywall. All-time paid conversions span ${toNum(monConv.converting_creators_all_time)} creators ($${toNum(monConv.tx_approved_all_time?.total_usd).toLocaleString()} USD + ₦${Math.round(toNum(monConv.tx_approved_all_time?.total_ngn)).toLocaleString()} NGN); ${win.label} recorded ${toNum(monFunnel.total_monetization_intents).toLocaleString()} paywall intents and $${toNum(monConv.tx_approved_window?.total_usd).toLocaleString()} realized.`,
     key_findings: [
-      `Creator split: ${toNum(s.managed_creators)} managed vs ${toNum(s.web_creators)} web creators (${toNum(s.verified_creators)} verified).`,
-      `${activeCreators} uploaded within ${win.label}; ${dormant} dormant.`,
+      `Creator split: ${toNum(s.managed_creators)} managed vs ${toNum(s.web_creators)} web creators (${toNum(s.kyc_verified)} KYC verified).`,
+      `Monetization readiness: ${toNum(monContent.healthy_vip_3plus)} healthy (>=3 VIP clips), ${toNum(monContent.thin_vip_1_2)} thin (1–2 VIP clips), ${emptyPaywalls} empty paywalls (0 VIP clips).`,
+      `Paywall funnel (${win.label}): ${toNum(monFunnel.total_monetization_intents).toLocaleString()} intents → ${toNum(monFunnel.checkout_starts).toLocaleString()} checkouts → $${toNum(monConv.tx_approved_window?.total_usd).toLocaleString()} realized ($${toNum(monFunnel.uncaptured_invoices_window?.total_uncaptured_usd).toLocaleString()} uncaptured crypto invoices).`,
     ],
     audit_findings: [
+      ineligibleCount > 0
+        ? `COMPLIANCE GAP: ${ineligibleCount} unverified web creator(s) have subscription prices set without verified email + 18+ KYC.`
+        : "Zero pricing/KYC eligibility mismatches across monetized creators.",
+      toNum(monContent.unverified_web_vip_videos_total) > 0
+        ? `${toNum(monContent.unverified_web_vip_videos_total)} live VIP video(s) owned by unverified web accounts require demotion.`
+        : "All VIP exclusive videos belong to managed or KYC-verified creators.",
       `Profile gaps: ${toNum(h.missing_avatar)} missing avatars, ${toNum(h.missing_bio)} missing bios, ${toNum(h.managed_missing_channel)} managed creators missing source_channel.`,
-      toNum(h.unverified_kyc_with_price) > 0
-        ? `${toNum(h.unverified_kyc_with_price)} creator(s) have subscription prices set without verified KYC.`
-        : "Zero pricing/KYC compliance mismatches.",
     ],
     risks_and_bottlenecks: [
-      dormant > activeCreators ? `${dormant} dormant creators risk stale profiles on discovery rails.` : "Active upload cadence covers core creator niches.",
+      emptyPaywalls > 0 ? `${emptyPaywalls} monetized creators advertise paid subscriptions with 0 VIP videos, hurting paywall trust and conversion.` : "All monetized creators hold active VIP content.",
+      toNum(monFunnel.total_monetization_intents) > 20 && toNum(monConv.tx_approved_window?.total_approved_txns) === 0
+        ? `0.0% checkout completion across ${toNum(monFunnel.checkout_starts)} starts indicates severe payment-method / crypto-checkout friction.`
+        : "Monitor intent-to-paid conversion across top paywall creators.",
     ],
     opportunities: [
-      "Trigger profile-completion & KYC verification nudges for high-view web creators.",
+      "Add low-friction fiat/card/NGN auto-credit checkout for Stars bundles to capture existing paywall demand.",
+      "Convert KYC-approved web creators with 0 VIP uploads via guided first-VIP-drop onboarding.",
     ],
     recommended_actions: [
+      ...(ineligibleCount > 0
+        ? [
+            {
+              priority: "HIGH",
+              area: "Trust",
+              action: `Run Creator Monetization Remediation to zero subscription prices on ${ineligibleCount} unverified web creator(s) and demote unverified VIP clips.`,
+              expected_impact: "Closes 18+ KYC monetization compliance gap immediately.",
+            },
+          ]
+        : []),
       {
         priority: toNum(h.managed_missing_channel) > 0 ? "HIGH" : "MEDIUM",
         area: "Operations",
         action:
           toNum(h.managed_missing_channel) > 0
             ? `Bind source_channel on ${toNum(h.managed_missing_channel)} managed creator accounts missing ingestion sources.`
-            : "Enrich bios and avatars for creators with missing profile branding.",
-        expected_impact: "Eliminates broken ingestion links and lifts profile subscribe conversion.",
+            : "Populate VIP vaults for empty-paywall monetized creators or standardize pricing tiers ($10/$15/$25/$35).",
+        expected_impact: "Improves paywall value clarity and lifts subscribe conversion efficiency.",
       },
     ],
-    confidence_note: `Evaluated across ${total} creator profiles and ${win.label} video uploads.`,
+    confidence_note: `Reconciled across ${total} creator profiles, ${toNum(s.monetized_creators)} monetized creators, creator_kyc_requests, videos, creator_subscriptions, transactions, and ${win.label} paywall funnel events.`,
   };
 
   return { metrics, digest, fallback };
