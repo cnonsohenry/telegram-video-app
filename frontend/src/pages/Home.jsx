@@ -25,6 +25,7 @@ import {
 } from "../utils/viewer";
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
+import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
 
 const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
@@ -67,6 +68,9 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   const [cacheOrder, setCacheOrder] = useState([]); 
   const [isChangingTab, setIsChangingTab] = useState(false);
   const [activeGroup, setActiveGroup] = useState(null);
+  const [tabSlideDir, setTabSlideDir] = useState(null);
+  const mobileFeedWrapRef = useRef(null);
+  const homeGridShiftRef = useRef(null);
 
   // 🟢 Refs to keep track of current category & open album for history popstate events
   const activeCategoryRef = useRef(activeTab);
@@ -172,32 +176,6 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   // Nav container mask: clean and open without cutting off edge tabs
   const getNavMaskStyle = () => {
     return {};
-  };
-
-  // 🟢 TikTok-Style Touch Gesture Swipe Detection (Horizontal swipe across feed)
-  const touchStartX = useRef(0);
-  const touchStartY = useRef(0);
-
-  const handleTouchStart = (e) => {
-    touchStartX.current = e.touches[0].clientX;
-    touchStartY.current = e.touches[0].clientY;
-  };
-
-  const handleTouchEnd = (e) => {
-    if (activeGroup) return; // Don't swipe tabs if viewing an album group
-    const touchEndX = e.changedTouches[0].clientX;
-    const touchEndY = e.changedTouches[0].clientY;
-    const deltaX = touchEndX - touchStartX.current;
-    const deltaY = touchEndY - touchStartY.current;
-
-    // Intentional horizontal swipe detection (>65px and dominant over vertical)
-    if (Math.abs(deltaX) > 65 && Math.abs(deltaX) > Math.abs(deltaY) * 1.6) {
-      if (deltaX < 0 && activeTab < APP_CONFIG.tabs.length - 1) {
-        handleTabClick(activeTab + 1);
-      } else if (deltaX > 0 && activeTab > 0) {
-        handleTabClick(activeTab - 1);
-      }
-    }
   };
 
   // 🟢 Capitalize only the first letter (e.g. "Baddies", "Amateurs")
@@ -486,11 +464,15 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
       return;
     }
 
-    const prevCat = APP_CONFIG.categories[activeCategoryRef.current];
+    const prevIdx = activeCategoryRef.current;
+    const prevCat = APP_CONFIG.categories[prevIdx];
     if (prevCat && !isBackgroundScrollLocked()) {
       categoryScrollRef.current[prevCat] = getScrollY();
     }
 
+    if (index !== prevIdx) {
+      setTabSlideDir(index > prevIdx ? "forward" : "backward");
+    }
     setIsChangingTab(true); 
     setActiveTab(index);
     activeCategoryRef.current = index;
@@ -568,6 +550,25 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
       window.history.replaceState(newState, document.title, `/?cat=${encodeURIComponent(catName)}`);
     }
   }, [scrollToTop, getScrollY, setScrollY]);
+
+  // 🟢 Live finger-following swipe between categories & swipe-right to close opened album
+  useSwipeTabs({
+    ref: mobileFeedWrapRef,
+    visualShiftRef: homeGridShiftRef,
+    activeIndex: activeTab,
+    count: APP_CONFIG.tabs.length,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && !activeGroup,
+    onChange: (nextIndex, dir) => {
+      setTabSlideDir(dir);
+      handleTabClick(nextIndex);
+    }
+  });
+
+  useSwipeBack({
+    ref: mobileFeedWrapRef,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && Boolean(activeGroup),
+    onBack: handleCloseGroup
+  });
 
   // 🟢 Handle topic / category selection from DesktopRightSidebar
   const handleSelectTopic = useCallback((catId) => {
@@ -1199,9 +1200,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
         <div style={{ flex: 1, minWidth: 0 }}>
           <PullToRefresh scrollRef={isDesktop ? scrollContainerRef : null} useWindowScroll={!isDesktop} onRefresh={handleRefresh}>
             <div 
-            ref={isDesktop ? scrollContainerRef : null}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
+            ref={isDesktop ? scrollContainerRef : mobileFeedWrapRef}
             style={isDesktop ? { 
               touchAction: "pan-y", 
               overscrollBehaviorY: "contain", 
@@ -1212,14 +1211,17 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
             } : {
               touchAction: "pan-y",
               overflowAnchor: "none",
+              overflowX: "clip",
               minHeight: "100svh"
             }}>
-              <div style={{ 
-                 paddingTop: isDesktop ? "76px" : "92px", 
-                 paddingLeft: isDesktop ? "25px" : "15px",
-                 paddingRight: isDesktop ? "25px" : "15px",
-                 paddingBottom: "80px"
-              }}>
+              <div
+                ref={homeGridShiftRef}
+                style={{ 
+                  paddingTop: isDesktop ? "76px" : "92px", 
+                  paddingLeft: isDesktop ? "25px" : "15px",
+                  paddingRight: isDesktop ? "25px" : "15px",
+                  paddingBottom: "80px"
+                }}>
                  
                  {activeGroup && (
                    <div style={groupHeaderStyle}>
@@ -1297,6 +1299,16 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                  )}
 
                  <div
+                   key={activeGroup ? "home-group" : `home-cat-${currentCategory}`}
+                   className={
+                     activeGroup
+                       ? "nhm-sub-forward-in"
+                       : tabSlideDir === "forward"
+                         ? "nhm-sub-forward-in"
+                         : tabSlideDir === "backward"
+                           ? "nhm-sub-backward-in"
+                           : ""
+                   }
                    data-home-video-grid="true"
                    style={{ 
                      display: "grid", 

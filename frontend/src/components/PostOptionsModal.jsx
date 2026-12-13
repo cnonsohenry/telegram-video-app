@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { 
   Flag, Frown, UserPlus, UserMinus, Link2, Trash2, X, Download, Loader2, Edit2, ArrowLeft 
@@ -10,6 +10,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import { triggerVideoDownload, downloadVideoWithProgress } from "../utils/downloadHelper";
 import { submitNotInterested, undoNotInterested } from "../utils/viewer";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
+import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 
 export default function PostOptionsModal({
   isOpen,
@@ -33,6 +34,16 @@ export default function PostOptionsModal({
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  const sheetRef = useRef(null);
+  const backdropRef = useRef(null);
+
+  useSheetDragDismiss({
+    sheetRef,
+    backdropRef,
+    enabled: Boolean(!isDesktop && isOpen && video),
+    onDismiss: handleSafeClose
+  });
 
   if (!isOpen || !video) return null;
 
@@ -230,6 +241,7 @@ export default function PostOptionsModal({
 
   const content = (
     <div 
+      ref={backdropRef}
       data-bottom-sheet-overlay="true"
       style={{
         ...overlayStyle,
@@ -242,6 +254,7 @@ export default function PostOptionsModal({
       }}
     >
       <div 
+        ref={sheetRef}
         style={{
           ...sheetStyle,
           width: isDesktop && middlePaneRect ? desktopSheetWidth : "100%",

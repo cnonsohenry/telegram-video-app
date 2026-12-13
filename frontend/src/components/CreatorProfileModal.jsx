@@ -37,6 +37,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { useScrollLock } from "../utils/scrollLock";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSwipeBack, useSwipeTabs } from "../hooks/useSwipeGestures";
 import { 
   getCachedCreator, 
   setCachedCreator, 
@@ -82,6 +83,8 @@ export default function CreatorProfileModal({
   const [loading, setLoading] = useState(() => !initialCache || !initialCache.creatorData);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState("posts");
+  const [tabSlideDir, setTabSlideDir] = useState(null);
+  const creatorTabShiftRef = useRef(null);
   const [isFollowing, setIsFollowing] = useState(() => initialCache ? getGlobalFollow(normalizedTarget, Boolean(initialCache.isFollowing)) : false);
   const [followersCount, setFollowersCount] = useState(() => initialCache?.followersCount || 0);
   const [followingCount, setFollowingCount] = useState(() => initialCache?.followingCount || 0);
@@ -493,6 +496,12 @@ export default function CreatorProfileModal({
     const el = isDesktop ? desktopScrollRef.current : mobileScrollRef.current;
     if (el && normalizedTarget) {
       tabScrollsRef.current[`${normalizedTarget}:${activeTab}`] = el.scrollTop || 0;
+    }
+    const order = ["posts", "reposts", "reels", "premium"];
+    const pIdx = order.indexOf(activeTab);
+    const nIdx = order.indexOf(targetTab);
+    if (pIdx !== -1 && nIdx !== -1 && pIdx !== nIdx) {
+      setTabSlideDir(nIdx > pIdx ? "forward" : "backward");
     }
     setActiveTab(targetTab);
     updateCachedCreator(normalizedTarget, { activeTab: targetTab });
@@ -1173,6 +1182,45 @@ export default function CreatorProfileModal({
   const hasUniversalAccess = currentUser?.role === "admin" || isOfficialFreeBrand;
   const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
   const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || !isMonetizedCreator));
+
+  const creatorTabs = isMonetizedCreator && !isOfficialFreeBrand
+    ? ["posts", "reposts", "reels", "premium"]
+    : ["posts", "reposts", "reels"];
+  const activeCreatorTabIndex = Math.max(0, creatorTabs.indexOf(activeTab));
+  const gesturesAllowed = Boolean(!isDesktop && isActive && !isExiting && !isCoveredByOverlay && !isAnyModalOpen);
+
+  useSwipeTabs({
+    ref: mobileScrollRef,
+    visualShiftRef: creatorTabShiftRef,
+    activeIndex: activeCreatorTabIndex,
+    count: creatorTabs.length,
+    enabled: gesturesAllowed && !activeGroup,
+    ignoreRightAtFirst: true,
+    leftEdgeExcludePx: activeCreatorTabIndex > 0 ? 44 : 24,
+    rebindKey: navPushSeq,
+    onChange: (nextIndex, dir) => {
+      const nextTab = creatorTabs[nextIndex];
+      if (!nextTab) return;
+      setTabSlideDir(dir);
+      handleTabChange(nextTab);
+    }
+  });
+
+  useSwipeBack({
+    ref: mobileScrollRef,
+    enabled: gesturesAllowed,
+    edgeOnly: !activeGroup && activeCreatorTabIndex > 0,
+    edgeWidth: 44,
+    keepOffscreenOnCommit: !activeGroup,
+    rebindKey: navPushSeq,
+    onBack: () => {
+      if (activeGroupRef.current) {
+        handleCloseGroup();
+      } else {
+        onClose?.();
+      }
+    }
+  });
   const isDetailedXBio = String(creatorData?.creator_bio || "").trim().length >= 125;
 
   useLayoutEffect(() => {
@@ -1821,6 +1869,7 @@ export default function CreatorProfileModal({
             </div>
 
             {/* 🌟 INSTAGRAM STORY HIGHLIGHTS TRAY */}
+            <div data-swipe-tabs-ignore="true">
             <StoryHighlightsTray
               highlights={highlights}
               creator={creatorData}
@@ -1840,6 +1889,7 @@ export default function CreatorProfileModal({
                 padding: isDesktop ? "0 24px 8px 24px" : "2px 16px 4px 16px"
               }}
             />
+            </div>
 
             {showStoryComposer && (
               <StoryComposerModal
@@ -1986,11 +2036,24 @@ export default function CreatorProfileModal({
                   </span>
                 </div>
               ) : (
-                <div style={{ 
-                  padding: !activeGroup && activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
-                  width: "100%",
-                  boxSizing: "border-box"
-                }}>
+                <div
+                  ref={creatorTabShiftRef}
+                  key={activeGroup ? "creator-group" : `creator-tab-${activeTab}`}
+                  className={
+                    activeGroup
+                      ? "nhm-sub-forward-in"
+                      : tabSlideDir === "forward"
+                        ? "nhm-sub-forward-in"
+                        : tabSlideDir === "backward"
+                          ? "nhm-sub-backward-in"
+                          : ""
+                  }
+                  style={{ 
+                    padding: !activeGroup && activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
+                    width: "100%",
+                    boxSizing: "border-box"
+                  }}
+                >
                   {activeGroup && (
                     <div key={`grp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
                       <button type="button" onClick={handleCloseGroup} style={groupBackBtnStyle}>

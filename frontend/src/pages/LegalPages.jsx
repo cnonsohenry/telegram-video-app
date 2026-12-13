@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { ArrowLeft } from "lucide-react";
 import { AtelierCrest } from "../components/AtelierIdentity";
+import { useSwipeBack, useSwipeTabs } from "../hooks/useSwipeGestures";
 
 // 🟢 Import legal content sections
 import Terms from "./legal/Terms";
@@ -96,6 +97,28 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
   const activeTabDetails = LEGAL_TABS[activeTabIndex] || LEGAL_TABS[0];
   const prevTab = activeTabIndex > 0 ? LEGAL_TABS[activeTabIndex - 1] : null;
   const nextTab = activeTabIndex < LEGAL_TABS.length - 1 ? LEGAL_TABS[activeTabIndex + 1] : null;
+
+  useSwipeTabs({
+    ref: containerRef,
+    activeIndex: Math.max(0, activeTabIndex),
+    count: LEGAL_TABS.length,
+    enabled: !isDesktop && !isExiting,
+    ignoreRightAtFirst: true,
+    leftEdgeExcludePx: activeTabIndex > 0 ? 44 : 24,
+    onChange: (nextIdx) => {
+      const next = LEGAL_TABS[nextIdx];
+      if (next) handleTabSelect(next.id);
+    }
+  });
+
+  useSwipeBack({
+    ref: containerRef,
+    enabled: !isDesktop && !isExiting,
+    edgeOnly: activeTabIndex > 0,
+    edgeWidth: 44,
+    keepOffscreenOnCommit: true,
+    onBack
+  });
 
   const renderContent = () => {
     switch (activePage) {

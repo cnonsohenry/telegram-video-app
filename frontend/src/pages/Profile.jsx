@@ -32,6 +32,7 @@ import { useVideos } from "../hooks/useVideos";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
+import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
 
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
@@ -59,10 +60,13 @@ export default function Profile({
   onCommentClick
 }) {
   const [activeTab, setActiveTab] = useState("videos");
+  const [tabSlideDir, setTabSlideDir] = useState(null);
   const [visitedTabs, setVisitedTabs] = useState({ videos: true });
   const [currentView, setCurrentView] = useState("profile");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
   const [showDiscoverModal, setShowDiscoverModal] = useState(false);
+  const mobileProfileWrapRef = useRef(null);
+  const profileTabShiftRef = useRef(null);
 
   const handleOpenDiscover = useCallback(() => {
     if (onOpenDiscoverCreators) {
@@ -1079,6 +1083,14 @@ export default function Profile({
     });
   }, [activeGroup, setProfileScrollY]);
 
+  const profileTabs = useMemo(() => {
+    const tabs = ["videos", "reposts"];
+    if (user?.is_creator) tabs.push("premium");
+    tabs.push("likes", "saved", "history");
+    if (!user?.is_creator) tabs.push("subscriptions");
+    return tabs;
+  }, [user?.is_creator]);
+
   const handleProfileTabSelect = useCallback((nextTab, refreshFn = null) => {
     if (nextTab === activeTab) {
       subTabScrollRef.current[nextTab] = 0;
@@ -1086,6 +1098,11 @@ export default function Profile({
       setProfileScrollY(0, true);
       if (refreshFn) refreshFn();
       return;
+    }
+    const prevIdx = profileTabs.indexOf(activeTab);
+    const nextIdx = profileTabs.indexOf(nextTab);
+    if (prevIdx !== -1 && nextIdx !== -1 && nextIdx !== prevIdx) {
+      setTabSlideDir(nextIdx > prevIdx ? "forward" : "backward");
     }
     const alreadyVisited = Boolean(visitedTabs[nextTab]);
     if (!alreadyVisited) {
@@ -1105,7 +1122,28 @@ export default function Profile({
         if (Math.abs(getProfileScrollY() - nextY) > 6) setProfileScrollY(nextY);
       }, 45);
     });
-  }, [activeTab, visitedTabs, getProfileScrollY, setProfileScrollY]);
+  }, [activeTab, profileTabs, visitedTabs, getProfileScrollY, setProfileScrollY]);
+
+  useSwipeTabs({
+    ref: mobileProfileWrapRef,
+    visualShiftRef: profileTabShiftRef,
+    activeIndex: Math.max(0, profileTabs.indexOf(activeTab)),
+    count: profileTabs.length,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && !isRootModalOpen && currentView === "profile" && !activeGroup,
+    onChange: (nextIndex, dir) => {
+      const nextTab = profileTabs[nextIndex];
+      if (!nextTab) return;
+      setTabSlideDir(dir);
+      const refreshFn = nextTab === "reposts" ? refreshReposts : nextTab === "history" ? refreshHistory : null;
+      handleProfileTabSelect(nextTab, refreshFn);
+    }
+  });
+
+  useSwipeBack({
+    ref: mobileProfileWrapRef,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && !isRootModalOpen && currentView === "profile" && Boolean(activeGroup),
+    onBack: handleCloseGroup
+  });
 
   const handleShareProfile = () => {
     const shareUrl = `${window.location.origin}/?creator=${user?.username}`;
@@ -1574,6 +1612,7 @@ export default function Profile({
         </div>
 
         {/* 🌟 INSTAGRAM STORY HIGHLIGHTS TRAY */}
+        <div data-swipe-tabs-ignore="true">
         <StoryHighlightsTray
           highlights={highlights}
           creator={user}
@@ -1593,6 +1632,7 @@ export default function Profile({
             padding: isDesktop ? "0 0 8px 0" : "2px 12px 4px 12px"
           }}
         />
+        </div>
 
         {/* 🌟 INSTAGRAM PROFILE TABS NAVIGATION */}
         <div style={{ 
@@ -1659,12 +1699,25 @@ export default function Profile({
         </div>
 
         {/* 🌟 VIDEO FEED GRID / SUBSCRIPTIONS */}
-        <div style={{ 
-          paddingTop: activeTab === "videos" ? "0" : (isDesktop ? "20px" : "14px"),
-          paddingBottom: "30px",
-          width: "100%",
-          boxSizing: "border-box"
-        }}>
+        <div
+          ref={profileTabShiftRef}
+          key={activeGroup ? "profile-group" : `profile-tab-${activeTab}`}
+          className={
+            activeGroup
+              ? "nhm-sub-forward-in"
+              : tabSlideDir === "forward"
+                ? "nhm-sub-forward-in"
+                : tabSlideDir === "backward"
+                  ? "nhm-sub-backward-in"
+                  : ""
+          }
+          style={{ 
+            paddingTop: activeTab === "videos" ? "0" : (isDesktop ? "20px" : "14px"),
+            paddingBottom: "30px",
+            width: "100%",
+            boxSizing: "border-box"
+          }}
+        >
           
           {activeGroup && (
             <div key={`pgrp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
@@ -2252,7 +2305,7 @@ export default function Profile({
         </div>
       ) : (
         <div
-          ref={null} 
+          ref={mobileProfileWrapRef} 
           style={{ 
             ...containerStyle, 
             paddingTop: "0", 

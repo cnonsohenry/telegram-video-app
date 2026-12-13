@@ -23,6 +23,7 @@ import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { useScrollLock } from "../utils/scrollLock";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
 import {
   CHAT_QUICK_EMOJIS,
@@ -148,6 +149,8 @@ export default function CommentSectionModal({ video, onClose, zIndex, lockScroll
   const isClosingRef = useRef(false);
   const closeTimerRef = useRef(null);
   const listRef = useRef(null);
+  const sheetRef = useRef(null);
+  const backdropRef = useRef(null);
   useSmoothWheelScroll(listRef, { enabled: isDesktop });
   const inputRef = useRef(null);
   const localObjectUrlsRef = useRef(new Set());
@@ -157,6 +160,14 @@ export default function CommentSectionModal({ video, onClose, zIndex, lockScroll
   const showMediaPickerRef = useRef(false);
   showMediaPickerRef.current = showMediaPicker;
   const handleCloseSheetRef = useRef(null);
+
+  useSheetDragDismiss({
+    sheetRef,
+    backdropRef,
+    scrollRef: listRef,
+    enabled: Boolean(!isDesktop && video && !isClosing && !showMediaPicker && !lightboxImageUrl),
+    onDismiss: () => handleCloseSheetRef.current?.()
+  });
 
   const focusComposer = useCallback(() => {
     const el = inputRef.current;
@@ -1107,6 +1118,7 @@ export default function CommentSectionModal({ video, onClose, zIndex, lockScroll
   const modalContent = (
     <>
       <div
+        ref={backdropRef}
         data-bottom-sheet-overlay="true"
         style={{
           ...commentBackdropStyle,
@@ -1136,6 +1148,7 @@ export default function CommentSectionModal({ video, onClose, zIndex, lockScroll
       >
         {/* Borderless fluid comment sheet */}
         <div
+          ref={sheetRef}
           style={{
             ...commentBottomSheetStyle,
             width: isPlayerSideAnchor ? "100%" : (isDesktop && middlePaneRect ? desktopSheetWidth : "100%"),

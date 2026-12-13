@@ -16,6 +16,7 @@ import {
   stripMediaQuery,
   safePlay
 } from "../utils/mediaFallback";
+import { triggerHaptic } from "../utils/haptics";
 
 function getStoryMediaUrl(item) {
   return item?.video_url || item?.raw_video_url || "";
@@ -924,19 +925,69 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
     return false;
   }, []);
 
-  // Pointer Down / Up tap & hold handling (unified across touch and mouse)
+  // Pointer Down / Move / Up tap, hold, swipe-left/right (prev/next story) & swipe-down (dismiss)
+  const storySwipeRef = useRef({
+    active: false,
+    mode: null, // "horizontal" | "down"
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    startTs: 0,
+    lastTs: 0,
+    vx: 0,
+    vy: 0,
+    hapticFired: false
+  });
+
+  const resetStoryDragStyles = useCallback((animate = true) => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (animate) {
+      el.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 220ms ease-out";
+      el.style.transform = "translate3d(0, 0, 0) scale(1)";
+      el.style.borderRadius = isDesktop ? "16px" : "0";
+      setTimeout(() => {
+        if (el) {
+          el.style.transition = "";
+          el.style.transform = "";
+          el.style.willChange = "";
+        }
+      }, 230);
+    } else {
+      el.style.transition = "";
+      el.style.transform = "";
+      el.style.willChange = "";
+    }
+  }, [isDesktop]);
+
   const handlePointerDown = (e) => {
     if (isAdShowing || ownerSheet) return;
     if (e.button && e.button !== 0) return;
+    const now = performance.now();
     pointerStartRef.current = {
       time: Date.now(),
       x: e.clientX,
       y: e.clientY,
       isHolding: false
     };
+    storySwipeRef.current = {
+      active: true,
+      mode: null,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      startTs: now,
+      lastTs: now,
+      vx: 0,
+      vy: 0,
+      hapticFired: false
+    };
 
     if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     pauseTimeoutRef.current = setTimeout(() => {
+      if (storySwipeRef.current.mode) return;
       pointerStartRef.current.isHolding = true;
       if (!isImageStory) {
         const activeVid = getActiveVideo();
@@ -948,11 +999,103 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
     }, 200);
   };
 
+  const handlePointerMove = (e) => {
+    const s = storySwipeRef.current;
+    if (!s.active || isAdShowing || ownerSheet) return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 10 && pauseTimeoutRef.current) {
+      clearTimeout(pauseTimeoutRef.current);
+      pauseTimeoutRef.current = null;
+    }
+    if (pointerStartRef.current.isHolding) return;
+
+    if (!s.mode) {
+      if (dist < 14) return;
+      if (dy > 14 && dy > Math.abs(dx) * 1.15) {
+        s.mode = "down";
+      } else if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        s.mode = "horizontal";
+      } else {
+        return;
+      }
+    }
+
+    const now = performance.now();
+    const dt = Math.max(1, now - s.lastTs);
+    s.vx = (e.clientX - s.lastX) / dt;
+    s.vy = (e.clientY - s.lastY) / dt;
+    s.lastX = e.clientX;
+    s.lastY = e.clientY;
+    s.lastTs = now;
+
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (s.mode === "down") {
+      const clampedY = Math.max(0, dy);
+      const progress = Math.min(1, clampedY / ((window.innerHeight || 844) * 0.34));
+      const scale = 1 - progress * 0.15;
+      const radius = isDesktop ? 16 : Math.round(progress * 22);
+      if (progress >= 0.62 && !s.hapticFired) {
+        s.hapticFired = true;
+        triggerHaptic("light");
+      }
+      el.style.transition = "none";
+      el.style.willChange = "transform";
+      el.style.borderRadius = `${radius}px`;
+      el.style.transform = `translate3d(${(dx * 0.25).toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+    } else if (s.mode === "horizontal") {
+      const shiftX = Math.max(-140, Math.min(140, dx * 0.45));
+      const scale = 1 - Math.min(0.05, Math.abs(shiftX) / 2800);
+      if (Math.abs(dx) >= 64 && !s.hapticFired) {
+        s.hapticFired = true;
+        triggerHaptic("soft");
+      }
+      el.style.transition = "none";
+      el.style.willChange = "transform";
+      el.style.transform = `translate3d(${shiftX.toFixed(1)}px, 0, 0) scale(${scale.toFixed(4)})`;
+    }
+  };
+
   const handlePointerUp = (e) => {
     if (isAdShowing || ownerSheet) return;
     if (pauseTimeoutRef.current) {
       clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
+    }
+
+    const s = storySwipeRef.current;
+    const activeMode = s.mode;
+    s.active = false;
+    s.mode = null;
+
+    if (activeMode) {
+      const dx = s.lastX - s.startX;
+      const dy = s.lastY - s.startY;
+      const totalDt = Math.max(1, performance.now() - s.startTs);
+      if (activeMode === "down") {
+        const vh = window.innerHeight || 844;
+        const commit = dy >= Math.max(88, vh * 0.16) || (dy >= 48 && (s.vy > 0.42 || dy / totalDt > 0.45));
+        if (commit) {
+          resetStoryDragStyles(false);
+          handleSafeClose();
+        } else {
+          resetStoryDragStyles(true);
+        }
+        return;
+      }
+      if (activeMode === "horizontal") {
+        const commit = Math.abs(dx) >= 58 || (Math.abs(dx) >= 34 && (Math.abs(s.vx) > 0.35 || Math.abs(dx) / totalDt > 0.38));
+        resetStoryDragStyles(true);
+        if (commit) {
+          if (dx < 0) goToNext();
+          else goToPrev();
+        }
+        return;
+      }
     }
 
     const activeVid = getActiveVideo();
@@ -984,6 +1127,13 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
       clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
     }
+    if (storySwipeRef.current.mode) {
+      storySwipeRef.current.active = false;
+      storySwipeRef.current.mode = null;
+      resetStoryDragStyles(true);
+    } else {
+      storySwipeRef.current.active = false;
+    }
     if (pointerStartRef.current.isHolding) {
       pointerStartRef.current.isHolding = false;
       if (isPaused) {
@@ -994,7 +1144,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
         setIsPaused(false);
       }
     }
-  }, [getActiveVideo, isPaused, isImageStory]);
+  }, [getActiveVideo, isPaused, isImageStory, resetStoryDragStyles]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -1186,6 +1336,7 @@ export function StoryPlayerModal({ isOpen, onClose, story, stories, creator, zIn
       <div
         ref={containerRef}
         onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onPointerLeave={handlePointerCancel}

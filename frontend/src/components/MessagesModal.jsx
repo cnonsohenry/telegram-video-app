@@ -14,6 +14,7 @@ import { useScrollLock } from "../utils/scrollLock";
 import { trackEvent } from "../utils/behaviorTracker";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 import {
   CHAT_QUICK_EMOJIS as DM_QUICK_EMOJIS,
   CHAT_STICKERS as DM_STICKERS,
@@ -1038,6 +1039,18 @@ export default function MessagesModal({
     }
   };
 
+  const panelRef = useRef(null);
+  const backdropRef = useRef(null);
+  const willCloseModalOnBack = Boolean(!activePartner || openedDirectlyRef.current);
+
+  useSwipeBack({
+    ref: panelRef,
+    backdropRef,
+    enabled: Boolean(!isDesktop && isOpen && !isExiting && !showMediaPicker && !lightboxImageUrl),
+    keepOffscreenOnCommit: willCloseModalOnBack,
+    onBack: handleBack
+  });
+
   if (!isOpen) return null;
 
   const partner = activePartner ? (threadPartner || activePartner) : null;
@@ -1072,6 +1085,7 @@ export default function MessagesModal({
 
   const modalContent = (
     <div
+      ref={backdropRef}
       style={{
         position: "fixed",
         inset: 0,
@@ -1098,6 +1112,7 @@ export default function MessagesModal({
       }}
     >
       <div
+        ref={panelRef}
         style={{
           width: isDesktop ? "500px" : "100%",
           maxWidth: isDesktop ? "94vw" : "100%",

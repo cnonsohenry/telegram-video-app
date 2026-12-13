@@ -18,6 +18,7 @@ import { APP_CONFIG } from "../config";
 import { promptEmailVerification, openFeedbackSheet } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 import { getNextOverlayZIndex } from "../utils/zIndex";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
@@ -46,6 +47,8 @@ export default function StoryComposerModal({
     typeof window !== "undefined" ? window.innerWidth > 768 : false
   );
   const scrollAreaRef = useRef(null);
+  const sheetRef = useRef(null);
+  const backdropRef = useRef(null);
   useSmoothWheelScroll(scrollAreaRef, { enabled: Boolean(isOpen && isDesktop) });
 
   const [mediaFile, setMediaFile] = useState(null);
@@ -76,6 +79,14 @@ export default function StoryComposerModal({
   const thumbCapturePromiseRef = useRef(null);
   const desktopVideoInputRef = useRef(null);
   const desktopImageInputRef = useRef(null);
+
+  useSheetDragDismiss({
+    sheetRef,
+    backdropRef,
+    scrollRef: scrollAreaRef,
+    enabled: Boolean(!isDesktop && isOpen && !isPreparing && !pickerMediaType),
+    onDismiss: handleSafeClose
+  });
 
   useEffect(() => {
     const onResize = () => setIsDesktop(window.innerWidth > 768);
@@ -360,6 +371,7 @@ export default function StoryComposerModal({
 
   return createPortal(
     <div
+      ref={backdropRef}
       style={{
         position: "fixed",
         inset: 0,
@@ -376,6 +388,7 @@ export default function StoryComposerModal({
       }}
     >
       <div
+        ref={sheetRef}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",

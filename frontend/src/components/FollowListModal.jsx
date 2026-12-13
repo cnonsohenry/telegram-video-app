@@ -3,9 +3,10 @@
    Instagram / Twitter-Style Followers & Following List Modal with Privacy Support
    Supports Mobile Fullscreen & Desktop 3-Pane Modular Sidebar Layout
 ============================================================================ */
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Users } from "lucide-react";
+import { useSwipeBack, useSwipeTabs } from "../hooks/useSwipeGestures";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
 import DesktopRightSidebar from "./DesktopRightSidebar";
@@ -113,6 +114,32 @@ export default function FollowListModal({
     setActiveTab(nextTab);
     onTabChange?.(nextTab);
   };
+
+  const panelRef = useRef(null);
+  const followTabs = ["followers", "following"];
+  const activeFollowTabIndex = followTabs.indexOf(activeTab);
+
+  useSwipeTabs({
+    ref: panelRef,
+    activeIndex: Math.max(0, activeFollowTabIndex),
+    count: followTabs.length,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting,
+    ignoreRightAtFirst: true,
+    leftEdgeExcludePx: activeFollowTabIndex > 0 ? 44 : 24,
+    onChange: (nextIdx) => {
+      const nextTab = followTabs[nextIdx];
+      if (nextTab) handleSwitchTab(nextTab);
+    }
+  });
+
+  useSwipeBack({
+    ref: panelRef,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting,
+    edgeOnly: activeFollowTabIndex > 0,
+    edgeWidth: 44,
+    keepOffscreenOnCommit: true,
+    onBack: onClose
+  });
 
   const fetchList = useCallback(async (tab, query) => {
     if (!username) return;
@@ -477,6 +504,7 @@ export default function FollowListModal({
 
   return createPortal(
     <div
+      ref={panelRef}
       style={{
         ...styles.pageContainer,
         zIndex,

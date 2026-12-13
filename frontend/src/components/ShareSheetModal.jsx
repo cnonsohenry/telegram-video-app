@@ -22,6 +22,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { trackEvent } from "../utils/behaviorTracker";
 import { useDesktopMiddlePaneRect } from "../utils/desktopSheetAnchor";
+import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 
 export default function ShareSheetModal() {
   const [payload, setPayload] = useState(null);
@@ -70,6 +71,14 @@ export default function ShareSheetModal() {
   }, []);
 
   const handleSafeClose = useModalHistory(Boolean(payload), handleClose, "shareSheet");
+  const sheetRef = useRef(null);
+  const backdropRef = useRef(null);
+  useSheetDragDismiss({
+    sheetRef,
+    backdropRef,
+    enabled: Boolean(!isDesktop && sharePresence.mounted && !sharePresence.isExiting),
+    onDismiss: handleSafeClose
+  });
 
   // Load recent DM partners when sheet opens for logged-in user
   useEffect(() => {
@@ -339,6 +348,7 @@ export default function ShareSheetModal() {
 
   const shareSheetCard = (
     <div
+      ref={sheetRef}
       style={{
         width: isPlayerSideAnchor ? "100%" : (isDesktop && middlePaneRect ? desktopShareWidth : "100%"),
         maxWidth: isPlayerSideAnchor ? "100%" : (isDesktop ? desktopShareWidth : "600px"),
@@ -728,6 +738,7 @@ export default function ShareSheetModal() {
 
   return createPortal(
     <div
+      ref={backdropRef}
       data-bottom-sheet-overlay="true"
       style={{
         position: "fixed",

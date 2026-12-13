@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { RefreshCcw } from 'lucide-react';
+import { triggerHaptic } from '../utils/haptics';
 
 export default function PullToRefresh({ onRefresh, children, scrollRef, useWindowScroll = false }) {
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -13,6 +14,7 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
   const isPullingRef = useRef(false);
   const activeScrollElRef = useRef(null);
   const pullDistanceRef = useRef(0);
+  const hapticFiredRef = useRef(false);
 
   // Constants for gesture tuning
   const PULL_DEADZONE = 25; // Ignore micro-movements <25px to prevent accidental triggers
@@ -26,6 +28,12 @@ export default function PullToRefresh({ onRefresh, children, scrollRef, useWindo
     if (!el) return;
     const visible = dist > 0 || refreshing;
     const overThreshold = dist >= PULL_THRESHOLD;
+    if (overThreshold && !hapticFiredRef.current && !refreshing) {
+      hapticFiredRef.current = true;
+      triggerHaptic("light");
+    } else if (!overThreshold && hapticFiredRef.current) {
+      hapticFiredRef.current = false;
+    }
     el.style.display = visible ? 'flex' : 'none';
     if (!visible) return;
     el.style.transform = `translate3d(-50%, ${dist - 45}px, 0) scale(${overThreshold ? 1.12 : 1})`;

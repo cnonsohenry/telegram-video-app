@@ -12,6 +12,7 @@ import TapLiveEffect from "./components/TapLiveEffect";
 import { useAdZapper } from "./hooks/useAdZapper";
 import { useMotionPresence, MOTION_DURATIONS } from "./hooks/useMotionPresence";
 import { ShieldCheck } from "lucide-react";
+import { triggerHaptic } from "./utils/haptics";
 
 const TAB_ORDER = { home: 0, explore: 1, profile: 2, admin: 3 };
 
@@ -404,6 +405,9 @@ export default function App() {
 
   // 🟢 Switch footer tabs with browser history integration
   const handleTabSwitch = useCallback((tabName, fromHistory = false) => {
+    if (!fromHistory) {
+      triggerHaptic("soft");
+    }
     const hadOpenOverlay = Boolean(
       activeVideoRef.current ||
       viewingCreatorRef.current ||
@@ -2396,6 +2400,9 @@ export default function App() {
                 isExiting={videoPresence.isExiting}
                 onCommentClick={handleOpenComments}
                 onCreatorClick={handleOpenCreator}
+                onSwitchVideo={(nextVid) => {
+                  if (nextVid) handleOpenVideo(nextVid);
+                }}
               />
             </Suspense>
           </div>

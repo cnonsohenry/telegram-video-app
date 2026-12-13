@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { 
   X, ArrowLeft, Play, Pause, Loader2, Maximize, Minimize, 
@@ -52,8 +52,9 @@ import {
   releaseFeedMediaHandoff,
   notifyFeedFullscreenReturning
 } from "../utils/mediaHandoff";
+import { triggerHaptic } from "../utils/haptics";
 
-export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, isActive = true, isExiting = false, onCommentClick, onCreatorClick }) {
+export default function FullscreenPlayer({ video, nextVideo = null, currentUser, onClose, isDesktop, isCoveredByOverlay = false, isActive = true, isExiting = false, onCommentClick, onCreatorClick, onSwitchVideo = null }) {
   const isCoveredByOverlayRef = useRef(isCoveredByOverlay);
   useEffect(() => {
     isCoveredByOverlayRef.current = isCoveredByOverlay;
@@ -269,6 +270,23 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
   const videoWrapperRef = useRef(null);
   const [heartBursts, setHeartBursts] = useState([]);
   const [playbackFlash, setPlaybackFlash] = useState(null); // null | "play" | "pause"
+  const [isSpeedBoosted, setIsSpeedBoosted] = useState(false);
+  const [swipeUpHint, setSwipeUpHint] = useState("");
+  const speedHoldTimerRef = useRef(null);
+  const suppressNextStageClickRef = useRef(false);
+  const stageGestureRef = useRef({
+    active: false,
+    mode: null, // "dismiss_down" | "dismiss_right" | "next_up"
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    startTs: 0,
+    lastTs: 0,
+    vx: 0,
+    vy: 0,
+    hapticFired: false
+  });
   const [likePopping, setLikePopping] = useState(false);
   const [savePopping, setSavePopping] = useState(false);
   const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
@@ -2023,12 +2041,260 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
     }, 820);
   };
 
+  const stopSpeedBoost = useCallback(() => {
+    if (speedHoldTimerRef.current) {
+      clearTimeout(speedHoldTimerRef.current);
+      speedHoldTimerRef.current = null;
+    }
+    setIsSpeedBoosted((prev) => {
+      if (prev && videoRef.current) {
+        try { videoRef.current.playbackRate = 1.0; } catch (_) {}
+      }
+      return false;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (speedHoldTimerRef.current) clearTimeout(speedHoldTimerRef.current);
+      if (videoRef.current) {
+        try { videoRef.current.playbackRate = 1.0; } catch (_) {}
+      }
+    };
+  }, [video?.message_id]);
+
+  const handleStageTouchStart = (e) => {
+    if (adState !== "finished" || isExiting || showMenu || showReport || isEditingMode) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const g = stageGestureRef.current;
+    g.active = true;
+    g.mode = null;
+    g.startX = t.clientX;
+    g.startY = t.clientY;
+    g.lastX = t.clientX;
+    g.lastY = t.clientY;
+    g.startTs = performance.now();
+    g.lastTs = g.startTs;
+    g.vx = 0;
+    g.vy = 0;
+    g.hapticFired = false;
+
+    // Hold (>340ms) anywhere on video stage engages 2x playback speed (TikTok / YouTube style)
+    if (speedHoldTimerRef.current) clearTimeout(speedHoldTimerRef.current);
+    speedHoldTimerRef.current = setTimeout(() => {
+      speedHoldTimerRef.current = null;
+      if (!stageGestureRef.current.active || stageGestureRef.current.mode) return;
+      const el = videoRef.current;
+      if (el && !el.paused && !el.ended) {
+        try {
+          el.playbackRate = 2.0;
+          setIsSpeedBoosted(true);
+          suppressNextStageClickRef.current = true;
+          triggerHaptic("light");
+        } catch (_) {}
+      }
+    }, 340);
+  };
+
+  const handleStageTouchMove = (e) => {
+    const g = stageGestureRef.current;
+    if (!g.active || !e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - g.startX;
+    const dy = t.clientY - g.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 10 && speedHoldTimerRef.current) {
+      clearTimeout(speedHoldTimerRef.current);
+      speedHoldTimerRef.current = null;
+    }
+    if (isSpeedBoosted) return;
+
+    if (!g.mode) {
+      if (dist < 14) return;
+      if (dy > 14 && dy > Math.abs(dx) * 1.15) {
+        g.mode = "dismiss_down";
+      } else if (dx > 14 && dx > Math.abs(dy) * 1.25) {
+        g.mode = "dismiss_right";
+      } else if (dy < -16 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+        g.mode = "next_up";
+      } else {
+        g.active = false;
+        return;
+      }
+      suppressNextStageClickRef.current = true;
+    }
+
+    const now = performance.now();
+    const dt = Math.max(1, now - g.lastTs);
+    g.vx = (t.clientX - g.lastX) / dt;
+    g.vy = (t.clientY - g.lastY) / dt;
+    g.lastX = t.clientX;
+    g.lastY = t.clientY;
+    g.lastTs = now;
+
+    const stageEl = isDesktop ? desktopTheaterStageRef.current : stageTransformRef.current;
+    const overlayEl = containerRef.current;
+    const vh = window.innerHeight || 844;
+    const vw = window.innerWidth || 390;
+
+    if (g.mode === "dismiss_down") {
+      const clampedY = Math.max(0, dy);
+      const clampedX = dx * 0.35;
+      const progress = Math.min(1, clampedY / (vh * 0.36));
+      const scale = 1 - progress * 0.16;
+      const radius = Math.round(progress * 20);
+      if (progress >= 0.65 && !g.hapticFired) {
+        g.hapticFired = true;
+        triggerHaptic("light");
+      }
+      if (stageEl) {
+        stageEl.style.transition = "none";
+        stageEl.style.willChange = "transform, border-radius";
+        stageEl.style.borderRadius = `${radius}px`;
+        stageEl.style.overflow = "hidden";
+        stageEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+      }
+      if (overlayEl) {
+        overlayEl.style.transition = "none";
+        overlayEl.style.backgroundColor = `rgba(9, 9, 11, ${(Math.max(0.08, 0.96 - progress * 0.85)).toFixed(2)})`;
+      }
+    } else if (g.mode === "dismiss_right") {
+      const clampedX = Math.max(0, dx);
+      const progress = Math.min(1, clampedX / (vw * 0.42));
+      const scale = 1 - progress * 0.1;
+      const radius = Math.round(progress * 18);
+      if (progress >= 0.62 && !g.hapticFired) {
+        g.hapticFired = true;
+        triggerHaptic("light");
+      }
+      if (stageEl) {
+        stageEl.style.transition = "none";
+        stageEl.style.willChange = "transform, border-radius";
+        stageEl.style.borderRadius = `${radius}px`;
+        stageEl.style.overflow = "hidden";
+        stageEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, 0, 0) scale(${scale.toFixed(4)})`;
+      }
+      if (overlayEl) {
+        overlayEl.style.transition = "none";
+        overlayEl.style.backgroundColor = `rgba(9, 9, 11, ${(Math.max(0.08, 0.96 - progress * 0.85)).toFixed(2)})`;
+      }
+    } else if (g.mode === "next_up") {
+      const pull = Math.min(110, Math.abs(dy) * 0.45);
+      if (pull > 24) {
+        setSwipeUpHint(nextVideo && onSwitchVideo ? "Release for next video" : "Release to open comments");
+      }
+      if (pull >= 52 && !g.hapticFired) {
+        g.hapticFired = true;
+        triggerHaptic("soft");
+      }
+      if (stageEl) {
+        stageEl.style.transition = "none";
+        stageEl.style.willChange = "transform";
+        stageEl.style.transform = `translate3d(0, ${(-pull).toFixed(1)}px, 0)`;
+      }
+    }
+  };
+
+  const handleStageTouchEnd = () => {
+    const g = stageGestureRef.current;
+    const wasSpeed = isSpeedBoosted;
+    stopSpeedBoost();
+    setSwipeUpHint("");
+
+    if (!g.active) return;
+    const mode = g.mode;
+    g.active = false;
+    g.mode = null;
+
+    if (wasSpeed) {
+      setTimeout(() => { suppressNextStageClickRef.current = false; }, 120);
+      return;
+    }
+    if (!mode) return;
+
+    const dx = g.lastX - g.startX;
+    const dy = g.lastY - g.startY;
+    const totalDt = Math.max(1, performance.now() - g.startTs);
+    const stageEl = isDesktop ? desktopTheaterStageRef.current : stageTransformRef.current;
+    const overlayEl = containerRef.current;
+    const vh = window.innerHeight || 844;
+    const vw = window.innerWidth || 390;
+
+    const resetStage = () => {
+      if (stageEl) {
+        stageEl.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 220ms ease-out";
+        stageEl.style.transform = "translate3d(0, 0, 0) scale(1)";
+        stageEl.style.borderRadius = "";
+        setTimeout(() => {
+          if (stageEl) {
+            stageEl.style.transition = "";
+            stageEl.style.transform = "";
+            stageEl.style.willChange = "";
+            stageEl.style.overflow = "";
+          }
+        }, 230);
+      }
+      if (overlayEl) {
+        overlayEl.style.transition = "background-color 200ms ease-out";
+        overlayEl.style.backgroundColor = "";
+      }
+    };
+
+    if (mode === "dismiss_down") {
+      const commit = dy >= Math.max(92, vh * 0.16) || (dy >= 52 && (g.vy > 0.45 || dy / totalDt > 0.48));
+      if (commit) {
+        if (stageEl) {
+          stageEl.style.transition = "";
+          stageEl.style.borderRadius = "";
+          stageEl.style.overflow = "";
+        }
+        handleClose();
+      } else {
+        resetStage();
+      }
+    } else if (mode === "dismiss_right") {
+      const commit = dx >= Math.max(84, vw * 0.24) || (dx >= 48 && (g.vx > 0.4 || dx / totalDt > 0.45));
+      if (commit) {
+        if (stageEl) {
+          stageEl.style.transition = "";
+          stageEl.style.borderRadius = "";
+          stageEl.style.overflow = "";
+        }
+        handleClose();
+      } else {
+        resetStage();
+      }
+    } else if (mode === "next_up") {
+      const upDist = Math.abs(dy);
+      const commit = upDist >= 78 || (upDist >= 48 && (Math.abs(g.vy) > 0.42 || upDist / totalDt > 0.45));
+      resetStage();
+      if (commit) {
+        if (nextVideo && onSwitchVideo) {
+          triggerHaptic("light");
+          onSwitchVideo(nextVideo);
+        } else if (onCommentClick) {
+          triggerHaptic("soft");
+          onCommentClick(video);
+        }
+      }
+    }
+
+    setTimeout(() => { suppressNextStageClickRef.current = false; }, 160);
+  };
+
   const handleStageTap = (e) => {
     e.stopPropagation();
+    if (suppressNextStageClickRef.current) {
+      suppressNextStageClickRef.current = false;
+      return;
+    }
     const now = Date.now();
     if (now - lastTapRef.current < 320) {
       if (tapTimeoutRef.current) clearTimeout(tapTimeoutRef.current);
       lastTapRef.current = 0;
+      triggerHaptic("medium");
       if (!isLiked) {
         handleLike(e);
       } else {
@@ -3312,7 +3578,66 @@ export default function FullscreenPlayer({ video, nextVideo = null, currentUser,
               </button>
             </>
           )}
-          <div ref={videoWrapperRef} onClick={adState === "finished" ? handleStageTap : undefined} style={videoWrapperStyle}>
+          <div
+            ref={videoWrapperRef}
+            onClick={adState === "finished" ? handleStageTap : undefined}
+            onTouchStart={handleStageTouchStart}
+            onTouchMove={handleStageTouchMove}
+            onTouchEnd={handleStageTouchEnd}
+            onTouchCancel={handleStageTouchEnd}
+            style={videoWrapperStyle}
+          >
+          {/* 2× Hold Speed Pill (TikTok / YouTube style) */}
+          {isSpeedBoosted && (
+            <div
+              style={{
+                position: "absolute",
+                top: isDesktop ? "20px" : "max(62px, calc(env(safe-area-inset-top) + 46px))",
+                left: "50%",
+                transform: "translateX(-50%)",
+                zIndex: 10015,
+                backgroundColor: "rgba(24, 24, 27, 0.86)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                borderRadius: "9999px",
+                padding: "6px 14px",
+                color: "#f4f4f5",
+                fontSize: "12.5px",
+                fontWeight: "700",
+                letterSpacing: "0.02em",
+                pointerEvents: "none",
+                boxShadow: "0 8px 24px rgba(0, 0, 0, 0.45)"
+              }}
+            >
+              2× Speed &raquo;
+            </div>
+          )}
+
+          {/* Swipe-Up Next Video / Comments Hint Pill */}
+          {swipeUpHint && (
+            <div
+              style={{
+                position: "absolute",
+                bottom: isDesktop ? "90px" : "120px",
+                left: "50%",
+                transform: "translateX(-50%)",
+                zIndex: 10015,
+                backgroundColor: "rgba(24, 24, 27, 0.88)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                borderRadius: "9999px",
+                padding: "6px 14px",
+                color: "#f4f4f5",
+                fontSize: "12px",
+                fontWeight: "600",
+                pointerEvents: "none"
+              }}
+            >
+              {swipeUpHint}
+            </div>
+          )}
           {/* Coordinate-Exact Double-Tap Vanishing Heart Bursts */}
           {heartBursts.map((burst) => (
             <div

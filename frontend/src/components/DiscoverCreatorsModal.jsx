@@ -14,6 +14,7 @@ import StoryAvatar from "./StoryAvatar";
 import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { useScrollLock } from "../utils/scrollLock";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 
 // 🟢 Fast in-memory cache for instant Discover modal display
 let memoryCachedCreators = null;
@@ -71,6 +72,16 @@ export default function DiscoverCreatorsModal({
   const handleSafeClose = useCallback(() => {
     if (onClose) onClose();
   }, [onClose]);
+
+  const panelRef = useRef(null);
+  const backdropRef = useRef(null);
+  useSwipeBack({
+    ref: panelRef,
+    backdropRef,
+    enabled: !isDesktop && Boolean(isOpen) && !isExiting,
+    keepOffscreenOnCommit: true,
+    onBack: handleSafeClose
+  });
 
   // Fetch creators list
   const fetchCreators = useCallback(async (query = "", isBackground = false) => {
@@ -288,6 +299,7 @@ export default function DiscoverCreatorsModal({
 
   const modalContent = (
     <div
+      ref={backdropRef}
       style={{
         ...backdropStyle,
         zIndex: zIndex || 1000060,
@@ -299,6 +311,7 @@ export default function DiscoverCreatorsModal({
       onClick={handleSafeClose}
     >
       <div 
+        ref={panelRef}
         style={{
           ...(isDesktop ? desktopModalStyle : mobileModalStyle),
           boxShadow: !isDesktop ? "-12px 0 32px rgba(0, 0, 0, 0.48)" : desktopModalStyle.boxShadow,

@@ -51,6 +51,7 @@ export default function ActiveStoriesBar({ user = null, isDesktop = false }) {
 
   return (
     <div
+      data-swipe-tabs-ignore="true"
       style={{
         position: "relative",
         borderBottom: "none",

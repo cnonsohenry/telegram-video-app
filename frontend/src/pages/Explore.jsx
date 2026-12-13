@@ -31,6 +31,7 @@ import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
+import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
 
 // 🌟 UNIFIED CREATOR SEARCH CARD
 const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowing, isLoadingFollow }) => {
@@ -187,6 +188,7 @@ let memoryCachedCommunity = null;
 
 // 🟢 Explore defaults to true personalized For You ranking, with optional fallback modes on explicit cycle
 const EXPLORE_FEED_MODES = ["for_you", "weekly_best", "recent"];
+const EXPLORE_TABS = ["for_you", "following", "community"];
 
 // 🟢 EXPLORE COMPONENT
 export default function Explore({ 
@@ -227,6 +229,9 @@ export default function Explore({
     // 🎲 Randomly default Explore landing between For You and Community
     return Math.random() < 0.5 ? "for_you" : "community";
   });
+  const [tabSlideDir, setTabSlideDir] = useState(null);
+  const mobileExploreWrapRef = useRef(null);
+  const mobileFeedShiftRef = useRef(null);
 
   const [searchQuery, setSearchQuery] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1240,6 +1245,11 @@ export default function Explore({
     if (!isBackgroundScrollLocked()) {
       subTabScrollRef.current[activeTab] = getScrollY();
     }
+    const prevIdx = EXPLORE_TABS.indexOf(activeTab);
+    const nextIdx = EXPLORE_TABS.indexOf(tab);
+    if (prevIdx !== -1 && nextIdx !== -1 && nextIdx !== prevIdx) {
+      setTabSlideDir(nextIdx > prevIdx ? "forward" : "backward");
+    }
     const nextY = subTabScrollRef.current[tab] || 0;
     scrollPositionRef.current = nextY;
     activeSubTabRef.current = tab;
@@ -1382,6 +1392,27 @@ export default function Explore({
   };
 
   const isSearching = Boolean(searchQuery.trim());
+
+  // 🟢 Live finger-following swipe across For You / Following / Community & swipe-right to exit Search
+  useSwipeTabs({
+    ref: mobileExploreWrapRef,
+    visualShiftRef: mobileFeedShiftRef,
+    activeIndex: Math.max(0, EXPLORE_TABS.indexOf(activeTab)),
+    count: EXPLORE_TABS.length,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && !isSearching,
+    onChange: (nextIndex, dir) => {
+      const nextTab = EXPLORE_TABS[nextIndex];
+      if (!nextTab) return;
+      setTabSlideDir(dir);
+      handleTabSwitchRef.current?.(nextTab);
+    }
+  });
+
+  useSwipeBack({
+    ref: mobileExploreWrapRef,
+    enabled: !isDesktop && isActive && !isAnyModalOpen && isSearching,
+    onBack: handleExitSearch
+  });
 
   // 🟢 COMMON TIMELINE FEED CONTENT (Shared between mobile and desktop feeds)
   const renderTimelineContent = () => {
@@ -1784,7 +1815,7 @@ export default function Explore({
       
       {/* 🟢 MOBILE VIEW (< 1024px) */}
       {!isDesktop && (
-        <div style={{ minHeight: "100svh", display: "flex", flexDirection: "column", position: "relative" }}>
+        <div style={{ minHeight: "100svh", display: "flex", flexDirection: "column", position: "relative", overflowX: "clip" }}>
           {/* Mobile AppHeader / Active Search Header + Two Tabs Overlay */}
           <div
             ref={mobileHeaderRef}
@@ -2037,7 +2068,7 @@ export default function Explore({
 
           {/* Mobile Scrollable Timeline */}
           <div 
-            ref={null}
+            ref={mobileExploreWrapRef}
             style={{
               paddingTop: "94px",
               paddingBottom: "80px"
@@ -2071,7 +2102,20 @@ export default function Explore({
                 }
               }}
             >
-              <div style={feedWrapper}>
+              <div
+                ref={mobileFeedShiftRef}
+                key={isSearching ? "explore-search" : `explore-tab-${activeTab}`}
+                className={
+                  isSearching
+                    ? "nhm-sub-forward-in"
+                    : tabSlideDir === "forward"
+                      ? "nhm-sub-forward-in"
+                      : tabSlideDir === "backward"
+                        ? "nhm-sub-backward-in"
+                        : ""
+                }
+                style={feedWrapper}
+              >
                 {renderTimelineContent()}
 
                 {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (

@@ -37,6 +37,7 @@ import { showToast, promptEmailVerification, openShareSheet, showConfirm, openFe
 import { trackEvent } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 import { notifyPlaybackPrefsChanged, getAuthAndViewerHeaders } from "../utils/viewer";
 import AccountSecurityModals from "./AccountSecurityModals";
 import { formatStars, starsToUsd, openStarStoreModal } from "../utils/stars";
@@ -76,6 +77,7 @@ export default function SettingsView({
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
 
   const searchInputRef = useRef(null);
+  const panelRef = useRef(null);
 
   useEffect(() => {
     const prev = prevSubViewRef.current;
@@ -108,6 +110,16 @@ export default function SettingsView({
     },
     "settingsSearch"
   );
+
+  useSwipeBack({
+    ref: panelRef,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting && !showSearchModal && !showLogoutConfirm && !accountModalType,
+    keepOffscreenOnCommit: !activeSubView,
+    onBack: () => {
+      if (activeSubView) handleCloseSubView();
+      else onBack?.();
+    }
+  });
 
   // Preference Toggles (persisted in localStorage)
   const [autoplayVideos, setAutoplayVideos] = useState(
@@ -590,6 +602,7 @@ export default function SettingsView({
 
   return createPortal(
     <div
+      ref={panelRef}
       style={{
         ...containerStyle,
         pointerEvents: isExiting ? "none" : "auto",

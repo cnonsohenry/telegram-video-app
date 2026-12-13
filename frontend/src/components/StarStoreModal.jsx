@@ -11,6 +11,7 @@ import { tg } from "../utils/telegram";
 import { showToast, promptLogin, promptEmailVerification } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 import { getNetworkBadge, getWalletDeepLink, getQrData, formatCountdown } from "../utils/cryptoHelpers";
 import { trackEvent } from "../utils/behaviorTracker";
 
@@ -359,6 +360,15 @@ export default function StarStoreModal({
     handleSafeClose();
   };
 
+  const panelRef = useRef(null);
+  const willCloseOnBack = Boolean(pollingStatus === "success" || (!cryptoDetails && !paymentMode && !selectedBundle));
+  useSwipeBack({
+    ref: panelRef,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting,
+    keepOffscreenOnCommit: willCloseOnBack,
+    onBack: handleBack
+  });
+
   const networkInfo = cryptoDetails ? getNetworkBadge(cryptoDetails.pay_currency) : null;
   const walletDeepLink = cryptoDetails
     ? getWalletDeepLink(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount)
@@ -371,6 +381,7 @@ export default function StarStoreModal({
 
   return createPortal(
     <div
+      ref={panelRef}
       style={{
         ...overlayStyle,
         zIndex,

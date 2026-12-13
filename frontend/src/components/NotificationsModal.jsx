@@ -8,6 +8,7 @@ import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { useScrollLock } from "../utils/scrollLock";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 
 // Fast in-memory stale-while-revalidate cache per filter so switching tabs or reopening feels instant
 const notifFilterCache = new Map();
@@ -24,7 +25,16 @@ export default function NotificationsModal({
     typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
   const listRef = useRef(null);
+  const panelRef = useRef(null);
+  const backdropRef = useRef(null);
   useSmoothWheelScroll(listRef, { enabled: isDesktop && Boolean(isOpen) });
+  useSwipeBack({
+    ref: panelRef,
+    backdropRef,
+    enabled: !isDesktop && Boolean(isOpen) && !isExiting,
+    keepOffscreenOnCommit: true,
+    onBack: handleSafeClose
+  });
 
   useEffect(() => {
     const onResize = () => setIsDesktop(window.innerWidth >= 768);
@@ -190,6 +200,7 @@ export default function NotificationsModal({
 
   return createPortal(
     <div
+      ref={backdropRef}
       style={{
         position: "fixed",
         inset: 0,
@@ -214,6 +225,7 @@ export default function NotificationsModal({
       }}
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: isDesktop ? "500px" : "100%",

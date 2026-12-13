@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Camera, Film, FolderOpen, Image as ImageIcon, X } from "lucide-react";
 import useModalHistory from "../hooks/useModalHistory";
+import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 
 export default function MediaPickerSheet({
   isOpen,
@@ -27,6 +28,15 @@ export default function MediaPickerSheet({
   }, []);
 
   const handleSafeClose = useModalHistory(Boolean(isOpen), onClose, `mediaPicker_${mediaType}`);
+  const sheetRef = useRef(null);
+  const backdropRef = useRef(null);
+
+  useSheetDragDismiss({
+    sheetRef,
+    backdropRef,
+    enabled: Boolean(!isDesktop && isOpen),
+    onDismiss: handleSafeClose
+  });
 
   if (!isOpen) return null;
 
@@ -46,6 +56,7 @@ export default function MediaPickerSheet({
 
   return createPortal(
     <div
+      ref={backdropRef}
       style={{
         position: "fixed",
         inset: 0,
@@ -66,6 +77,7 @@ export default function MediaPickerSheet({
       }}
     >
       <div
+        ref={sheetRef}
         style={{
           width: "100%",
           maxWidth: isDesktop ? "420px" : "580px",

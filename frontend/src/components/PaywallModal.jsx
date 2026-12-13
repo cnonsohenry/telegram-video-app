@@ -12,6 +12,7 @@ import { showToast, promptLogin, promptEmailVerification } from "../utils/toast"
 import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
 import { trackEvent } from "../utils/behaviorTracker";
 
 export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive = true, isExiting = false }) {
@@ -20,6 +21,7 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
   );
   const scrollAreaRef = useRef(null);
+  const panelRef = useRef(null);
   useSmoothWheelScroll(scrollAreaRef, { enabled: isDesktop });
 
   useEffect(() => {
@@ -33,6 +35,13 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
   const [activating, setActivating] = useState(false);
   const [activatedPkg, setActivatedPkg] = useState(null);
   const [showTopup, setShowTopup] = useState(false);
+
+  useSwipeBack({
+    ref: panelRef,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting && !showTopup,
+    keepOffscreenOnCommit: true,
+    onBack: handleSafeClose
+  });
   const [error, setError] = useState("");
   const activatedRef = useRef(false);
   const selectedPkgRef = useRef(selectedPkg);
@@ -162,6 +171,7 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
 
   return createPortal(
     <div
+      ref={panelRef}
       style={{
         ...overlayStyle,
         zIndex,
