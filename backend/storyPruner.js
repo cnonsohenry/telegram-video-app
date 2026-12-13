@@ -135,3 +135,102 @@ export async function pruneExpiredUnhighlightedStories(
     deletedR2Calls,
   };
 }
+
+/**
+ * Reaps abandoned, expired, aborted, or rejected direct-to-R2 upload sessions
+ * from `media_upload_sessions` so orphaned files never bloat Cloudflare R2 storage.
+ * Strictly skips any key referenced by a live row in `videos` or `creator_stories`.
+ */
+export async function pruneOrphanedUploadSessions(
+  pool,
+  { batchLimit = 150, graceMinutes = 10 } = {}
+) {
+  const safeLimit = Math.max(1, Math.min(500, Number(batchLimit) || 150));
+  const safeGrace = Math.max(2, Number(graceMinutes) || 10);
+
+  let rows = [];
+  try {
+    const candRes = await pool.query(
+      `SELECT id, internal_id, kind, r2_key, thumb_key, status
+       FROM media_upload_sessions
+       WHERE cleaned_at IS NULL
+         AND (
+           status IN ('aborted', 'rejected')
+           OR (status = 'pending' AND expires_at <= NOW() - make_interval(mins => $1))
+         )
+       ORDER BY created_at ASC
+       LIMIT $2`,
+      [safeGrace, safeLimit]
+    );
+    rows = candRes.rows || [];
+  } catch (err) {
+    if (err.code === "42P01") {
+      return { inspected: 0, cleaned: 0, deletedR2Calls: 0 };
+    }
+    throw err;
+  }
+
+  if (rows.length === 0) {
+    return { inspected: 0, cleaned: 0, deletedR2Calls: 0 };
+  }
+
+  let deletedR2Calls = 0;
+  let cleaned = 0;
+
+  for (const row of rows) {
+    const r2Key = normalizeR2Key(row.r2_key);
+    const thumbKey = normalizeR2Key(row.thumb_key);
+    let isReferenced = false;
+
+    if (r2Key) {
+      try {
+        const [vidRef, storyRef] = await Promise.all([
+          pool.query(
+            `SELECT 1 FROM videos WHERE message_id = $1 OR cloudflare_id = $2 LIMIT 1`,
+            [row.internal_id, `r2:${r2Key}`]
+          ),
+          pool.query(
+            `SELECT 1 FROM creator_stories WHERE video_url LIKE $1 LIMIT 1`,
+            [`%/${r2Key}`]
+          ),
+        ]);
+        if (vidRef.rows.length > 0 || storyRef.rows.length > 0) {
+          isReferenced = true;
+        }
+      } catch (_) {
+        isReferenced = true;
+      }
+    }
+
+    if (!isReferenced) {
+      if (r2Key) {
+        await deleteR2ObjectByUrlOrKey(r2Key).catch(() => {});
+        deletedR2Calls += 1;
+      }
+      if (thumbKey && thumbKey !== r2Key) {
+        await deleteR2ObjectByUrlOrKey(thumbKey).catch(() => {});
+        deletedR2Calls += 1;
+      }
+    }
+
+    const nextStatus = isReferenced
+      ? "completed"
+      : (row.status === "pending" ? "expired" : row.status);
+
+    await pool.query(
+      `UPDATE media_upload_sessions
+       SET status = $1, cleaned_at = NOW(), updated_at = NOW()
+       WHERE id = $2`,
+      [nextStatus, row.id]
+    );
+    cleaned += 1;
+  }
+
+  if (cleaned > 0) {
+    console.log(
+      `🧹 [UPLOAD ORPHAN SWEEPER] Cleaned ${cleaned} stale upload sessions (${deletedR2Calls} R2 objects purged).`
+    );
+  }
+
+  return { inspected: rows.length, cleaned, deletedR2Calls };
+}

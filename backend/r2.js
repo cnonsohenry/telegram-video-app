@@ -174,6 +174,207 @@ export function inspectImageSignature(buffer) {
 }
 
 /**
+ * Inspects file magic bytes to confirm actual video container binary signature
+ * (ISO BMFF MP4/MOV/M4V, Matroska/WebM EBML, or MPEG-TS).
+ * Prevents renamed HTML/SVG/ZIP/PDF/EXE/script payloads from entering public R2 video storage.
+ * @param {Buffer} buffer
+ * @returns {{ valid: boolean, container: string|null }}
+ */
+export function inspectVideoSignature(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return { valid: false, container: null };
+  }
+  // Reject obvious text/markup/archive/executable headers immediately
+  const head4 = buffer.subarray(0, 4).toString("ascii");
+  if (
+    head4.startsWith("<") ||
+    head4 === "%PDF" ||
+    head4 === "PK\x03\x04" ||
+    head4 === "MZ\x90\x00" ||
+    head4 === "\x7fELF"
+  ) {
+    return { valid: false, container: null };
+  }
+  // WebM / Matroska (MKV): EBML magic 1A 45 DF A3
+  if (
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    return { valid: true, container: "ebml" };
+  }
+  // ISO BMFF (MP4 / MOV / M4V / 3GP): 4-byte size + known top-level box type at offset 4..8
+  const boxType = buffer.subarray(4, 8).toString("ascii");
+  if (["ftyp", "moov", "mdat", "free", "skip", "wide", "pnot"].includes(boxType)) {
+    return { valid: true, container: "isobmff" };
+  }
+  // AVI / RIFF
+  if (head4 === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "AVI ") {
+    return { valid: true, container: "avi" };
+  }
+  // MPEG-TS (0x47 sync byte every 188 bytes)
+  if (
+    buffer.length >= 377 &&
+    buffer[0] === 0x47 &&
+    buffer[188] === 0x47 &&
+    buffer[376] === 0x47
+  ) {
+    return { valid: true, container: "mpegts" };
+  }
+  return { valid: false, container: null };
+}
+
+/**
+ * Verifies an R2 object's existence, byte bounds, real binary magic bytes, and (for videos)
+ * ffprobe stream/duration validity. Deletes invalid objects automatically when requested.
+ */
+export async function verifyR2MediaPayload(
+  r2Key,
+  {
+    expectedKind = "video", // "video" | "image"
+    minBytes = 1024,
+    maxBytes = 500 * 1024 * 1024,
+    minDuration = 1,
+    maxDuration = 3600,
+    probeVideo = true,
+  } = {}
+) {
+  const head = await verifyR2ObjectExists(r2Key);
+  if (!head.exists) {
+    return { ok: false, statusCode: 400, reason: "missing", error: "Uploaded file could not be verified in cloud storage. Please try uploading again." };
+  }
+  if (head.contentLength < minBytes) {
+    return { ok: false, statusCode: 400, reason: "too_small", contentLength: head.contentLength, error: "Uploaded file is empty or corrupted." };
+  }
+  if (head.contentLength > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    return { ok: false, statusCode: 400, reason: "too_large", contentLength: head.contentLength, error: `Uploaded file exceeds the maximum allowed ${maxMb}MB limit.` };
+  }
+
+  let signedUrl = null;
+  let headerBuffer = null;
+  try {
+    signedUrl = await signR2Url(new GetObjectCommand({ Bucket: R2_BUCKET_NAME, Key: r2Key }), 600);
+    const rangeEnd = expectedKind === "image" ? 8191 : 65535;
+    const rangeRes = await fetch(signedUrl, {
+      headers: { Range: `bytes=0-${rangeEnd}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!rangeRes.ok) {
+      return { ok: false, statusCode: 400, reason: "range_read_failed", contentLength: head.contentLength, error: "Could not inspect uploaded file integrity." };
+    }
+    headerBuffer = Buffer.from(await rangeRes.arrayBuffer());
+  } catch (err) {
+    return { ok: false, statusCode: 400, reason: "range_read_error", contentLength: head.contentLength, error: "Failed to verify uploaded media file." };
+  }
+
+  if (expectedKind === "image") {
+    const sig = inspectImageSignature(headerBuffer);
+    if (!sig.valid) {
+      return {
+        ok: false,
+        statusCode: 400,
+        reason: "invalid_image_signature",
+        contentLength: head.contentLength,
+        error: "Uploaded file is not a valid JPG, PNG, or WEBP image.",
+      };
+    }
+    return {
+      ok: true,
+      contentLength: head.contentLength,
+      contentType: sig.mimeType,
+      detectedExt: sig.ext,
+      headerBuffer,
+    };
+  }
+
+  const vidSig = inspectVideoSignature(headerBuffer);
+  if (!vidSig.valid) {
+    return {
+      ok: false,
+      statusCode: 400,
+      reason: "invalid_video_signature",
+      contentLength: head.contentLength,
+      error: "Uploaded file is not a valid MP4, MOV, WebM, M4V, or MKV video.",
+    };
+  }
+
+  if (!probeVideo) {
+    return {
+      ok: true,
+      contentLength: head.contentLength,
+      contentType: head.contentType,
+      container: vidSig.container,
+      headerBuffer,
+    };
+  }
+
+  let probe;
+  try {
+    probe = await probeVideoStreamInfo(signedUrl, {
+      headerBuffer,
+      originalName: r2Key,
+      checkBitstream: false,
+      threads: 1,
+    });
+  } catch (probeErr) {
+    return {
+      ok: false,
+      statusCode: 400,
+      reason: "ffprobe_failed",
+      contentLength: head.contentLength,
+      error: "Uploaded video could not be decoded. Please upload a valid playable video.",
+    };
+  }
+
+  if (!probe || !probe.valid) {
+    return {
+      ok: false,
+      statusCode: 400,
+      reason: probe?.reason || "no_video_stream",
+      contentLength: head.contentLength,
+      error: "Uploaded file does not contain a valid video stream.",
+    };
+  }
+
+  const probedDuration = Number(probe.duration || 0);
+  if (probedDuration > 0 && probedDuration < minDuration) {
+    return {
+      ok: false,
+      statusCode: 400,
+      reason: "duration_too_short",
+      duration: probedDuration,
+      contentLength: head.contentLength,
+      error: `Video is too short (minimum duration is ${minDuration} second${minDuration === 1 ? "" : "s"}).`,
+    };
+  }
+  if (probedDuration > maxDuration) {
+    const label = maxDuration <= 120 ? `${maxDuration} seconds` : `${Math.round(maxDuration / 60)} minutes`;
+    return {
+      ok: false,
+      statusCode: 400,
+      reason: "duration_too_long",
+      duration: probedDuration,
+      contentLength: head.contentLength,
+      error: `Video exceeds the maximum allowed duration of ${label}.`,
+    };
+  }
+
+  return {
+    ok: true,
+    contentLength: head.contentLength,
+    contentType: head.contentType,
+    container: vidSig.container,
+    duration: probedDuration,
+    width: probe.width,
+    height: probe.height,
+    probe,
+    headerBuffer,
+  };
+}
+
+/**
  * Extracts a validated KYC hex filename from proxy paths or legacy R2 URLs.
  * Returns null if the URL does not point to an allowed KYC path/domain.
  * @param {string} rawUrl
@@ -362,7 +563,12 @@ export async function uploadVideoToR2(filePath, category, internalId, originalNa
  * @param {boolean} isPremium - Whether this is VIP exclusive content
  * @returns {Promise<{ internalId, safeCategory, r2Key, thumbKey, videoUploadUrl, thumbUploadUrl, mimeType, staticUrl, thumbnailUrl }>}
  */
-export async function generatePresignedUploadUrls(category = "community", originalName = "video.mp4", isPremium = false) {
+export async function generatePresignedUploadUrls(
+  category = "community",
+  originalName = "video.mp4",
+  isPremium = false,
+  { fileSize = null, thumbSize = null, expiresInSeconds = 900 } = {}
+) {
   const safeCategory = isPremium ? "premium" : (category || "community").toLowerCase().trim();
   const extension = path.extname(originalName).replace(".", "").toLowerCase() || "mp4";
   if (!ALLOWED_VIDEO_EXTENSIONS.includes(extension)) {
@@ -373,24 +579,33 @@ export async function generatePresignedUploadUrls(category = "community", origin
   const r2Key = `${safeCategory}/${internalId}.${extension}`;
   const thumbKey = `thumbs/internal_${internalId}.jpg`;
   const mimeType = getMimeType(extension);
+  const ttlSec = Math.max(300, Math.min(1800, Number(expiresInSeconds) || 900));
 
-  // Video presigned PUT URL (valid for 2 hours)
-  const videoCommand = new PutObjectCommand({
+  // Video presigned PUT URL — cryptographically locks exact ContentLength when provided so R2 rejects oversized uploads
+  const videoPutParams = {
     Bucket: R2_BUCKET_NAME,
     Key: r2Key,
     ContentType: mimeType,
     CacheControl: "public, max-age=31536000, immutable"
-  });
-  const videoUploadUrl = await signR2Url(videoCommand, 7200);
+  };
+  if (Number.isInteger(fileSize) && fileSize > 0) {
+    videoPutParams.ContentLength = fileSize;
+  }
+  const videoCommand = new PutObjectCommand(videoPutParams);
+  const videoUploadUrl = await signR2Url(videoCommand, ttlSec);
 
-  // Thumbnail presigned PUT URL (valid for 2 hours)
-  const thumbCommand = new PutObjectCommand({
+  // Thumbnail presigned PUT URL (strictly JPEG, 15m TTL)
+  const thumbPutParams = {
     Bucket: R2_BUCKET_NAME,
     Key: thumbKey,
     ContentType: "image/jpeg",
     CacheControl: "public, max-age=31536000, immutable"
-  });
-  const thumbUploadUrl = await signR2Url(thumbCommand, 7200);
+  };
+  if (Number.isInteger(thumbSize) && thumbSize > 0) {
+    thumbPutParams.ContentLength = thumbSize;
+  }
+  const thumbCommand = new PutObjectCommand(thumbPutParams);
+  const thumbUploadUrl = await signR2Url(thumbCommand, ttlSec);
 
   return {
     internalId,
@@ -400,6 +615,8 @@ export async function generatePresignedUploadUrls(category = "community", origin
     videoUploadUrl,
     thumbUploadUrl,
     mimeType,
+    expiresIn: ttlSec,
+    expiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
     staticUrl: `${R2_PUBLIC_DOMAIN}/${r2Key}`,
     thumbnailUrl: `${R2_PUBLIC_DOMAIN}/${thumbKey}`
   };
@@ -413,7 +630,10 @@ export async function generateStoryPresignedUploadUrls({
   username = "creator",
   originalName = "story.mp4",
   mediaType = "video",
-  mimeType: requestedMime = ""
+  mimeType: requestedMime = "",
+  fileSize = null,
+  thumbSize = null,
+  expiresInSeconds = 900
 } = {}) {
   const safeUsername = String(username || "creator").trim().toLowerCase().replace(/[^a-z0-9_]/g, "") || "creator";
   const normalizedMediaType = mediaType === "image" ? "image" : "video";
@@ -437,26 +657,35 @@ export async function generateStoryPresignedUploadUrls({
         ? (requestedMime.toLowerCase() === "image/jpg" ? "image/jpeg" : requestedMime.toLowerCase())
         : getMimeType(extension))
     : getMimeType(extension);
+  const ttlSec = Math.max(300, Math.min(1800, Number(expiresInSeconds) || 900));
 
-  const mediaCommand = new PutObjectCommand({
+  const mediaPutParams = {
     Bucket: R2_BUCKET_NAME,
     Key: r2Key,
     ContentType: resolvedMime,
     CacheControl: "public, max-age=31536000, immutable"
-  });
-  const mediaUploadUrl = await signR2Url(mediaCommand, 3600);
+  };
+  if (Number.isInteger(fileSize) && fileSize > 0) {
+    mediaPutParams.ContentLength = fileSize;
+  }
+  const mediaCommand = new PutObjectCommand(mediaPutParams);
+  const mediaUploadUrl = await signR2Url(mediaCommand, ttlSec);
 
   let thumbKey = null;
   let thumbUploadUrl = null;
   if (normalizedMediaType === "video") {
     thumbKey = `thumbs/story_${internalId}.jpg`;
-    const thumbCommand = new PutObjectCommand({
+    const thumbPutParams = {
       Bucket: R2_BUCKET_NAME,
       Key: thumbKey,
       ContentType: "image/jpeg",
       CacheControl: "public, max-age=31536000, immutable"
-    });
-    thumbUploadUrl = await signR2Url(thumbCommand, 3600);
+    };
+    if (Number.isInteger(thumbSize) && thumbSize > 0) {
+      thumbPutParams.ContentLength = thumbSize;
+    }
+    const thumbCommand = new PutObjectCommand(thumbPutParams);
+    thumbUploadUrl = await signR2Url(thumbCommand, ttlSec);
   }
 
   const staticUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
@@ -468,6 +697,8 @@ export async function generateStoryPresignedUploadUrls({
     mediaUploadUrl,
     thumbUploadUrl,
     mimeType: resolvedMime,
+    expiresIn: ttlSec,
+    expiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
     staticUrl,
     thumbnailUrl: thumbKey ? `${R2_PUBLIC_DOMAIN}/${thumbKey}` : staticUrl
   };
@@ -535,29 +766,38 @@ export async function deleteMediaFromR2(cloudflareId, messageId) {
 }
 
 /**
- * Deletes an arbitrary R2 object given either an R2 key or a public R2 URL.
- * Only deletes keys within recognized story/thumb prefixes to avoid unintended deletions.
+ * Deletes an R2 object given either an R2 key or a public R2 URL.
+ * Scoped strictly to recognized upload prefixes (stories, post videos, thumbnails) to avoid unintended deletions.
  */
 export async function deleteR2ObjectByUrlOrKey(urlOrKey) {
-  if (!urlOrKey || typeof urlOrKey !== "string") return;
+  if (!urlOrKey || typeof urlOrKey !== "string") return false;
   let key = urlOrKey.trim();
   if (key.startsWith("http://") || key.startsWith("https://")) {
     try {
       const parsed = new URL(key);
       key = parsed.pathname.replace(/^\/+/, "");
     } catch (_) {
-      return;
+      return false;
     }
   }
   key = key.replace(/^r2:/, "").replace(/^\/+/, "");
-  if (!key.startsWith("stories/") && !key.startsWith("thumbs/story_")) return;
+  const allowedPrefixes = [
+    "stories/",
+    "thumbs/story_",
+    "thumbs/internal_",
+    "community/",
+    "premium/",
+  ];
+  if (!allowedPrefixes.some((p) => key.startsWith(p))) return false;
   try {
     await r2.send(new DeleteObjectCommand({
       Bucket: R2_BUCKET_NAME,
       Key: key,
     }));
+    return true;
   } catch (err) {
-    console.warn(`⚠️ [R2 DELETE] Could not delete story object ${key}:`, err.message);
+    console.warn(`⚠️ [R2 DELETE] Could not delete object ${key}:`, err.message);
+    return false;
   }
 }
 
@@ -1155,6 +1395,7 @@ export async function normalizeLocalVideoFile(
 export async function normalizeVideoCodecForWebInR2({
   db = null,
   videoId = null,
+  storyId = null,
   r2VideoKey,
   thumbKey = null,
   threads = 1,
@@ -1252,6 +1493,15 @@ export async function normalizeVideoCodecForWebInR2({
         await db.query(
           "UPDATE videos SET cloudflare_id = $1 WHERE id = $2",
           [`r2:${targetMp4Key}`, videoId]
+        );
+        try {
+          await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }));
+        } catch {}
+      } else if (db && storyId && targetMp4Key !== cleanVideoKey) {
+        const nextUrl = `${R2_PUBLIC_DOMAIN}/${targetMp4Key}`;
+        await db.query(
+          "UPDATE creator_stories SET video_url = $1 WHERE id = $2",
+          [nextUrl, storyId]
         );
         try {
           await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET_NAME, Key: cleanVideoKey }));

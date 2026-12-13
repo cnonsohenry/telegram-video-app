@@ -1135,6 +1135,21 @@ export default function Explore({
     }
   };
 
+  // 🟢 Prepend newly uploaded background posts immediately into Community feed without reload
+  useEffect(() => {
+    const onCreatorPostCreated = (ev) => {
+      const newVideo = ev?.detail?.video;
+      if (!newVideo?.message_id) return;
+      setCommunityFeed((prev) => {
+        if (prev.some((v) => String(v.message_id) === String(newVideo.message_id))) return prev;
+        return [newVideo, ...prev];
+      });
+      setCommunityCount((prev) => prev + 1);
+    };
+    window.addEventListener("creatorPostCreated", onCreatorPostCreated);
+    return () => window.removeEventListener("creatorPostCreated", onCreatorPostCreated);
+  }, []);
+
   // 🟢 INITIAL FEED LOADS
   useEffect(() => {
     if (isFirstMount.current) {
@@ -2330,13 +2345,13 @@ export default function Explore({
           isOpen={showUploadModal}
           onClose={() => setShowUploadModal(false)}
           onSuccess={(newVideo) => {
-            if (newVideo) {
-              setCommunityFeed(prev => [newVideo, ...prev]);
-              setCommunityCount(prev => prev + 1);
+            if (newVideo?.message_id) {
+              setCommunityFeed((prev) => {
+                if (prev.some((v) => String(v.message_id) === String(newVideo.message_id))) return prev;
+                return [newVideo, ...prev];
+              });
+              setCommunityCount((prev) => prev + 1);
             }
-            setActiveTab("community");
-            showToast("Video published to Community!", "success");
-            setShowUploadModal(false);
           }}
           defaultCategory="community"
           user={user}

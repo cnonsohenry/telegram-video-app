@@ -1,44 +1,79 @@
 import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { 
-  X, Film, Lock, Globe, Sparkles, AlertCircle, 
-  CheckCircle2, Loader2, Video, ChevronDown, Check,
+import {
+  X,
+  Film,
+  Lock,
+  Globe,
+  Sparkles,
+  AlertCircle,
+  Loader2,
+  Video,
+  ChevronDown,
+  Check,
+  Volume2,
+  VolumeOff,
+  Play,
+  Clock,
+  ShieldCheck,
   Image as ImageIcon
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { StarMark } from "./StarEmblems";
-import { showToast, openFeedbackSheet } from "../utils/toast";
-import { reportClientIssue, trackEvent } from "../utils/behaviorTracker";
+import { showToast, openFeedbackSheet, promptEmailVerification } from "../utils/toast";
+import { trackEvent } from "../utils/behaviorTracker";
 import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
 import StoryComposerModal from "./StoryComposerModal";
-import { captureVideoThumbnail } from "../utils/videoThumbnail";
+import { captureVideoThumbnail, extractVideoCoverFrames } from "../utils/videoThumbnail";
+import { startPostUpload } from "../utils/uploadManager";
 
-export default function CreatorUploadModal({ 
-  isOpen, 
-  onClose, 
-  onSuccess, 
+function formatDurationShort(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+export default function CreatorUploadModal({
+  isOpen,
+  onClose,
+  onSuccess,
   defaultCategory = "community",
-  user 
+  user
 }) {
   const [storyMode, setStoryMode] = useState(defaultCategory === "story");
   const handleSafeClose = useModalHistory(Boolean(isOpen && !storyMode), onClose, "creatorUpload");
   const isCreatorAccount = Boolean(
     user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator"
   );
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 768 : false
+  );
+
   const [videoFile, setVideoFile] = useState(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState(null);
+  const [videoDims, setVideoDims] = useState({ width: 0, height: 0 });
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [previewMuted, setPreviewMuted] = useState(true);
+  const [previewPaused, setPreviewPaused] = useState(false);
+
+  const [coverFrames, setCoverFrames] = useState([]); // [{ timeSec, previewUrl, blob }]
+  const [selectedCoverIdx, setSelectedCoverIdx] = useState(0);
+  const [thumbBlob, setThumbBlob] = useState(null);
+
   const [caption, setCaption] = useState("");
   const [isVip, setIsVip] = useState(defaultCategory === "premium");
   const [showAudienceMenu, setShowAudienceMenu] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [uploadStatus, setUploadStatus] = useState("idle"); // 'idle' | 'uploading' | 'processing' | 'success' | 'error'
+  const [isPreparing, setIsPreparing] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
-  const [thumbBlob, setThumbBlob] = useState(null);
-  const [videoDuration, setVideoDuration] = useState(0);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
+
+  // Quota & cooldown awareness
+  const [quotaInfo, setQuotaInfo] = useState(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
 
   // VIP Subscription Price
   const [newPriceInput, setNewPriceInput] = useState("");
@@ -46,16 +81,30 @@ export default function CreatorUploadModal({
   const [currentSubPrice, setCurrentSubPrice] = useState(Number(user?.subscription_price || 0));
 
   const fileInputRef = useRef(null);
+  const previewVideoRef = useRef(null);
   const textareaRef = useRef(null);
-  const activeXhrRef = useRef(null);
   const audienceMenuRef = useRef(null);
   const thumbCapturePromiseRef = useRef(null);
-  const uploadStartedAtRef = useRef(0);
-  const uploadCompletedRef = useRef(false);
+  const coverFramesRef = useRef([]);
+  const previewUrlRef = useRef(null);
+
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth > 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     setCurrentSubPrice(Number(user?.subscription_price || 0));
   }, [user?.subscription_price]);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const t = setInterval(() => {
+      setCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [cooldownSec > 0]);
 
   useEffect(() => {
     if (isOpen) {
@@ -63,28 +112,57 @@ export default function CreatorUploadModal({
       setIsVip(defaultCategory === "premium");
       setShowAudienceMenu(false);
       setErrorMessage("");
+      setIsPreparing(false);
       trackEvent("creator_upload_open", {
         event_category: "creator",
         target_type: "video_upload",
         target_id: defaultCategory || "community",
-        dedupMs: 2500,
+        dedupMs: 2500
       });
+
+      const token = localStorage.getItem("token");
+      if (token) {
+        fetch(`${APP_CONFIG.apiUrl}/api/creator/upload-quota`, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.success) {
+              setQuotaInfo(data);
+              setCooldownSec(Number(data.post?.cooldown_remaining_sec || 0));
+              if (Number(data.subscription_price || 0) > 0) {
+                setCurrentSubPrice(Number(data.subscription_price));
+              }
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       setStoryMode(false);
       handleReset();
     }
   }, [isOpen, defaultCategory]);
 
-  // Clean up video object URL
+  const clearCoverFrames = () => {
+    coverFramesRef.current.forEach((f) => {
+      if (f?.previewUrl) {
+        try { URL.revokeObjectURL(f.previewUrl); } catch (_) {}
+      }
+    });
+    coverFramesRef.current = [];
+    setCoverFrames([]);
+    setSelectedCoverIdx(0);
+  };
+
   useEffect(() => {
     return () => {
-      if (videoPreviewUrl) {
-        URL.revokeObjectURL(videoPreviewUrl);
+      if (previewUrlRef.current) {
+        try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
       }
+      clearCoverFrames();
     };
-  }, [videoPreviewUrl]);
+  }, []);
 
-  // Close audience dropdown on click outside
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (audienceMenuRef.current && !audienceMenuRef.current.contains(e.target)) {
@@ -94,64 +172,55 @@ export default function CreatorUploadModal({
     if (showAudienceMenu) {
       document.addEventListener("mousedown", handleClickOutside);
     }
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
+    return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showAudienceMenu]);
 
   const handleReset = () => {
-    if (videoPreviewUrl) {
-      URL.revokeObjectURL(videoPreviewUrl);
+    if (previewUrlRef.current) {
+      try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
+      previewUrlRef.current = null;
     }
+    clearCoverFrames();
     setVideoFile(null);
     setVideoPreviewUrl(null);
+    setVideoDims({ width: 0, height: 0 });
     setThumbBlob(null);
     thumbCapturePromiseRef.current = null;
     setVideoDuration(0);
+    setPreviewMuted(true);
+    setPreviewPaused(false);
     setCaption("");
-    setUploadProgress(0);
-    setUploadStatus("idle");
+    setIsPreparing(false);
     setErrorMessage("");
     setShowAudienceMenu(false);
-    if (activeXhrRef.current) {
-      activeXhrRef.current.abort();
-      activeXhrRef.current = null;
-      if (uploadStartedAtRef.current && !uploadCompletedRef.current) {
-        trackEvent("creator_upload_cancel", {
-          event_category: "creator",
-          target_type: "video_upload",
-          duration_ms: Math.max(0, Date.now() - uploadStartedAtRef.current),
-        });
-      }
-    }
-    uploadStartedAtRef.current = 0;
-    uploadCompletedRef.current = false;
   };
 
   const handleFileSelect = (file) => {
     if (!file) return;
 
-    if (!file.type.startsWith("video/")) {
+    const allowedExtensions = [".mp4", ".mov", ".webm", ".m4v", ".mkv"];
+    const ext = file.name && file.name.includes(".")
+      ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase()
+      : "";
+    if (!file.type.startsWith("video/") && !allowedExtensions.includes(ext)) {
       setErrorMessage("Please select a valid video file (MP4, MOV, WebM, M4V, MKV).");
       return;
     }
-
-    const allowedExtensions = [".mp4", ".mov", ".webm", ".m4v", ".mkv"];
-    const ext = file.name ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase() : "";
     if (ext && !allowedExtensions.includes(ext)) {
-      setErrorMessage("Unsupported file format. Please upload an MP4, MOV, WebM, M4V, or MKV video.");
+      setErrorMessage("Unsupported format. Use MP4, MOV, WebM, M4V, or MKV.");
       return;
     }
-
-    const maxSizeBytes = 500 * 1024 * 1024;
-    if (file.size > maxSizeBytes) {
-      setErrorMessage("File exceeds 500MB limit. Please choose a smaller video.");
+    if (file.size < 1024) {
+      setErrorMessage("This video file appears empty or corrupted.");
+      return;
+    }
+    if (file.size > 500 * 1024 * 1024) {
+      setErrorMessage("File exceeds the 500MB limit. Please choose a smaller clip.");
       return;
     }
 
     setErrorMessage("");
 
-    // Read video metadata to ensure it's not corrupt or 0-seconds
     const tempVideo = document.createElement("video");
     tempVideo.preload = "metadata";
     tempVideo.playsInline = true;
@@ -160,20 +229,21 @@ export default function CreatorUploadModal({
     tempVideo.src = testUrl;
 
     const timer = setTimeout(() => {
-      URL.revokeObjectURL(testUrl);
-    }, 5000);
+      try { URL.revokeObjectURL(testUrl); } catch (_) {}
+    }, 6000);
 
     tempVideo.onloadedmetadata = () => {
       clearTimeout(timer);
-      URL.revokeObjectURL(testUrl);
-
       const duration = tempVideo.duration;
-      if (!duration || isNaN(duration) || duration < 2) {
-        setErrorMessage("Video is too short or corrupted (minimum duration is 2 seconds).");
+      const vw = tempVideo.videoWidth || 0;
+      const vh = tempVideo.videoHeight || 0;
+      try { URL.revokeObjectURL(testUrl); } catch (_) {}
+
+      if (!duration || Number.isNaN(duration) || duration < 2) {
+        setErrorMessage("Video is too short or corrupted (minimum 2 seconds).");
         setVideoFile(null);
         return;
       }
-
       if (duration > 3600) {
         setErrorMessage("Video exceeds maximum allowed duration of 60 minutes.");
         setVideoFile(null);
@@ -181,44 +251,91 @@ export default function CreatorUploadModal({
       }
 
       setVideoDuration(duration);
+      setVideoDims({ width: vw, height: vh });
 
-      // 🛑 Rule: For managed creators, any posted video above 90sec should default to premium
       if (user?.is_managed && duration > 90) {
         setIsVip(true);
         showToast("Videos over 90s for managed creators default to VIP Exclusive", "info");
       }
 
+      clearCoverFrames();
       setErrorMessage("");
       setVideoFile(file);
       setThumbBlob(null);
+      setPreviewMuted(true);
+      setPreviewPaused(false);
+
       trackEvent("creator_upload_file_selected", {
         event_category: "creator",
         target_type: "video_upload",
         value_num: Math.max(1, Math.round(file.size / 1048576)),
-        duration_ms: Math.round(duration * 1000),
+        duration_ms: Math.round(duration * 1000)
       });
 
-      // Asynchronously capture thumbnail in browser
-      thumbCapturePromiseRef.current = captureVideoThumbnail(file)
+      // Immediately capture default cover thumbnail + extract 6-frame cover scrubber strip
+      thumbCapturePromiseRef.current = captureVideoThumbnail(file, { maxDimension: 720 })
         .then((blob) => {
-          if (blob) setThumbBlob(blob);
+          if (blob) setThumbBlob((prev) => prev || blob);
           return blob || null;
         })
         .catch(() => null);
 
-      if (videoPreviewUrl) {
-        URL.revokeObjectURL(videoPreviewUrl);
+      extractVideoCoverFrames(file, { count: 6, maxDimension: 360 })
+        .then((frames) => {
+          if (!frames || frames.length === 0) return;
+          coverFramesRef.current = frames;
+          setCoverFrames(frames);
+          setSelectedCoverIdx(0);
+          if (frames[0]?.blob) {
+            setThumbBlob(frames[0].blob);
+          }
+        })
+        .catch(() => {});
+
+      if (previewUrlRef.current) {
+        try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
       }
-      const previewUrl = URL.createObjectURL(file);
-      setVideoPreviewUrl(previewUrl);
+      const nextPreviewUrl = URL.createObjectURL(file);
+      previewUrlRef.current = nextPreviewUrl;
+      setVideoPreviewUrl(nextPreviewUrl);
     };
 
     tempVideo.onerror = () => {
       clearTimeout(timer);
-      URL.revokeObjectURL(testUrl);
+      try { URL.revokeObjectURL(testUrl); } catch (_) {}
       setErrorMessage("Could not read video metadata. The file may be corrupted or unplayable.");
       setVideoFile(null);
     };
+  };
+
+  const handleSelectCoverFrame = async (idx) => {
+    const frame = coverFrames[idx];
+    if (!frame) return;
+    setSelectedCoverIdx(idx);
+    if (frame.blob) {
+      setThumbBlob(frame.blob);
+    }
+    // Capture a crisp 720px high-res cover at the selected timestamp in the background
+    if (videoFile && Number.isFinite(frame.timeSec)) {
+      thumbCapturePromiseRef.current = captureVideoThumbnail(videoFile, {
+        timeSec: frame.timeSec,
+        maxDimension: 720
+      })
+        .then((hiRes) => {
+          if (hiRes) setThumbBlob(hiRes);
+          return hiRes || frame.blob || null;
+        })
+        .catch(() => frame.blob || null);
+    }
+  };
+
+  const handleTriggerFilePicker = () => {
+    if (isPreparing) return;
+    if (isDesktop && fileInputRef.current) {
+      fileInputRef.current.click();
+    } else {
+      setShowMediaPicker(true);
+    }
   };
 
   const handleDrop = (e) => {
@@ -230,7 +347,7 @@ export default function CreatorUploadModal({
   };
 
   const handleSavePrice = async () => {
-    const val = Math.max(1, Number(newPriceInput) || 0);
+    const val = Math.max(100, Number(newPriceInput) || 0);
     if (val <= 0) return;
     setSavingPrice(true);
     try {
@@ -252,7 +369,7 @@ export default function CreatorUploadModal({
         const errData = await res.json().catch(() => ({}));
         showToast(errData.error || "Failed to set subscription price", "error");
       }
-    } catch (e) {
+    } catch {
       showToast("Network error setting price", "error");
     } finally {
       setSavingPrice(false);
@@ -264,201 +381,52 @@ export default function CreatorUploadModal({
     setCaption(val);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.max(72, textareaRef.current.scrollHeight)}px`;
+      textareaRef.current.style.height = `${Math.max(68, textareaRef.current.scrollHeight)}px`;
     }
   };
 
   const handleUploadSubmit = async (e) => {
     if (e) e.preventDefault();
-    if (!videoFile) {
-      setErrorMessage("Please choose a video to post.");
+    if (!videoFile || isPreparing) return;
+
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "upload", email: user.email || "" });
+      return;
+    }
+
+    if (cooldownSec > 0) {
+      setErrorMessage(`Please wait ${cooldownSec}s before publishing another video.`);
       return;
     }
 
     if (isVip && currentSubPrice <= 0) {
-      setErrorMessage("Please set your monthly subscription fee before posting VIP Exclusive drops.");
+      setErrorMessage("Set your monthly VIP pass price before posting VIP Exclusive drops.");
       return;
     }
 
     setErrorMessage("");
-    setUploadStatus("uploading");
-    setUploadProgress(0);
-    uploadStartedAtRef.current = Date.now();
-    uploadCompletedRef.current = false;
-    trackEvent("creator_upload_start", {
-      event_category: "creator",
-      target_type: "video_upload",
-      target_id: isVip ? "premium" : "community",
-      value_num: Math.max(1, Math.round(videoFile.size / 1048576)),
-    });
-
-    const token = localStorage.getItem("token");
-    if (!token) {
-      setErrorMessage("You must be logged in to post.");
-      setUploadStatus("error");
-      return;
-    }
+    setIsPreparing(true);
 
     try {
-      // 1. Request presigned upload URLs directly to Cloudflare R2
-      const presignedRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/presigned-url`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          filename: videoFile.name,
-          filetype: videoFile.type || "video/mp4",
-          category: isVip ? "premium" : "community",
-          is_premium: isVip
-        })
+      await startPostUpload({
+        file: videoFile,
+        thumbBlob,
+        thumbCapturePromise: thumbCapturePromiseRef.current,
+        caption: caption.trim(),
+        isVip,
+        duration: videoDuration,
+        user,
+        onSuccess
       });
 
-      if (!presignedRes.ok) {
-        const errData = await presignedRes.json().catch(() => ({}));
-        const initErr = new Error(errData.error || "Failed to initialize cloud upload.");
-        if (presignedRes.status >= 400 && presignedRes.status < 500) initErr.isUserValidation = true;
-        throw initErr;
-      }
-
-      const { videoUploadUrl, thumbUploadUrl, internalId, safeCategory, r2Key, thumbKey } = await presignedRes.json();
-
-      // 2. Upload video file DIRECTLY to Cloudflare R2 (Bypasses VPS middleman)
-      const xhr = new XMLHttpRequest();
-      activeXhrRef.current = xhr;
-
-      xhr.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable) {
-          // Scale progress 0% to 92% for video bytes arriving at Cloudflare Edge
-          const percent = Math.round((event.loaded / event.total) * 92);
-          setUploadProgress(percent);
-          if (percent >= 90) {
-            setUploadStatus("processing");
-          }
-        }
-      });
-
-      await new Promise((resolve, reject) => {
-        xhr.onload = () => {
-          activeXhrRef.current = null;
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else {
-            reject(new Error(`Cloud upload rejected with status ${xhr.status}.`));
-          }
-        };
-        xhr.onerror = () => {
-          activeXhrRef.current = null;
-          reject(new Error("Network error during direct cloud upload. Check your connection."));
-        };
-        xhr.onabort = () => {
-          activeXhrRef.current = null;
-          const abortErr = new Error("Upload cancelled.");
-          abortErr.isUserValidation = true;
-          reject(abortErr);
-        };
-
-        xhr.open("PUT", videoUploadUrl);
-        xhr.setRequestHeader("Content-Type", videoFile.type || "video/mp4");
-        xhr.send(videoFile);
-      });
-
-      // 3. Upload thumbnail directly to Cloudflare R2 if available (instant ~50KB)
-      let finalThumbBlob = thumbBlob;
-      if (!finalThumbBlob && thumbCapturePromiseRef.current) {
-        try {
-          finalThumbBlob = await Promise.race([
-            thumbCapturePromiseRef.current,
-            new Promise((resolve) => setTimeout(() => resolve(null), 2000))
-          ]);
-        } catch {
-          finalThumbBlob = null;
-        }
-      }
-      if (finalThumbBlob && thumbUploadUrl) {
-        try {
-          await fetch(thumbUploadUrl, {
-            method: "PUT",
-            headers: { "Content-Type": "image/jpeg" },
-            body: finalThumbBlob
-          });
-        } catch (tErr) {
-          console.warn("[UPLOAD] Thumbnail upload warning (non-fatal):", tErr);
-        }
-      }
-
-      // 4. Finalize & register video in database (instant ~20ms call)
-      setUploadProgress(97);
-      const completeRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/complete-upload`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          internalId,
-          category: safeCategory,
-          is_premium: isVip,
-          duration: videoDuration,
-          caption: caption.trim(),
-          r2Key,
-          thumbKey
-        })
-      });
-
-      if (!completeRes.ok) {
-        const completeErr = await completeRes.json().catch(() => ({}));
-        const regErr = new Error(completeErr.error || "Failed to register video.");
-        if (completeRes.status >= 400 && completeRes.status < 500) regErr.isUserValidation = true;
-        throw regErr;
-      }
-
-      const completeData = await completeRes.json();
-      uploadCompletedRef.current = true;
-      setUploadStatus("success");
-      setUploadProgress(100);
-      trackEvent("creator_upload_complete", {
-        event_category: "creator",
-        target_type: "video_upload",
-        target_id: safeCategory || (isVip ? "premium" : "community"),
-        duration_ms: uploadStartedAtRef.current ? Math.max(0, Date.now() - uploadStartedAtRef.current) : 0,
-        value_num: Math.max(1, Math.round(videoFile.size / 1048576)),
-      });
-
-      if (onSuccess) {
-        onSuccess(completeData.video);
-      }
-
-      setTimeout(() => {
-        handleSafeClose();
-        handleReset();
-      }, 1200);
-
+      // Instagram/TikTok fluid handoff: close composer smoothly while GlobalUploadBanner streams live
+      setIsPreparing(false);
+      handleSafeClose();
+      handleReset();
     } catch (err) {
-      console.error("[DIRECT R2 UPLOAD ERROR]", err);
-      const errMsg = err.message || "Failed to post video. Please try again.";
-      trackEvent("creator_upload_error", {
-        event_category: "creator",
-        target_type: "video_upload",
-        target_id: isVip ? "premium" : "community",
-        duration_ms: uploadStartedAtRef.current ? Math.max(0, Date.now() - uploadStartedAtRef.current) : 0,
-        metadata: {
-          message: errMsg.slice(0, 200),
-          is_validation: Boolean(err?.isUserValidation),
-        },
-      });
-      if (!err?.isUserValidation) {
-        reportClientIssue("upload_error", {
-          component: "CreatorUploadModal",
-          target_type: "video_upload",
-          message: errMsg,
-          dedupMs: 8000,
-          immediate: true
-        });
-      }
-      setErrorMessage(errMsg);
-      setUploadStatus("error");
+      setIsPreparing(false);
+      if (err?.requiresEmailVerification) return;
+      setErrorMessage(err?.message || "Could not start upload. Please try again.");
     }
   };
 
@@ -477,37 +445,41 @@ export default function CreatorUploadModal({
     );
   }
 
-  const isUploading = uploadStatus === "uploading" || uploadStatus === "processing";
-  const canPost = videoFile && !isUploading && !(isVip && currentSubPrice <= 0);
+  const emailUnverified = Boolean(user && !user.email_verified && user.role !== "admin");
+  const quotaRemaining = quotaInfo?.post ? Number(quotaInfo.post.remaining) : null;
+  const quotaLimit = quotaInfo?.post ? Number(quotaInfo.post.daily_limit) : null;
+  const quotaExhausted = quotaRemaining !== null && quotaRemaining <= 0;
+  const canPost = Boolean(
+    videoFile &&
+    !isPreparing &&
+    !emailUnverified &&
+    cooldownSec <= 0 &&
+    !quotaExhausted &&
+    !(isVip && currentSubPrice <= 0)
+  );
 
   return createPortal(
     <div style={backdropContainerStyle}>
       <div style={modalWindowStyle}>
-        
-        {/* Top Header Bar (X Style) */}
+        {/* Top Header Bar */}
         <div style={headerBarStyle}>
-          <button 
-            type="button" 
-            onClick={handleSafeClose} 
-            disabled={isUploading}
+          <button
+            type="button"
+            onClick={handleSafeClose}
+            disabled={isPreparing}
             style={closeIconButtonStyle}
             aria-label="Close"
           >
-            <X size={20} color="#d4d4d8" />
+            <X size={21} color="#e4e4e7" />
           </button>
 
           <div style={headerCenterTitleStyle}>
-            {isUploading ? (
-              <span style={{ fontSize: "14px", color: "#9ca3af", fontWeight: "600" }}>
-                {uploadStatus === "uploading" ? `Posting (${uploadProgress}%)...` : "Finalizing..."}
-              </span>
-            ) : isCreatorAccount ? (
+            {isCreatorAccount ? (
               <div
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  backgroundColor: "#111215",
-                  border: "none",
+                  backgroundColor: "#18181b",
                   borderRadius: "9999px",
                   padding: "3px",
                   gap: "2px"
@@ -519,13 +491,12 @@ export default function CreatorUploadModal({
                   style={{
                     border: "none",
                     borderRadius: "9999px",
-                    padding: "5px 12px",
-                    fontSize: "12px",
+                    padding: "6px 13px",
+                    fontSize: "12.5px",
                     fontWeight: "700",
-                    backgroundColor: "#1b1e26",
-                    color: "#f3f4f6",
-                    cursor: "default",
-                    transition: "background-color 0.18s ease, color 0.18s ease"
+                    backgroundColor: "#27272a",
+                    color: "#f4f4f5",
+                    cursor: "default"
                   }}
                 >
                   Feed Post
@@ -533,6 +504,7 @@ export default function CreatorUploadModal({
                 <button
                   type="button"
                   className="nhm-tactile"
+                  disabled={isPreparing}
                   onClick={() => {
                     handleSafeClose.transition("storyComposer");
                     setStoryMode(true);
@@ -540,36 +512,36 @@ export default function CreatorUploadModal({
                   style={{
                     border: "none",
                     borderRadius: "9999px",
-                    padding: "5px 12px",
-                    fontSize: "12px",
+                    padding: "6px 13px",
+                    fontSize: "12.5px",
                     fontWeight: "600",
                     backgroundColor: "transparent",
-                    color: "#9ca3af",
-                    cursor: "pointer",
-                    transition: "background-color 0.18s ease, color 0.18s ease"
+                    color: "#a1a1aa",
+                    cursor: "pointer"
                   }}
                 >
                   24h Story
                 </button>
               </div>
-            ) : null}
+            ) : (
+              <span style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>New Post</span>
+            )}
           </div>
 
-          {/* X-Style Pill "Post" Button */}
           <button
             type="button"
             onClick={handleUploadSubmit}
             disabled={!canPost}
             style={{
               ...postPillButtonStyle,
-              backgroundColor: canPost ? "#c4c4c8" : "rgba(255, 255, 255, 0.2)",
-              color: canPost ? "#000000" : "rgba(255, 255, 255, 0.4)",
+              backgroundColor: canPost ? "#e4e4e7" : "#27272a",
+              color: canPost ? "#09090b" : "#71717a",
               cursor: canPost ? "pointer" : "not-allowed"
             }}
           >
-            {isUploading ? (
+            {isPreparing ? (
               <>
-                <Loader2 size={14} className="animate-spin" color="#000000" />
+                <Loader2 size={14} className="spin-animation" color="#09090b" />
                 <span>Posting</span>
               </>
             ) : (
@@ -578,30 +550,56 @@ export default function CreatorUploadModal({
           </button>
         </div>
 
-        {/* Upload Progress Bar (Thin X-style line at top) */}
-        {isUploading && (
-          <div style={progressTrackStyle}>
-            <div 
+        {/* Email verification pre-flight prompt */}
+        {emailUnverified && (
+          <div style={softNoticeBannerStyle}>
+            <ShieldCheck size={16} color="#e4e4e7" style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1, fontSize: "12.5px", color: "#d4d4d8", lineHeight: "1.35" }}>
+              Verify your email once to publish videos and keep the community spam-free.
+            </span>
+            <button
+              type="button"
+              onClick={() => promptEmailVerification({ reason: "upload", email: user?.email || "" })}
               style={{
-                ...progressBarFillStyle,
-                width: `${uploadProgress}%`,
-                backgroundColor: isVip ? "#FFD700" : "#d4d4d8"
-              }} 
-            />
+                backgroundColor: "#e4e4e7",
+                color: "#09090b",
+                border: "none",
+                borderRadius: "9999px",
+                padding: "6px 12px",
+                fontSize: "12px",
+                fontWeight: "700",
+                cursor: "pointer",
+                flexShrink: 0
+              }}
+            >
+              Verify
+            </button>
+          </div>
+        )}
+
+        {/* Cooldown / Daily Quota subtle indicator */}
+        {!emailUnverified && (cooldownSec > 0 || quotaExhausted) && (
+          <div style={softNoticeBannerStyle}>
+            <Clock size={15} color="#fbbf24" style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1, fontSize: "12.5px", color: "#e4e4e7" }}>
+              {cooldownSec > 0
+                ? `Short pacing pause — ready to post again in ${cooldownSec}s.`
+                : `Daily limit reached (${quotaInfo?.post?.daily_used}/${quotaLimit} posts in 24h).`}
+            </span>
           </div>
         )}
 
         {/* Error Banner */}
         {errorMessage && (
           <div style={errorBannerStyle}>
-            <AlertCircle size={16} color="#ff453a" style={{ flexShrink: 0 }} />
+            <AlertCircle size={16} color="#fb7185" style={{ flexShrink: 0 }} />
             <span style={{ flex: 1 }}>{errorMessage}</span>
             <button
               type="button"
               onClick={() => openFeedbackSheet({ category: "upload", summary: errorMessage })}
               style={{
                 backgroundColor: "rgba(255, 255, 255, 0.08)",
-                color: "#f3f4f6",
+                color: "#f4f4f5",
                 border: "none",
                 borderRadius: "9999px",
                 padding: "4px 10px",
@@ -613,64 +611,50 @@ export default function CreatorUploadModal({
             >
               Report
             </button>
-            <button 
-              type="button" 
-              onClick={() => setErrorMessage("")} 
-              style={{ background: "none", border: "none", color: "#888", cursor: "pointer", padding: "2px" }}
+            <button
+              type="button"
+              onClick={() => setErrorMessage("")}
+              style={{ background: "none", border: "none", color: "#a1a1aa", cursor: "pointer", padding: "2px" }}
+              aria-label="Dismiss error"
             >
               <X size={14} />
             </button>
           </div>
         )}
 
-        {/* Success Screen */}
-        {uploadStatus === "success" ? (
-          <div style={successWrapperStyle}>
-            <div style={successIconCircleStyle}>
-              <CheckCircle2 size={44} color="#d4d4d8" />
-            </div>
-            <h3 style={{ color: "#d4d4d8", fontSize: "19px", fontWeight: "800", margin: "16px 0 6px 0" }}>
-              Your post was sent!
-            </h3>
-            <p style={{ color: "#71767b", fontSize: "13.5px", margin: 0, textAlign: "center" }}>
-              Published to {isVip ? "VIP Subscribers" : "Community"}.
-            </p>
-          </div>
-        ) : (
-          /* Composer Body */
-          <div style={composerScrollAreaStyle}>
-            <div style={composerLayoutRowStyle}>
-              {/* Left: User Avatar */}
-              <div style={avatarColumnStyle}>
-                <div style={avatarCircleStyle}>
-                  <img 
-                    src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)} 
-                    alt=""
-                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                    onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
-                  />
-                </div>
+        {/* Composer Body */}
+        <div style={composerScrollAreaStyle}>
+          <div style={composerLayoutRowStyle}>
+            <div style={avatarColumnStyle}>
+              <div style={avatarCircleStyle}>
+                <img
+                  src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
+                  alt=""
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
+                />
               </div>
+            </div>
 
-              {/* Right: Composer Content */}
-              <div style={composerMainColumnStyle}>
-                
-                {/* Audience Selector Pill (Everyone / Community vs VIP) */}
-                <div style={{ position: "relative", marginBottom: "12px" }} ref={audienceMenuRef}>
+            <div style={composerMainColumnStyle}>
+              {/* Audience Selector + Quota Pill */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+                <div style={{ position: "relative" }} ref={audienceMenuRef}>
                   <button
                     type="button"
                     onClick={() => {
-                      if (!isUploading) setShowAudienceMenu(!showAudienceMenu);
+                      if (!isPreparing) setShowAudienceMenu(!showAudienceMenu);
                     }}
                     style={{
                       ...audiencePillStyle,
-                      borderColor: isVip ? "rgba(255, 215, 0, 0.4)" : "#333336",
-                      color: isVip ? "#FFD700" : "#d4d4d8"
+                      borderColor: isVip ? "rgba(244, 63, 94, 0.45)" : "#27272a",
+                      backgroundColor: isVip ? "rgba(244, 63, 94, 0.1)" : "#18181b",
+                      color: isVip ? "#fda4af" : "#e4e4e7"
                     }}
                   >
                     {isVip ? (
                       <>
-                        <Lock size={12} color="#FFD700" />
+                        <Lock size={12} color="#f43f5e" />
                         <span>VIP Subscribers</span>
                       </>
                     ) : (
@@ -679,16 +663,14 @@ export default function CreatorUploadModal({
                         <span>Everyone</span>
                       </>
                     )}
-                    <ChevronDown size={12} color={isVip ? "#FFD700" : "#8e8e93"} />
+                    <ChevronDown size={12} color={isVip ? "#fda4af" : "#a1a1aa"} />
                   </button>
 
-                  {/* Audience Dropdown Popover */}
                   {showAudienceMenu && (
                     <div style={audienceDropdownStyle}>
                       <div style={dropdownTitleStyle}>Choose audience</div>
 
-                      {/* Public Community Option */}
-                      <div 
+                      <div
                         style={{
                           ...dropdownOptionStyle,
                           backgroundColor: !isVip ? "rgba(255, 255, 255, 0.06)" : "transparent"
@@ -699,234 +681,436 @@ export default function CreatorUploadModal({
                         }}
                       >
                         <div style={dropdownOptionIconStyle}>
-                          <Globe size={18} color="#d4d4d8" />
+                          <Globe size={17} color="#e4e4e7" />
                         </div>
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#d4d4d8" }}>
-                            Everyone
-                          </div>
-                          <div style={{ fontSize: "12px", color: "#71767b", marginTop: "2px" }}>
-                            Community feed • Free for all viewers
+                          <div style={{ fontSize: "13.5px", fontWeight: "700", color: "#f4f4f5" }}>Everyone</div>
+                          <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "2px" }}>
+                            Community feed · Free for all viewers
                           </div>
                         </div>
-                        {!isVip && <Check size={16} color="#d4d4d8" />}
+                        {!isVip && <Check size={16} color="#e4e4e7" />}
                       </div>
 
-                      {/* VIP Subscribers Option */}
-                      <div 
+                      <div
                         style={{
                           ...dropdownOptionStyle,
-                          backgroundColor: isVip ? "rgba(255, 215, 0, 0.08)" : "transparent"
+                          backgroundColor: isVip ? "rgba(244, 63, 94, 0.1)" : "transparent"
                         }}
                         onClick={() => {
                           const isVerifiedCreator = Boolean(
                             user?.role === "admin" ||
+                            quotaInfo?.can_publish_vip ||
                             (user?.is_creator && (user?.is_managed || (user?.kyc_status === "verified" && user?.is_verified)))
                           );
                           if (!isVerifiedCreator) {
                             setShowAudienceMenu(false);
-                            showToast("Verify your email and Identity KYC to publish monetized VIP Subscribers posts.", "info");
+                            showToast("Verify your email and Identity KYC to publish monetized VIP posts.", "info");
                             return;
                           }
                           setIsVip(true);
                           setShowAudienceMenu(false);
                         }}
                       >
-                        <div style={{ ...dropdownOptionIconStyle, backgroundColor: "rgba(255, 215, 0, 0.15)" }}>
-                          <Lock size={18} color="#FFD700" />
+                        <div style={{ ...dropdownOptionIconStyle, backgroundColor: "rgba(244, 63, 94, 0.16)" }}>
+                          <Lock size={17} color="#f43f5e" />
                         </div>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{ fontSize: "14px", fontWeight: "700", color: "#d4d4d8" }}>
+                            <span style={{ fontSize: "13.5px", fontWeight: "700", color: "#f4f4f5" }}>
                               VIP Subscribers
                             </span>
                             <span style={monetizedBadgeStyle}>VIP</span>
                           </div>
-                          <div style={{ fontSize: "12px", color: "#71767b", marginTop: "2px" }}>
-                            {user?.is_creator ? "Locked for paying members and subscribers" : "Requires Creator Email & Identity KYC"}
+                          <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "2px" }}>
+                            {user?.is_creator ? "Locked for paying members & subscribers" : "Requires Creator Identity KYC"}
                           </div>
                         </div>
-                        {isVip && <Check size={16} color="#FFD700" />}
+                        {isVip && <Check size={16} color="#f43f5e" />}
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Seamless Borderless Textarea */}
-                <textarea
-                  ref={textareaRef}
-                  value={caption}
-                  onChange={handleCaptionChange}
-                  placeholder="What is happening?!"
-                  disabled={isUploading}
-                  rows={2}
-                  style={seamlessTextareaStyle}
-                />
+                {quotaRemaining !== null && quotaLimit !== null && quotaLimit < 999 && (
+                  <span style={{ fontSize: "11.5px", color: "#71717a", fontWeight: "600", fontVariantNumeric: "tabular-nums" }}>
+                    {quotaRemaining}/{quotaLimit} left today
+                  </span>
+                )}
+              </div>
 
-                {/* VIP Subscription Price Inline Requirement (if VIP selected) */}
-                {isVip && (
-                  <div style={vipInlineCardStyle}>
-                    {currentSubPrice > 0 ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        <Sparkles size={14} color="#d1d5db" style={{ flexShrink: 0 }} />
-                        <span style={{ fontSize: "12.5px", color: "#e5e7eb", lineHeight: "1.4" }}>
-                          Locked for your VIP subscribers ({currentSubPrice.toLocaleString()} Stars/month). Free viewers see a preview gate.
+              {/* Borderless Caption Textarea */}
+              <textarea
+                ref={textareaRef}
+                value={caption}
+                onChange={handleCaptionChange}
+                placeholder="Write a caption..."
+                disabled={isPreparing}
+                rows={2}
+                style={seamlessTextareaStyle}
+              />
+
+              {/* VIP Price Requirement */}
+              {isVip && (
+                <div style={vipInlineCardStyle}>
+                  {currentSubPrice > 0 ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <Sparkles size={14} color="#fda4af" style={{ flexShrink: 0 }} />
+                      <span style={{ fontSize: "12.5px", color: "#e4e4e7", lineHeight: "1.4" }}>
+                        Locked for VIP subscribers ({currentSubPrice.toLocaleString()} Stars/mo). Non-subscribers see a preview gate.
+                      </span>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <AlertCircle size={15} color="#fb7185" />
+                        <span style={{ fontSize: "13px", fontWeight: "700", color: "#fb7185" }}>
+                          Subscription Price Required
                         </span>
                       </div>
-                    ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <AlertCircle size={15} color="#ff453a" />
-                          <span style={{ fontSize: "13px", fontWeight: "700", color: "#ff453a" }}>
-                            Subscription Price Required
-                          </span>
+                      <p style={{ fontSize: "12px", color: "#a1a1aa", margin: 0 }}>
+                        Set your monthly Star pass rate to publish VIP releases (100 Stars = $1).
+                      </p>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}>
+                        <div style={currencyInputWrapperStyle}>
+                          <StarMark size={14} />
+                          <input
+                            type="number"
+                            min="100"
+                            max="100000"
+                            step="100"
+                            placeholder="1500"
+                            value={newPriceInput}
+                            onChange={(e) => setNewPriceInput(e.target.value)}
+                            style={priceInputStyle}
+                          />
+                          <span style={{ color: "#71717a", fontSize: "12px" }}>/mo</span>
                         </div>
-                        <p style={{ fontSize: "12px", color: "#aaa", margin: 0 }}>
-                          Set your monthly Star pass rate to publish VIP releases (100 Stars = $1).
-                        </p>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}>
-                          <div style={currencyInputWrapperStyle}>
-                            <StarMark size={14} />
-                            <input 
-                              type="number"
-                              min="100"
-                              max="100000"
-                              step="100"
-                              placeholder="1500"
-                              value={newPriceInput}
-                              onChange={(e) => setNewPriceInput(e.target.value)}
-                              style={priceInputStyle}
-                            />
-                            <span style={{ color: "#71767b", fontSize: "12px" }}>/mo</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleSavePrice}
-                            disabled={savingPrice || !newPriceInput || Number(newPriceInput) <= 0}
-                            style={savePriceBtnStyle}
-                          >
-                            {savingPrice ? "Saving..." : "Set Price"}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSavePrice}
+                          disabled={savingPrice || !newPriceInput || Number(newPriceInput) <= 0}
+                          style={savePriceBtnStyle}
+                        >
+                          {savingPrice ? "Saving..." : "Set Price"}
+                        </button>
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
+              )}
 
-                {/* Video Attachment Box */}
-                {!videoFile ? (
-                  /* Video Picker / Dropzone */
-                  <div 
-                    style={{
-                      ...videoDropzoneStyle,
-                      borderColor: isDragOver ? "#d4d4d8" : "#222224",
-                      backgroundColor: isDragOver ? "rgba(255, 255, 255, 0.04)" : "#0c0c0e"
-                    }}
-                    onDrop={handleDrop}
-                    onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
-                    onDragLeave={(e) => { e.preventDefault(); setIsDragOver(false); }}
+              {/* Hidden native picker for instant desktop selection */}
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,.mp4,.mov,.webm,.m4v,.mkv"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) handleFileSelect(f);
+                }}
+              />
+
+              {/* Media Dropzone OR Instagram/TikTok Live Loop Preview + Cover Scrubber */}
+              {!videoFile ? (
+                <div
+                  style={{
+                    ...videoDropzoneStyle,
+                    borderColor: isDragOver ? "#e4e4e7" : "#27272a",
+                    backgroundColor: isDragOver ? "rgba(255, 255, 255, 0.05)" : "#111215"
+                  }}
+                  onDrop={handleDrop}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(false);
+                  }}
+                  onClick={handleTriggerFilePicker}
+                >
+                  <div style={mediaUploadIconCircleStyle}>
+                    <Video size={24} color="#e4e4e7" />
+                  </div>
+                  <div style={{ textAlign: "center", marginTop: "10px" }}>
+                    <span style={{ fontSize: "14.5px", fontWeight: "700", color: "#f4f4f5" }}>
+                      Select video
+                    </span>
+                    <p style={{ fontSize: "12px", color: "#a1a1aa", margin: "5px 0 0 0", lineHeight: "1.45" }}>
+                      {isDesktop ? "Drag & drop or click to browse" : "Tap to choose from gallery or camera"} · MP4, MOV, WebM up to 500MB
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div style={videoPreviewCardStyle}>
+                  <div
+                    style={videoPlayerWrapperStyle}
                     onClick={() => {
-                      if (!isUploading) setShowMediaPicker(true);
+                      const el = previewVideoRef.current;
+                      if (!el) return;
+                      if (el.paused) {
+                        el.play().catch(() => {});
+                        setPreviewPaused(false);
+                      } else {
+                        el.pause();
+                        setPreviewPaused(true);
+                      }
                     }}
                   >
-                    <input 
-                      type="file" 
-                      ref={fileInputRef} 
-                      accept="video/mp4,video/quicktime,video/webm,video/*" 
-                      style={{ display: "none" }} 
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          handleFileSelect(e.target.files[0]);
-                        }
-                      }}
+                    <video
+                      ref={previewVideoRef}
+                      src={videoPreviewUrl}
+                      autoPlay
+                      loop
+                      muted={previewMuted}
+                      playsInline
+                      style={videoElementStyle}
                     />
-                    <div style={mediaUploadIconCircleStyle}>
-                      <Video size={24} color="#d4d4d8" />
-                    </div>
-                    <div style={{ textAlign: "center", marginTop: "10px" }}>
-                      <span style={{ fontSize: "14px", fontWeight: "700", color: "#d4d4d8" }}>
-                        Add video
-                      </span>
-                      <p style={{ fontSize: "12px", color: "#71767b", margin: "4px 0 0 0" }}>
-                        Drag & drop or tap to browse • MP4, MOV, WebM up to 500MB
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  /* Video Attached Preview with floating X remove button */
-                  <div style={videoPreviewCardStyle}>
-                    <div style={videoPlayerWrapperStyle}>
-                      <video 
-                        src={videoPreviewUrl} 
-                        controls 
-                        playsInline 
-                        style={videoElementStyle}
-                      />
-                      
-                      {/* Floating circular 'X' remove button (top-right of media) */}
-                      {!isUploading && (
-                        <button 
-                          type="button" 
-                          onClick={handleReset} 
-                          style={floatingRemoveBtnStyle}
-                          title="Remove video"
-                          aria-label="Remove video"
-                        >
-                          <X size={16} color="#d4d4d8" />
-                        </button>
-                      )}
+
+                    {/* Subtle top-left metadata pill */}
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "10px",
+                        left: "10px",
+                        backgroundColor: "rgba(9, 9, 11, 0.72)",
+                        backdropFilter: "blur(8px)",
+                        WebkitBackdropFilter: "blur(8px)",
+                        color: "#f4f4f5",
+                        fontSize: "11px",
+                        fontWeight: "600",
+                        padding: "4px 9px",
+                        borderRadius: "9999px",
+                        fontVariantNumeric: "tabular-nums",
+                        pointerEvents: "none"
+                      }}
+                    >
+                      {formatDurationShort(videoDuration)}
+                      {videoDims.width > 0 ? ` · ${videoDims.width}×${videoDims.height}` : ""}
+                      {` · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`}
                     </div>
 
-                    {/* Metadata strip below video */}
-                    <div style={videoMetaStripStyle}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-                        <Film size={14} color="#8e8e93" style={{ flexShrink: 0 }} />
-                        <span style={videoFileNameStyle}>
-                          {videoFile.name}
-                        </span>
+                    {/* Tap-to-pause indicator */}
+                    {previewPaused && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "50%",
+                          left: "50%",
+                          transform: "translate(-50%, -50%)",
+                          width: "48px",
+                          height: "48px",
+                          borderRadius: "50%",
+                          backgroundColor: "rgba(9, 9, 11, 0.72)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          pointerEvents: "none"
+                        }}
+                      >
+                        <Play size={20} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "2px" }} />
                       </div>
-                      <span style={{ fontSize: "11.5px", color: "#71767b", flexShrink: 0, fontWeight: "600" }}>
-                        {(videoFile.size / (1024 * 1024)).toFixed(1)} MB
-                      </span>
-                    </div>
-                  </div>
-                )}
+                    )}
 
-                {/* Bottom Toolbar & Character Count */}
-                <div style={bottomToolbarStyle}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                    {!videoFile && (
+                    {/* See-through mute toggle */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const next = !previewMuted;
+                        setPreviewMuted(next);
+                        if (previewVideoRef.current) previewVideoRef.current.muted = next;
+                      }}
+                      aria-label={previewMuted ? "Unmute preview" : "Mute preview"}
+                      style={{
+                        position: "absolute",
+                        bottom: "10px",
+                        right: "10px",
+                        width: "34px",
+                        height: "34px",
+                        borderRadius: "50%",
+                        backgroundColor: "rgba(9, 9, 11, 0.42)",
+                        backdropFilter: "blur(6px)",
+                        WebkitBackdropFilter: "blur(6px)",
+                        border: "1px solid rgba(255, 255, 255, 0.18)",
+                        color: "#f4f4f5",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer"
+                      }}
+                    >
+                      {previewMuted ? <VolumeOff size={15} /> : <Volume2 size={15} />}
+                    </button>
+
+                    {/* Floating circular 'X' remove button */}
+                    {!isPreparing && (
                       <button
                         type="button"
-                        onClick={() => setShowMediaPicker(true)}
-                        disabled={isUploading}
-                        style={toolbarIconBtnStyle}
-                        title="Add Video"
-                        aria-label="Add Video"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleReset();
+                        }}
+                        style={floatingRemoveBtnStyle}
+                        title="Remove video"
+                        aria-label="Remove video"
                       >
-                        <Video size={19} color="#d4d4d8" />
+                        <X size={16} color="#f4f4f5" />
                       </button>
                     )}
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    {caption.length > 0 && (
-                      <span style={{ 
-                        fontSize: "12px", 
-                        color: caption.length > 450 ? "#ff453a" : "#71767b",
-                        fontWeight: "500"
-                      }}>
-                        {500 - caption.length}
-                      </span>
-                    )}
+                  {/* TikTok/Instagram Cover Frame Picker Strip */}
+                  {coverFrames.length > 0 && (
+                    <div
+                      style={{
+                        padding: "10px 12px 12px 12px",
+                        borderTop: "1px solid rgba(255, 255, 255, 0.06)",
+                        backgroundColor: "#141519"
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          marginBottom: "8px"
+                        }}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", fontWeight: "600", color: "#a1a1aa" }}>
+                          <ImageIcon size={12} />
+                          <span>Choose cover frame</span>
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
+                          {formatDurationShort(coverFrames[selectedCoverIdx]?.timeSec || 0)}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: `repeat(${coverFrames.length}, minmax(0, 1fr))`,
+                          gap: "6px"
+                        }}
+                      >
+                        {coverFrames.map((frame, idx) => {
+                          const isSelected = idx === selectedCoverIdx;
+                          return (
+                            <button
+                              key={`${frame.timeSec}-${idx}`}
+                              type="button"
+                              onClick={() => handleSelectCoverFrame(idx)}
+                              style={{
+                                position: "relative",
+                                aspectRatio: "3 / 4",
+                                padding: 0,
+                                borderRadius: "8px",
+                                overflow: "hidden",
+                                border: isSelected ? "2px solid #e4e4e7" : "1px solid rgba(255,255,255,0.08)",
+                                opacity: isSelected ? 1 : 0.68,
+                                cursor: "pointer",
+                                backgroundColor: "#09090b",
+                                transition: "opacity 0.15s ease, transform 0.15s ease",
+                                transform: isSelected ? "scale(1.03)" : "scale(1)"
+                              }}
+                              aria-label={`Select cover at ${formatDurationShort(frame.timeSec)}`}
+                            >
+                              <img
+                                src={frame.previewUrl}
+                                alt=""
+                                style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                              />
+                              {isSelected && (
+                                <span
+                                  style={{
+                                    position: "absolute",
+                                    top: "4px",
+                                    right: "4px",
+                                    width: "16px",
+                                    height: "16px",
+                                    borderRadius: "50%",
+                                    backgroundColor: "#e4e4e7",
+                                    color: "#09090b",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center"
+                                  }}
+                                >
+                                  <Check size={10} strokeWidth={3} />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* File info footer */}
+                  <div style={videoMetaStripStyle}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                      <Film size={14} color="#a1a1aa" style={{ flexShrink: 0 }} />
+                      <span style={videoFileNameStyle}>{videoFile.name}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isPreparing}
+                      onClick={handleTriggerFilePicker}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#d4d4d8",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                        padding: "2px 4px"
+                      }}
+                    >
+                      Replace
+                    </button>
                   </div>
                 </div>
+              )}
 
+              {/* Bottom Toolbar & Character Count */}
+              <div style={bottomToolbarStyle}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  {!videoFile && (
+                    <button
+                      type="button"
+                      onClick={handleTriggerFilePicker}
+                      disabled={isPreparing}
+                      style={toolbarIconBtnStyle}
+                      title="Add Video"
+                      aria-label="Add Video"
+                    >
+                      <Video size={19} color="#e4e4e7" />
+                    </button>
+                  )}
+                  <span style={{ fontSize: "11.5px", color: "#71717a" }}>
+                    Uploads continue in background while you browse
+                  </span>
+                </div>
+
+                {caption.length > 0 && (
+                  <span
+                    style={{
+                      fontSize: "12px",
+                      color: caption.length > 450 ? "#fb7185" : "#71717a",
+                      fontWeight: "600",
+                      fontVariantNumeric: "tabular-nums"
+                    }}
+                  >
+                    {500 - caption.length}
+                  </span>
+                )}
               </div>
             </div>
           </div>
-        )}
-
+        </div>
       </div>
 
       <MediaPickerSheet
@@ -942,7 +1126,7 @@ export default function CreatorUploadModal({
   );
 }
 
-// ---------------- AMOLED MONOCHROME X-STYLE ----------------
+// ---------------- CALM 3-TIER DARK THEME ----------------
 const backdropContainerStyle = {
   position: "fixed",
   inset: 0,
@@ -971,11 +1155,11 @@ const modalWindowStyle = {
 };
 
 const headerBarStyle = {
-  height: "54px",
+  height: "56px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "0 16px",
+  padding: "0 14px",
   borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
   backgroundColor: "#09090b",
   position: "sticky",
@@ -987,14 +1171,15 @@ const headerBarStyle = {
 const closeIconButtonStyle = {
   background: "none",
   border: "none",
-  color: "#d4d4d8",
+  color: "#e4e4e7",
   cursor: "pointer",
-  padding: "8px",
+  minWidth: "48px",
+  minHeight: "48px",
+  marginLeft: "-8px",
   borderRadius: "50%",
   display: "flex",
   alignItems: "center",
-  justifyContent: "center",
-  transition: "background-color 0.15s ease"
+  justifyContent: "center"
 };
 
 const headerCenterTitleStyle = {
@@ -1006,68 +1191,42 @@ const headerCenterTitleStyle = {
 const postPillButtonStyle = {
   border: "none",
   borderRadius: "9999px",
-  padding: "7px 18px",
-  fontSize: "14px",
+  padding: "8px 18px",
+  fontSize: "13.5px",
   fontWeight: "700",
   display: "flex",
   alignItems: "center",
   gap: "6px",
-  letterSpacing: "0.2px",
   transition: "all 0.15s ease"
 };
 
-const progressTrackStyle = {
-  width: "100%",
-  height: "3px",
-  backgroundColor: "#1c1c1e",
-  position: "sticky",
-  top: "54px",
-  zIndex: 51,
-  overflow: "hidden"
-};
-
-const progressBarFillStyle = {
-  height: "100%",
-  transition: "width 0.2s ease"
+const softNoticeBannerStyle = {
+  margin: "12px 16px 0 16px",
+  padding: "10px 14px",
+  backgroundColor: "#18181b",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  borderRadius: "12px",
+  display: "flex",
+  alignItems: "center",
+  gap: "10px"
 };
 
 const errorBannerStyle = {
   margin: "12px 16px 0 16px",
   padding: "10px 14px",
-  backgroundColor: "rgba(255, 69, 58, 0.12)",
-  border: "1px solid rgba(255, 69, 58, 0.25)",
-  borderRadius: "10px",
-  color: "#ff453a",
+  backgroundColor: "rgba(244, 63, 94, 0.12)",
+  border: "1px solid rgba(244, 63, 94, 0.28)",
+  borderRadius: "12px",
+  color: "#fda4af",
   fontSize: "13px",
   display: "flex",
   alignItems: "center",
   gap: "10px"
 };
 
-const successWrapperStyle = {
-  padding: "60px 24px",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center"
-};
-
-const successIconCircleStyle = {
-  width: "68px",
-  height: "68px",
-  borderRadius: "50%",
-  backgroundColor: "rgba(255, 255, 255, 0.1)",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center"
-};
-
 const composerScrollAreaStyle = {
-  flex: 1,
-  display: "flex",
-  flexDirection: "column",
-  padding: "16px 16px 40px",
-  boxSizing: "border-box"
+  padding: "16px",
+  flex: 1
 };
 
 const composerLayoutRowStyle = {
@@ -1077,16 +1236,17 @@ const composerLayoutRowStyle = {
 };
 
 const avatarColumnStyle = {
-  flexShrink: 0
+  flexShrink: 0,
+  paddingTop: "2px"
 };
 
 const avatarCircleStyle = {
-  width: "42px",
-  height: "42px",
+  width: "40px",
+  height: "40px",
   borderRadius: "50%",
   overflow: "hidden",
-  backgroundColor: "#161618",
-  border: "1px solid #262628"
+  backgroundColor: "#18181b",
+  border: "1px solid rgba(255, 255, 255, 0.08)"
 };
 
 const composerMainColumnStyle = {
@@ -1100,56 +1260,49 @@ const audiencePillStyle = {
   display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-  background: "transparent",
-  border: "1px solid",
+  padding: "5px 12px",
   borderRadius: "9999px",
-  padding: "4px 12px",
-  fontSize: "13px",
+  border: "1px solid #27272a",
+  fontSize: "12.5px",
   fontWeight: "700",
-  cursor: "pointer",
-  transition: "all 0.15s ease"
+  cursor: "pointer"
 };
 
 const audienceDropdownStyle = {
   position: "absolute",
-  top: "36px",
+  top: "calc(100% + 6px)",
   left: 0,
-  zIndex: 100,
-  width: "280px",
-  backgroundColor: "#0d0d0f",
-  border: "1px solid #2a2a2c",
-  borderRadius: "14px",
-  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.8)",
+  width: "272px",
+  backgroundColor: "#18181b",
+  border: "1px solid rgba(255, 255, 255, 0.1)",
+  borderRadius: "16px",
   padding: "8px",
-  display: "flex",
-  flexDirection: "column",
-  gap: "4px"
+  boxShadow: "0 16px 40px rgba(0, 0, 0, 0.65)",
+  zIndex: 80
 };
 
 const dropdownTitleStyle = {
-  padding: "6px 10px 4px",
   fontSize: "12px",
   fontWeight: "700",
-  color: "#71767b",
-  textTransform: "uppercase",
-  letterSpacing: "0.5px"
+  color: "#a1a1aa",
+  padding: "6px 10px 8px 10px"
 };
 
 const dropdownOptionStyle = {
   display: "flex",
   alignItems: "center",
   gap: "10px",
-  padding: "8px 10px",
-  borderRadius: "10px",
+  padding: "10px",
+  borderRadius: "12px",
   cursor: "pointer",
   transition: "background-color 0.15s ease"
 };
 
 const dropdownOptionIconStyle = {
-  width: "32px",
-  height: "32px",
+  width: "36px",
+  height: "36px",
   borderRadius: "50%",
-  backgroundColor: "#1c1c1f",
+  backgroundColor: "#27272a",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -1157,12 +1310,13 @@ const dropdownOptionIconStyle = {
 };
 
 const monetizedBadgeStyle = {
-  fontSize: "9px",
+  fontSize: "10px",
   fontWeight: "800",
-  backgroundColor: "rgba(255, 215, 0, 0.2)",
-  color: "#FFD700",
-  padding: "1px 5px",
-  borderRadius: "4px"
+  padding: "2px 6px",
+  borderRadius: "6px",
+  backgroundColor: "rgba(244, 63, 94, 0.18)",
+  color: "#fda4af",
+  letterSpacing: "0.04em"
 };
 
 const seamlessTextareaStyle = {
@@ -1170,139 +1324,136 @@ const seamlessTextareaStyle = {
   backgroundColor: "transparent",
   border: "none",
   outline: "none",
-  color: "#d4d4d8",
-  fontSize: "18px",
-  lineHeight: "1.4",
+  color: "#f4f4f5",
+  fontSize: "16px",
+  lineHeight: "1.45",
   resize: "none",
   fontFamily: "inherit",
-  padding: "6px 0",
-  boxSizing: "border-box",
-  minHeight: "72px"
+  padding: "4px 0 12px 0",
+  boxSizing: "border-box"
 };
 
 const vipInlineCardStyle = {
-  marginTop: "4px",
-  marginBottom: "12px",
-  padding: "10px 12px",
-  backgroundColor: "#121214",
-  border: "1px solid rgba(255, 215, 0, 0.25)",
-  borderRadius: "12px"
+  backgroundColor: "#18181b",
+  border: "1px solid rgba(244, 63, 94, 0.25)",
+  borderRadius: "14px",
+  padding: "12px 14px",
+  marginBottom: "14px"
 };
 
 const currencyInputWrapperStyle = {
+  flex: 1,
   display: "flex",
   alignItems: "center",
-  gap: "4px",
-  backgroundColor: "#1c1c1e",
-  border: "1px solid #333336",
-  borderRadius: "8px",
-  padding: "4px 8px"
+  gap: "6px",
+  backgroundColor: "#27272a",
+  borderRadius: "10px",
+  padding: "8px 12px"
 };
 
 const priceInputStyle = {
-  width: "60px",
+  flex: 1,
   background: "none",
   border: "none",
-  color: "#d4d4d8",
+  outline: "none",
+  color: "#f4f4f5",
   fontSize: "14px",
   fontWeight: "700",
-  outline: "none"
+  minWidth: 0
 };
 
 const savePriceBtnStyle = {
-  padding: "6px 14px",
-  borderRadius: "8px",
+  backgroundColor: "#e4e4e7",
+  color: "#09090b",
   border: "none",
-  backgroundColor: "#FFD700",
-  color: "#000000",
-  fontWeight: "800",
+  borderRadius: "10px",
+  padding: "9px 14px",
   fontSize: "12.5px",
+  fontWeight: "700",
   cursor: "pointer"
 };
 
 const videoDropzoneStyle = {
-  border: "1px dashed #333336",
-  borderRadius: "16px",
-  padding: "36px 16px",
+  border: "1.5px dashed #27272a",
+  borderRadius: "18px",
+  padding: "36px 20px",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
-  transition: "all 0.15s ease",
-  marginTop: "8px"
+  transition: "background-color 0.18s ease, border-color 0.18s ease"
 };
 
 const mediaUploadIconCircleStyle = {
-  width: "48px",
-  height: "48px",
+  width: "52px",
+  height: "52px",
   borderRadius: "50%",
-  backgroundColor: "#1c1c1f",
+  backgroundColor: "#18181b",
   display: "flex",
   alignItems: "center",
   justifyContent: "center"
 };
 
 const videoPreviewCardStyle = {
-  marginTop: "8px",
   borderRadius: "16px",
-  backgroundColor: "#0a0a0c",
-  border: "1px solid #222224",
-  overflow: "hidden"
+  overflow: "hidden",
+  border: "1px solid rgba(255, 255, 255, 0.08)",
+  backgroundColor: "#111215"
 };
 
 const videoPlayerWrapperStyle = {
   position: "relative",
   width: "100%",
-  maxHeight: "360px",
+  maxHeight: "380px",
   backgroundColor: "#09090b",
   display: "flex",
   alignItems: "center",
-  justifyContent: "center"
+  justifyContent: "center",
+  cursor: "pointer",
+  overflow: "hidden"
 };
 
 const videoElementStyle = {
   width: "100%",
-  maxHeight: "360px",
-  objectFit: "contain"
+  maxHeight: "380px",
+  objectFit: "contain",
+  display: "block"
 };
 
 const floatingRemoveBtnStyle = {
   position: "absolute",
   top: "10px",
   right: "10px",
-  zIndex: 10,
-  width: "32px",
-  height: "32px",
+  width: "34px",
+  height: "34px",
   borderRadius: "50%",
-  backgroundColor: "rgba(0, 0, 0, 0.75)",
-  backdropFilter: "blur(8px)",
-  border: "1px solid rgba(255, 255, 255, 0.2)",
-  color: "#d4d4d8",
+  backgroundColor: "rgba(9, 9, 11, 0.72)",
+  backdropFilter: "blur(6px)",
+  WebkitBackdropFilter: "blur(6px)",
+  border: "1px solid rgba(255, 255, 255, 0.14)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  cursor: "pointer",
-  transition: "transform 0.15s ease, background-color 0.15s ease"
+  cursor: "pointer"
 };
 
 const videoMetaStripStyle = {
-  padding: "8px 12px",
+  padding: "10px 12px",
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  borderTop: "1px solid #1a1a1c",
-  backgroundColor: "#0d0d0f"
+  gap: "10px",
+  borderTop: "1px solid rgba(255, 255, 255, 0.06)",
+  backgroundColor: "#18181b"
 };
 
 const videoFileNameStyle = {
   fontSize: "12px",
-  fontWeight: "600",
-  color: "#d0d0d0",
+  color: "#a1a1aa",
   overflow: "hidden",
   textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-  maxWidth: "280px"
+  whiteSpace: "nowrap"
 };
 
 const bottomToolbarStyle = {
@@ -1310,19 +1461,18 @@ const bottomToolbarStyle = {
   alignItems: "center",
   justifyContent: "space-between",
   marginTop: "14px",
-  paddingTop: "10px",
-  borderTop: "1px solid #18181a"
+  paddingTop: "12px",
+  borderTop: "1px solid rgba(255, 255, 255, 0.06)"
 };
 
 const toolbarIconBtnStyle = {
-  background: "none",
+  background: "#18181b",
   border: "none",
-  color: "#d4d4d8",
-  cursor: "pointer",
-  padding: "6px",
+  width: "38px",
+  height: "38px",
   borderRadius: "50%",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  transition: "opacity 0.15s ease"
+  cursor: "pointer"
 };

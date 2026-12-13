@@ -9,11 +9,11 @@ import multer from "multer";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import pool from "./db.js";
 
-const execPromise = promisify(exec);
+const execFilePromise = promisify(execFile);
 import { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { 
@@ -26,9 +26,12 @@ import {
   deleteMediaFromR2, 
   deleteR2ObjectByUrlOrKey,
   verifyR2ObjectExists,
+  verifyR2MediaPayload,
   ensureVideoThumbnailInR2,
   normalizeVideoCodecForWebInR2,
+  probeVideoStreamInfo,
   inspectImageSignature,
+  inspectVideoSignature,
   extractKycFilename,
   toKycProxyUrl,
   ALLOWED_VIDEO_EXTENSIONS, 
@@ -79,8 +82,43 @@ function mapStoryRow(s, { canAccessVideo = true, includeViewState = false, requi
   return mapped;
 }
 
-async function resolveStoryCreatorAndQuota(userId) {
-  const userRes = await pool.query(
+const MAX_POST_VIDEO_BYTES = 500 * 1024 * 1024;
+const MAX_STORY_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_STORY_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_THUMB_BYTES = 5 * 1024 * 1024;
+const MIN_VIDEO_BYTES = 1024;
+const MIN_IMAGE_BYTES = 512;
+const MAX_PENDING_UPLOAD_SESSIONS = 3;
+const MAX_MANUAL_HIGHLIGHTS_PER_CREATOR = 20;
+const MAX_STORIES_PER_HIGHLIGHT = 25;
+
+function isSafeInternalCoverUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    const allowedHosts = new Set([
+      "bucket.naijahomemade.com",
+      "videos.naijahomemade.com",
+      "naijahomemade.com",
+      "www.naijahomemade.com"
+    ]);
+    if (R2_PUBLIC_DOMAIN) {
+      try {
+        allowedHosts.add(new URL(R2_PUBLIC_DOMAIN).hostname);
+      } catch (_) {}
+    }
+    return allowedHosts.has(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function resolveStoryCreatorAndQuota(userId, dbClient = pool) {
+  const userRes = await dbClient.query(
     `SELECT id, username, display_name, avatar_url, is_creator, role, is_verified, is_managed,
             COALESCE(email_verified, FALSE) AS email_verified,
             COALESCE(is_banned, FALSE) AS is_banned, ban_reason
@@ -112,26 +150,41 @@ async function resolveStoryCreatorAndQuota(userId) {
   }
 
   if (creator.role !== "admin") {
-    const [latestRes, dailyRes] = await Promise.all([
-      pool.query(
+    const [latestRes, dailyRes, sessRes] = await Promise.all([
+      dbClient.query(
         `SELECT created_at FROM creator_stories WHERE creator_id = $1 ORDER BY created_at DESC LIMIT 1`,
         [userId]
       ),
-      pool.query(
+      dbClient.query(
         `SELECT COUNT(*)::int AS cnt FROM creator_stories WHERE creator_id = $1 AND created_at > NOW() - INTERVAL '24 hours'`,
         [userId]
-      )
+      ),
+      dbClient.query(
+        `SELECT COUNT(*)::int AS completed_cnt, MAX(completed_at) AS last_completed
+         FROM media_upload_sessions
+         WHERE user_id = $1 AND kind = 'story' AND status = 'completed'
+           AND completed_at > NOW() - INTERVAL '24 hours'`,
+        [userId]
+      ).catch(() => ({ rows: [{ completed_cnt: 0, last_completed: null }] }))
     ]);
-    if (latestRes.rows.length > 0) {
-      const elapsedSec = (Date.now() - new Date(latestRes.rows[0].created_at).getTime()) / 1000;
+    const lastStoryTs = Math.max(
+      latestRes.rows[0]?.created_at ? new Date(latestRes.rows[0].created_at).getTime() : 0,
+      sessRes.rows[0]?.last_completed ? new Date(sessRes.rows[0].last_completed).getTime() : 0
+    );
+    if (lastStoryTs > 0) {
+      const elapsedSec = (Date.now() - lastStoryTs) / 1000;
       if (elapsedSec < 15) {
         const waitSec = Math.ceil(15 - elapsedSec);
         const err = new Error(`Please wait ${waitSec}s before publishing another story.`);
         err.statusCode = 429;
+        err.retryAfterSec = waitSec;
         throw err;
       }
     }
-    const dailyCount = Number(dailyRes.rows[0]?.cnt || 0);
+    const dailyCount = Math.max(
+      Number(dailyRes.rows[0]?.cnt || 0),
+      Number(sessRes.rows[0]?.completed_cnt || 0)
+    );
     const dailyCap = creator.is_managed ? 50 : 25;
     if (dailyCount >= dailyCap) {
       const err = new Error(`Daily story limit reached (${dailyCount}/${dailyCap} stories in 24h).`);
@@ -155,6 +208,33 @@ const imageUploadLimiter = rateLimit({
   message: { error: "Too many image upload attempts. Please wait a few minutes." }
 });
 
+const uploadPresignLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyGenerator: kycUserKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many upload initializations. Please wait a few minutes before uploading again." }
+});
+
+const uploadCompleteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  keyGenerator: kycUserKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many publish attempts. Please wait a few minutes." }
+});
+
+const highlightMutateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  keyGenerator: kycUserKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many highlight updates. Please slow down." }
+});
+
 const kycSubmitLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 10,
@@ -163,6 +243,67 @@ const kycSubmitLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "Too many KYC verification attempts. Please try again later." }
 });
+
+/**
+ * Enforces presigned-session abuse ceilings:
+ * - Limits simultaneous active pending sessions per user (stops parallel presign bombing)
+ * - Caps 24h issued presigns & 24h cumulative bytes (stops abandoned-R2 storage billing attacks)
+ */
+async function checkUploadSessionBudget(userId, creator, { kind = "post", requestedBytes = 0 } = {}) {
+  if (creator.role === "admin") return;
+
+  const isVerified = Boolean(creator.is_verified || creator.is_managed);
+  const maxPresigns24h = isVerified ? 60 : 18;
+  const maxDailyBytes = isVerified ? 5 * 1024 * 1024 * 1024 : 1500 * 1024 * 1024;
+
+  const statsRes = await pool.query(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'pending' AND expires_at > NOW())::int AS active_pending,
+       COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::int AS issued_24h,
+       COALESCE(SUM(COALESCE(actual_bytes, expected_bytes)) FILTER (
+         WHERE created_at > NOW() - INTERVAL '24 hours'
+           AND status IN ('completed', 'pending')
+       ), 0)::bigint AS bytes_24h
+     FROM media_upload_sessions
+     WHERE user_id = $1`,
+    [userId]
+  ).catch(() => ({ rows: [{ active_pending: 0, issued_24h: 0, bytes_24h: 0 }] }));
+
+  const row = statsRes.rows[0] || {};
+  const activePending = Number(row.active_pending || 0);
+  const issued24h = Number(row.issued_24h || 0);
+  const bytes24h = Number(row.bytes_24h || 0);
+
+  if (activePending >= MAX_PENDING_UPLOAD_SESSIONS) {
+    const err = new Error("You already have uploads in progress. Wait for them to finish or cancel an active upload first.");
+    err.statusCode = 429;
+    throw err;
+  }
+  if (issued24h >= maxPresigns24h) {
+    const err = new Error(`Upload attempt limit reached for the past 24 hours (${issued24h}/${maxPresigns24h}). Please try again later.`);
+    err.statusCode = 429;
+    throw err;
+  }
+  if (requestedBytes > 0 && bytes24h + requestedBytes > maxDailyBytes) {
+    const capGb = (maxDailyBytes / (1024 * 1024 * 1024)).toFixed(1);
+    const err = new Error(`Daily upload storage limit (${capGb} GB/24h) reached. Try a smaller file or wait until tomorrow.`);
+    err.statusCode = 429;
+    throw err;
+  }
+}
+
+async function rejectUploadSessionAndPurgeR2(sessionId, r2Key, thumbKey, reason) {
+  if (r2Key) await deleteR2ObjectByUrlOrKey(r2Key).catch(() => {});
+  if (thumbKey && thumbKey !== r2Key) await deleteR2ObjectByUrlOrKey(thumbKey).catch(() => {});
+  if (sessionId) {
+    await pool.query(
+      `UPDATE media_upload_sessions
+       SET status = 'rejected', reject_reason = $1, cleaned_at = NOW(), updated_at = NOW()
+       WHERE id = $2`,
+      [String(reason || "validation_failed").slice(0, 240), sessionId]
+    ).catch(() => {});
+  }
+}
 
 function normalizeIdNumber(raw) {
   return String(raw || "").trim().replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 100);
@@ -188,10 +329,11 @@ function assertVipPublishAllowed(creator) {
 /**
  * Enforces upload abuse protection:
  * 1. Checks if creator is banned.
- * 2. Enforces a 60-second cooldown between consecutive uploads.
- * 3. Enforces daily 24-hour quota (5 for unverified creators, 20 for verified creators, unlimited for admin).
+ * 2. Enforces a 60-second cooldown between consecutive uploads (against both live videos & upload sessions).
+ * 3. Enforces daily 24-hour quota (5 for unverified creators, 20 for verified creators, unlimited for admin)
+ *    using MAX(live videos, completed upload sessions) so delete-and-reupload cannot bypass quotas.
  */
-async function checkCreatorUploadQuota(userId, creator) {
+async function checkCreatorUploadQuota(userId, creator, dbClient = pool) {
   if (creator.is_banned) {
     const err = new Error(creator.ban_reason || "Your account has been suspended from publishing content.");
     err.statusCode = 403;
@@ -201,30 +343,47 @@ async function checkCreatorUploadQuota(userId, creator) {
   // Admins are exempt from rate limits and daily quotas
   if (creator.role === "admin") return;
 
+  const [lastVidRes, dailyRes, sessRes] = await Promise.all([
+    dbClient.query(
+      `SELECT created_at FROM videos WHERE uploader_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      [userId]
+    ),
+    dbClient.query(
+      `SELECT COUNT(*)::int AS cnt FROM videos 
+       WHERE uploader_id = $1 
+         AND created_at > NOW() - INTERVAL '24 hours'`,
+      [userId]
+    ),
+    dbClient.query(
+      `SELECT COUNT(*)::int AS completed_cnt, MAX(completed_at) AS last_completed
+       FROM media_upload_sessions
+       WHERE user_id = $1 AND kind = 'post' AND status = 'completed'
+         AND completed_at > NOW() - INTERVAL '24 hours'`,
+      [userId]
+    ).catch(() => ({ rows: [{ completed_cnt: 0, last_completed: null }] }))
+  ]);
+
   // 1. Cooldown check: 60 seconds
-  const lastVidRes = await pool.query(
-    `SELECT created_at FROM videos WHERE uploader_id = $1 ORDER BY created_at DESC LIMIT 1`,
-    [userId]
+  const lastPostTs = Math.max(
+    lastVidRes.rows[0]?.created_at ? new Date(lastVidRes.rows[0].created_at).getTime() : 0,
+    sessRes.rows[0]?.last_completed ? new Date(sessRes.rows[0].last_completed).getTime() : 0
   );
-  if (lastVidRes.rows.length > 0) {
-    const lastTime = new Date(lastVidRes.rows[0].created_at).getTime();
-    const elapsedSec = (Date.now() - lastTime) / 1000;
+  if (lastPostTs > 0) {
+    const elapsedSec = (Date.now() - lastPostTs) / 1000;
     if (elapsedSec < 60) {
       const waitSec = Math.ceil(60 - elapsedSec);
       const err = new Error(`Please wait ${waitSec} second${waitSec === 1 ? '' : 's'} before publishing another video.`);
       err.statusCode = 429;
+      err.retryAfterSec = waitSec;
       throw err;
     }
   }
 
-  // 2. 24-hour daily quota
-  const dailyRes = await pool.query(
-    `SELECT COUNT(*) as cnt FROM videos 
-     WHERE uploader_id = $1 
-       AND created_at > NOW() - INTERVAL '24 hours'`,
-    [userId]
+  // 2. 24-hour daily quota (delete-resistant)
+  const dailyCount = Math.max(
+    Number(dailyRes.rows[0]?.cnt || 0),
+    Number(sessRes.rows[0]?.completed_cnt || 0)
   );
-  const dailyCount = parseInt(dailyRes.rows[0]?.cnt || "0", 10);
   const dailyLimit = creator.is_verified ? 20 : 5;
 
   if (dailyCount >= dailyLimit) {
@@ -1323,10 +1482,140 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
 });
 
 /* =======================================================
+   2B-2. UPLOAD QUOTA STATUS & SESSION ABORT
+   GET /api/creator/upload-quota
+   POST /api/creator/upload-sessions/:internalId/abort
+======================================================= */
+router.get("/upload-quota", authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const userRes = await pool.query(
+      `SELECT id, username, is_creator, role, is_verified, is_managed, subscription_price,
+              COALESCE(email_verified, FALSE) AS email_verified,
+              COALESCE(kyc_status, 'unverified') AS kyc_status,
+              COALESCE(is_banned, FALSE) AS is_banned, ban_reason
+       FROM app_users WHERE id = $1`,
+      [userId]
+    );
+    if (userRes.rows.length === 0) return res.status(404).json({ error: "User not found" });
+    const creator = userRes.rows[0];
+    const isAdmin = creator.role === "admin";
+    const isStoryAllowed = Boolean(isAdmin || creator.is_managed || creator.is_creator || creator.role === "creator");
+
+    const [postRes, storyRes, sessRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::int AS daily_cnt,
+                MAX(created_at) AS last_at
+         FROM videos WHERE uploader_id = $1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::int AS daily_cnt,
+                MAX(created_at) AS last_at
+         FROM creator_stories WHERE creator_id = $1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE kind = 'post' AND status = 'completed' AND completed_at > NOW() - INTERVAL '24 hours')::int AS post_sess_24h,
+           MAX(completed_at) FILTER (WHERE kind = 'post' AND status = 'completed') AS post_last_at,
+           COUNT(*) FILTER (WHERE kind = 'story' AND status = 'completed' AND completed_at > NOW() - INTERVAL '24 hours')::int AS story_sess_24h,
+           MAX(completed_at) FILTER (WHERE kind = 'story' AND status = 'completed') AS story_last_at,
+           COUNT(*) FILTER (WHERE status = 'pending' AND expires_at > NOW())::int AS active_pending
+         FROM media_upload_sessions WHERE user_id = $1`,
+        [userId]
+      ).catch(() => ({ rows: [{}] }))
+    ]);
+
+    const sRow = sessRes.rows[0] || {};
+    const postUsed = Math.max(Number(postRes.rows[0]?.daily_cnt || 0), Number(sRow.post_sess_24h || 0));
+    const postLimit = isAdmin ? 999 : (creator.is_verified ? 20 : 5);
+    const postLastTs = Math.max(
+      postRes.rows[0]?.last_at ? new Date(postRes.rows[0].last_at).getTime() : 0,
+      sRow.post_last_at ? new Date(sRow.post_last_at).getTime() : 0
+    );
+    const postCooldown = (!isAdmin && postLastTs > 0)
+      ? Math.max(0, Math.ceil(60 - (Date.now() - postLastTs) / 1000))
+      : 0;
+
+    const storyUsed = Math.max(Number(storyRes.rows[0]?.daily_cnt || 0), Number(sRow.story_sess_24h || 0));
+    const storyLimit = isAdmin ? 999 : (creator.is_managed ? 50 : 25);
+    const storyLastTs = Math.max(
+      storyRes.rows[0]?.last_at ? new Date(storyRes.rows[0].last_at).getTime() : 0,
+      sRow.story_last_at ? new Date(sRow.story_last_at).getTime() : 0
+    );
+    const storyCooldown = (!isAdmin && storyLastTs > 0)
+      ? Math.max(0, Math.ceil(15 - (Date.now() - storyLastTs) / 1000))
+      : 0;
+
+    return res.json({
+      success: true,
+      email_verified: Boolean(creator.email_verified || isAdmin),
+      is_banned: Boolean(creator.is_banned),
+      ban_reason: creator.ban_reason || null,
+      can_publish_vip: Boolean(isCreatorMonetizationEligible(creator)),
+      subscription_price: Number(creator.subscription_price || 0),
+      active_pending_uploads: Number(sRow.active_pending || 0),
+      max_pending_uploads: MAX_PENDING_UPLOAD_SESSIONS,
+      post: {
+        daily_used: postUsed,
+        daily_limit: postLimit,
+        remaining: Math.max(0, postLimit - postUsed),
+        cooldown_remaining_sec: postCooldown,
+        max_bytes: MAX_POST_VIDEO_BYTES
+      },
+      story: {
+        allowed: isStoryAllowed,
+        daily_used: storyUsed,
+        daily_limit: storyLimit,
+        remaining: Math.max(0, storyLimit - storyUsed),
+        cooldown_remaining_sec: storyCooldown,
+        max_video_bytes: MAX_STORY_VIDEO_BYTES,
+        max_image_bytes: MAX_STORY_IMAGE_BYTES
+      }
+    });
+  } catch (err) {
+    console.error("[UPLOAD QUOTA ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to load upload quota" });
+  }
+});
+
+router.post("/upload-sessions/:internalId/abort", authenticateToken, async (req, res) => {
+  try {
+    const cleanId = String(req.params.internalId || "").trim();
+    if (!cleanId || cleanId.length > 100) {
+      return res.status(400).json({ error: "Invalid upload session ID." });
+    }
+    const updRes = await pool.query(
+      `UPDATE media_upload_sessions
+       SET status = 'aborted', updated_at = NOW()
+       WHERE internal_id = $1 AND user_id = $2 AND status = 'pending'
+       RETURNING id, r2_key, thumb_key`,
+      [cleanId, req.user.id]
+    );
+    if (updRes.rows.length > 0) {
+      const row = updRes.rows[0];
+      if (row.r2_key) await deleteR2ObjectByUrlOrKey(row.r2_key).catch(() => {});
+      if (row.thumb_key && row.thumb_key !== row.r2_key) {
+        await deleteR2ObjectByUrlOrKey(row.thumb_key).catch(() => {});
+      }
+      await pool.query(
+        `UPDATE media_upload_sessions SET cleaned_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [row.id]
+      ).catch(() => {});
+    }
+    return res.json({ success: true, aborted: updRes.rows.length > 0 });
+  } catch (err) {
+    console.warn("[ABORT UPLOAD SESSION WARN]", err.message);
+    return res.status(500).json({ error: "Failed to cancel upload session" });
+  }
+});
+
+/* =======================================================
    2C. USER & CREATOR CONTENT UPLOAD (Public & VIP / Premium)
    POST /api/creator/upload
 ======================================================= */
-router.post("/upload", authenticateToken, upload.single("video"), async (req, res) => {
+router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLimiter, upload.single("video"), async (req, res) => {
   const userId = req.user.id;
   const videoFile = req.file;
   const { caption, category, is_premium } = req.body;
@@ -1354,8 +1643,9 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
 
     // Enforce account status, cooldown & 24h upload quota
     await checkCreatorUploadQuota(userId, creator);
+    await checkUploadSessionBudget(userId, creator, { kind: "post", requestedBytes: Number(videoFile.size || 0) });
 
-    // Validate video file extension
+    // Validate video file extension & minimum size
     const ext = path.extname(videoFile.originalname || "").toLowerCase().replace(".", "");
     if (!ALLOWED_VIDEO_EXTENSIONS.includes(ext)) {
       if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
@@ -1363,15 +1653,56 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
         error: `Unsupported video format: .${ext || "unknown"}. Allowed formats: ${ALLOWED_VIDEO_EXTENSIONS.join(", ").toUpperCase()}` 
       });
     }
+    if (Number(videoFile.size || 0) < MIN_VIDEO_BYTES) {
+      if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+      return res.status(400).json({ error: "Uploaded video file is empty or corrupted." });
+    }
 
-    // Probe video duration with ffprobe
+    // Inspect binary magic bytes before running ffprobe
+    let headerBuf = null;
+    try {
+      const fd = fs.openSync(videoFile.path, "r");
+      try {
+        const buf = Buffer.alloc(65536);
+        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+        headerBuf = buf.subarray(0, bytesRead);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (_) {}
+    const vidSig = inspectVideoSignature(headerBuf);
+    if (!vidSig.valid) {
+      if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+      return res.status(400).json({ error: "Uploaded file is not a valid MP4, MOV, WebM, M4V, or MKV video." });
+    }
+
+    // Probe real video stream & duration safely via execFile / probeVideoStreamInfo (no shell interpolation)
     let videoDuration = 0;
     try {
-      const { stdout } = await execPromise(
-        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${videoFile.path}"`
-      );
-      videoDuration = parseFloat(stdout.trim()) || 0;
-    } catch (_) {}
+      const probe = await probeVideoStreamInfo(videoFile.path, {
+        headerBuffer: headerBuf,
+        originalName: videoFile.originalname || `upload.${ext}`,
+        checkBitstream: false,
+        threads: 1,
+      });
+      if (!probe?.valid) {
+        if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+        return res.status(400).json({ error: "Uploaded file does not contain a valid playable video stream." });
+      }
+      videoDuration = Number(probe.duration || 0);
+    } catch (_) {
+      if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+      return res.status(400).json({ error: "Uploaded video could not be decoded. Please select a valid video." });
+    }
+
+    if (videoDuration > 0 && videoDuration < 2) {
+      if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+      return res.status(400).json({ error: "Video is too short (minimum duration is 2 seconds)." });
+    }
+    if (videoDuration > 3600) {
+      if (fs.existsSync(videoFile.path)) fs.unlinkSync(videoFile.path);
+      return res.status(400).json({ error: "Video exceeds the maximum allowed duration of 60 minutes." });
+    }
 
     // 2. Ensure uploader exists in users table to satisfy any joins or legacy references
     try {
@@ -1431,40 +1762,78 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
     );
 
     const savedCloudflareId = r2Result.cloudflareId; // 'r2:category/internalId.ext'
+    const uploadedR2Key = savedCloudflareId.replace(/^r2:/i, "");
+    const uploadedThumbKey = `thumbs/internal_${internalId}.jpg`;
 
-    // 5. Insert video record into database (flagged as is_community = TRUE for web creators)
-    const insertRes = await pool.query(
-      `INSERT INTO videos (
-         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
-       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
-      [
-        "internal",
-        internalId,
-        "none",
-        creator.id,
-        safeCategory,
-        sanitizedCaption,
-        savedCloudflareId,
-        videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null
-      ]
-    );
+    // 5. Atomically check quota under per-user advisory lock + insert video + session ledger
+    const client = await pool.connect();
+    let newVideo;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(721001, $1::int)", [Number(creator.id)]);
+      await checkCreatorUploadQuota(userId, creator, client);
+
+      const insertRes = await client.query(
+        `INSERT INTO videos (
+           chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
+         RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
+        [
+          "internal",
+          internalId,
+          "none",
+          creator.id,
+          safeCategory,
+          sanitizedCaption,
+          savedCloudflareId,
+          videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null
+        ]
+      );
+      newVideo = insertRes.rows[0];
+
+      await client.query(
+        `INSERT INTO media_upload_sessions (
+           internal_id, user_id, kind, media_type, category, is_vip, r2_key, thumb_key,
+           expected_bytes, actual_bytes, expected_mime, status, client_ip, expires_at, completed_at
+         ) VALUES ($1, $2, 'post', 'video', $3, $4, $5, $6, $7, $7, $8, 'completed', $9, NOW(), NOW())
+         ON CONFLICT (internal_id) DO NOTHING`,
+        [
+          internalId,
+          creator.id,
+          safeCategory,
+          Boolean(isVip),
+          uploadedR2Key,
+          uploadedThumbKey,
+          Number(videoFile.size || 0),
+          String(videoFile.mimetype || "video/mp4").slice(0, 64),
+          req.ip || null
+        ]
+      );
+
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      await deleteR2ObjectByUrlOrKey(uploadedR2Key).catch(() => {});
+      await deleteR2ObjectByUrlOrKey(uploadedThumbKey).catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
     // 6. Clean up temporary uploaded file
     if (fs.existsSync(videoFile.path)) {
       fs.unlinkSync(videoFile.path);
     }
 
-    const newVideo = insertRes.rows[0];
     queueBackgroundPrewatermark(newVideo);
     normalizeVideoCodecForWebInR2({
       db: pool,
       videoId: newVideo.id,
-      r2VideoKey: cleanR2Key,
-      thumbKey: resolvedThumbKey,
+      r2VideoKey: uploadedR2Key,
+      thumbKey: uploadedThumbKey,
     }).catch((normErr) => {
-      console.warn(`[CODEC NORMALIZE] Non-fatal warning for ${cleanInternalId}:`, normErr.message);
+      console.warn(`[CODEC NORMALIZE] Non-fatal warning for ${internalId}:`, normErr.message);
     });
     const apiBaseUrl = process.env.API_BASE_URL || "https://naijahomemade.com";
     const thumbnailUrl = formatThumbnailUrl(newVideo, apiBaseUrl);
@@ -1489,7 +1858,10 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
         message_id: newVideo.message_id,
         uploader_id: newVideo.uploader_id,
         uploader_name: creator.display_name || creator.username,
+        uploader_handle: creator.username,
+        is_verified: Boolean(creator.is_verified),
         category: newVideo.category,
+        is_premium: Boolean(isVip),
         is_community: true,
         caption: newVideo.caption,
         duration: newVideo.duration ? Number(newVideo.duration) : null,
@@ -1517,85 +1889,12 @@ router.post("/upload", authenticateToken, upload.single("video"), async (req, re
    5B. DIRECT TO R2: GET PRESIGNED UPLOAD URLS
    POST /api/creator/presigned-url
 ======================================================= */
-router.post("/presigned-url", authenticateToken, async (req, res) => {
+router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPresignLimiter, async (req, res) => {
   const userId = req.user.id;
-  const { filename, filetype, category, is_premium } = req.body;
+  const { filename, filetype, category, is_premium, fileSize, thumbSize } = req.body || {};
 
   try {
     // 1. Fetch user
-    const userRes = await pool.query(
-      `SELECT id, username, display_name, is_creator, role, is_verified, subscription_price,
-              COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status,
-              COALESCE(is_banned, FALSE) as is_banned, ban_reason
-       FROM app_users WHERE id = $1`,
-      [userId]
-    );
-
-    if (userRes.rows.length === 0) {
-      return res.status(404).json({ error: "User account not found." });
-    }
-
-    const creator = userRes.rows[0];
-
-    // Enforce account status, cooldown & 24h upload quota
-    await checkCreatorUploadQuota(userId, creator);
-
-    // Validate video file extension & MIME
-    const ext = path.extname(filename || "").toLowerCase().replace(".", "");
-    if (!ext || !ALLOWED_VIDEO_EXTENSIONS.includes(ext)) {
-      return res.status(400).json({ 
-        error: `Invalid file format: .${ext || "unknown"}. Allowed video formats: ${ALLOWED_VIDEO_EXTENSIONS.join(", ").toUpperCase()}` 
-      });
-    }
-    if (filetype && !ALLOWED_VIDEO_MIMES.includes(filetype.toLowerCase()) && !filetype.toLowerCase().startsWith("video/")) {
-      return res.status(400).json({ error: "Invalid video MIME type." });
-    }
-
-    const isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium";
-
-    // Require verified Creator status + subscription price for VIP Exclusive content
-    if (isVip) {
-      assertVipPublishAllowed(creator);
-    }
-
-    const safeCategory = isVip ? "premium" : "community";
-    const presignedData = await generatePresignedUploadUrls(safeCategory, filename || "video.mp4", isVip);
-
-    return res.json({
-      success: true,
-      ...presignedData
-    });
-  } catch (err) {
-    console.error("[PRESIGNED URL ERROR]", err);
-    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to generate presigned upload URL" });
-  }
-});
-
-/* =======================================================
-   5C. DIRECT TO R2: COMPLETE & REGISTER VIDEO
-   POST /api/creator/complete-upload
-======================================================= */
-router.post("/complete-upload", authenticateToken, async (req, res) => {
-  const userId = req.user.id;
-  const { internalId, category, is_premium, caption, r2Key, thumbKey } = req.body;
-
-  if (!internalId || !r2Key) {
-    return res.status(400).json({ error: "Missing required upload parameters (internalId, r2Key)." });
-  }
-
-  const cleanInternalId = String(internalId).trim();
-  const cleanR2Key = String(r2Key).trim();
-  if (!/^(community|premium)_\d+_\d{4}$/.test(cleanInternalId)) {
-    return res.status(400).json({ error: "Invalid internal upload ID format." });
-  }
-  if (!/^(community|premium)\/(community|premium)_\d+_\d{4}\.[a-z0-9]+$/i.test(cleanR2Key)) {
-    return res.status(400).json({ error: "Invalid cloud storage key format." });
-  }
-  if (path.basename(cleanR2Key, path.extname(cleanR2Key)) !== cleanInternalId) {
-    return res.status(400).json({ error: "Upload key does not match upload session ID." });
-  }
-
-  try {
     const userRes = await pool.query(
       `SELECT id, username, display_name, is_creator, role, is_verified, is_managed, subscription_price,
               COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status,
@@ -1610,62 +1909,244 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
 
     const creator = userRes.rows[0];
 
+    // Validate optional exact byte size before issuing presigned URL
+    let signedFileSize = null;
+    if (fileSize !== undefined && fileSize !== null && fileSize !== "") {
+      const parsedSize = Number(fileSize);
+      if (!Number.isFinite(parsedSize) || parsedSize < MIN_VIDEO_BYTES) {
+        return res.status(400).json({ error: "Video file is too small or corrupted." });
+      }
+      if (parsedSize > MAX_POST_VIDEO_BYTES) {
+        return res.status(400).json({ error: "Video exceeds the maximum allowed 500MB limit." });
+      }
+      signedFileSize = Math.floor(parsedSize);
+    }
+
+    let signedThumbSize = null;
+    if (thumbSize !== undefined && thumbSize !== null && thumbSize !== "") {
+      const parsedThumb = Number(thumbSize);
+      if (Number.isFinite(parsedThumb) && parsedThumb >= 256 && parsedThumb <= MAX_THUMB_BYTES) {
+        signedThumbSize = Math.floor(parsedThumb);
+      }
+    }
+
+    // Enforce account status, cooldown, 24h post quota, pending concurrency cap & 24h storage budget
+    await checkCreatorUploadQuota(userId, creator);
+    await checkUploadSessionBudget(userId, creator, {
+      kind: "post",
+      requestedBytes: signedFileSize || 50 * 1024 * 1024
+    });
+
+    // Validate video file extension & MIME
+    const ext = path.extname(filename || "").toLowerCase().replace(".", "");
+    if (!ext || !ALLOWED_VIDEO_EXTENSIONS.includes(ext)) {
+      return res.status(400).json({ 
+        error: `Invalid file format: .${ext || "unknown"}. Allowed video formats: ${ALLOWED_VIDEO_EXTENSIONS.join(", ").toUpperCase()}` 
+      });
+    }
+    if (filetype && !ALLOWED_VIDEO_MIMES.includes(String(filetype).toLowerCase()) && !String(filetype).toLowerCase().startsWith("video/")) {
+      return res.status(400).json({ error: "Invalid video MIME type." });
+    }
+
+    const isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium";
+
+    // Require verified Creator status + subscription price for VIP Exclusive content
+    if (isVip) {
+      assertVipPublishAllowed(creator);
+    }
+
+    const safeCategory = isVip ? "premium" : "community";
+    const presignedData = await generatePresignedUploadUrls(safeCategory, filename || "video.mp4", isVip, {
+      fileSize: signedFileSize,
+      thumbSize: signedThumbSize,
+      expiresInSeconds: 900
+    });
+
+    // Bind upload session to caller in PostgreSQL so cross-user key claiming & orphan leaks are impossible
+    await pool.query(
+      `INSERT INTO media_upload_sessions (
+         internal_id, user_id, kind, media_type, category, is_vip, r2_key, thumb_key,
+         expected_bytes, expected_mime, status, client_ip, expires_at
+       ) VALUES ($1, $2, 'post', 'video', $3, $4, $5, $6, $7, $8, 'pending', $9, $10)`,
+      [
+        presignedData.internalId,
+        creator.id,
+        safeCategory,
+        Boolean(isVip),
+        presignedData.r2Key,
+        presignedData.thumbKey,
+        signedFileSize || 0,
+        presignedData.mimeType,
+        req.ip || null,
+        presignedData.expiresAt
+      ]
+    );
+
+    return res.json({
+      success: true,
+      ...presignedData
+    });
+  } catch (err) {
+    console.error("[PRESIGNED URL ERROR]", err);
+    return res.status(err.statusCode || 500).json({
+      error: err.message || "Failed to generate presigned upload URL",
+      ...(err.retryAfterSec ? { retry_after_sec: err.retryAfterSec } : {})
+    });
+  }
+});
+
+/* =======================================================
+   5C. DIRECT TO R2: COMPLETE & REGISTER VIDEO
+   POST /api/creator/complete-upload
+======================================================= */
+router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadCompleteLimiter, async (req, res) => {
+  const userId = req.user.id;
+  const { internalId, category, is_premium, caption, r2Key, thumbKey } = req.body || {};
+
+  if (!internalId || !r2Key) {
+    return res.status(400).json({ error: "Missing required upload parameters (internalId, r2Key)." });
+  }
+
+  const cleanInternalId = String(internalId).trim();
+  const cleanR2Key = String(r2Key).trim().replace(/^\/+/, "");
+  if (!/^(community|premium)_\d+_\d{4}$/.test(cleanInternalId)) {
+    return res.status(400).json({ error: "Invalid internal upload ID format." });
+  }
+  if (!/^(community|premium)\/(community|premium)_\d+_\d{4}\.[a-z0-9]+$/i.test(cleanR2Key)) {
+    return res.status(400).json({ error: "Invalid cloud storage key format." });
+  }
+  if (path.basename(cleanR2Key, path.extname(cleanR2Key)) !== cleanInternalId) {
+    return res.status(400).json({ error: "Upload key does not match upload session ID." });
+  }
+
+  let sessionRow = null;
+  try {
+    const userRes = await pool.query(
+      `SELECT id, username, display_name, avatar_url, is_creator, role, is_verified, is_managed, subscription_price,
+              COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status,
+              COALESCE(is_banned, FALSE) as is_banned, ban_reason
+       FROM app_users WHERE id = $1`,
+      [userId]
+    );
+
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: "User account not found." });
+    }
+
+    const creator = userRes.rows[0];
+
+    // 1. Verify upload session ownership & state in media_upload_sessions (prevents cross-user key hijacking & replay)
+    const sessRes = await pool.query(
+      `SELECT id, user_id, kind, category, is_vip, r2_key, thumb_key, expected_bytes, status, expires_at
+       FROM media_upload_sessions
+       WHERE internal_id = $1
+       LIMIT 1`,
+      [cleanInternalId]
+    );
+    if (sessRes.rows.length === 0) {
+      return res.status(403).json({ error: "Upload session not found or expired. Please start a fresh upload." });
+    }
+    sessionRow = sessRes.rows[0];
+    if (Number(sessionRow.user_id) !== Number(creator.id) && creator.role !== "admin") {
+      return res.status(403).json({ error: "Upload session does not belong to your account." });
+    }
+    if (sessionRow.kind !== "post" || sessionRow.r2_key !== cleanR2Key) {
+      return res.status(400).json({ error: "Upload session key mismatch." });
+    }
+    if (sessionRow.status === "completed") {
+      return res.status(409).json({ error: "This upload has already been registered." });
+    }
+    if (sessionRow.status !== "pending") {
+      return res.status(410).json({ error: "This upload session was cancelled or rejected. Please re-upload." });
+    }
+    if (new Date(sessionRow.expires_at).getTime() + 5 * 60 * 1000 < Date.now()) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "session_expired");
+      return res.status(410).json({ error: "Upload session expired. Please upload the video again." });
+    }
+
     // Enforce account status, cooldown & 24h upload quota
     await checkCreatorUploadQuota(userId, creator);
 
-    // 1. Verify that r2Key extension is allowed
+    // 2. Verify that r2Key extension is allowed
     const r2Ext = path.extname(cleanR2Key).toLowerCase().replace(".", "");
     if (!ALLOWED_VIDEO_EXTENSIONS.includes(r2Ext)) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "bad_extension");
       return res.status(400).json({ error: "Invalid video file extension in cloud key." });
     }
 
-    const isManagedCreator = Boolean(creator.is_managed);
-    const clientDuration = Number(req.body.duration || 0);
-    let isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium" || cleanR2Key.startsWith("premium/");
-
-    // 🛑 Rule: For managed creators, any posted video above 90sec should default to premium, and clips <= 90s must NOT be VIP
-    if (isManagedCreator) {
-      if (clientDuration > 90) {
-        isVip = true;
-        console.log(`💎 [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s > 90s for managed creator @${creator.username}. Defaulted to 'premium'.`);
-      } else if (clientDuration > 0 && clientDuration <= 90) {
-        isVip = false;
-        console.log(`⏱️ [CREATOR COMPLETE] Video duration ${clientDuration.toFixed(1)}s <= 90s for managed creator @${creator.username}. Demoted to public.`);
-      }
-    }
-
-    if (isVip) {
-      assertVipPublishAllowed(creator);
-      if (!isManagedCreator && !cleanR2Key.startsWith("premium/")) {
-        return res.status(403).json({ error: "VIP video must be uploaded using a VIP presigned URL." });
-      }
-    }
-
-    // Reject duplicate completion calls reusing an already-registered message_id / key
+    // 3. Reject duplicate completion calls reusing an already-registered message_id
     const existingVid = await pool.query("SELECT 1 FROM videos WHERE message_id = $1 LIMIT 1", [cleanInternalId]);
     if (existingVid.rows.length > 0) {
       return res.status(409).json({ error: "This upload has already been registered." });
     }
 
-    // 2. Verify that uploaded video object actually exists in Cloudflare R2 and has valid size
-    const r2Check = await verifyR2ObjectExists(cleanR2Key);
-    if (!r2Check.exists) {
-      return res.status(400).json({ 
-        error: "Uploaded video file could not be verified in cloud storage. Please try uploading again." 
-      });
-    }
-    if (r2Check.contentLength < 1024) {
-      return res.status(400).json({ error: "Uploaded video file is empty or corrupted (under 1KB)." });
-    }
-    if (r2Check.contentLength > 500 * 1024 * 1024) {
-      return res.status(400).json({ error: "Uploaded video file exceeds the maximum allowed 500MB limit." });
+    // 4. Deep server-side R2 media verification: HeadObject + byte bounds + binary magic bytes + ffprobe real video stream & duration!
+    const mediaCheck = await verifyR2MediaPayload(cleanR2Key, {
+      expectedKind: "video",
+      minBytes: MIN_VIDEO_BYTES,
+      maxBytes: MAX_POST_VIDEO_BYTES,
+      minDuration: 2,
+      maxDuration: 3600,
+      probeVideo: true
+    });
+    if (!mediaCheck.ok) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, mediaCheck.reason);
+      return res.status(mediaCheck.statusCode || 400).json({ error: mediaCheck.error });
     }
 
+    const verifiedDuration = Number(mediaCheck.duration || 0) > 0
+      ? Number(mediaCheck.duration)
+      : Number(req.body.duration || 0);
+    const isManagedCreator = Boolean(creator.is_managed);
+    let isVip = is_premium === true || is_premium === "true" || String(category).toLowerCase() === "premium" || cleanR2Key.startsWith("premium/");
+
+    // 🛑 Rule: For managed creators, any posted video above 90sec should default to premium, and clips <= 90s must NOT be VIP
+    if (isManagedCreator) {
+      if (verifiedDuration > 90) {
+        isVip = true;
+        console.log(`💎 [CREATOR COMPLETE] Probed duration ${verifiedDuration.toFixed(1)}s > 90s for managed creator @${creator.username}. Defaulted to 'premium'.`);
+      } else if (verifiedDuration > 0 && verifiedDuration <= 90) {
+        isVip = false;
+        console.log(`⏱️ [CREATOR COMPLETE] Probed duration ${verifiedDuration.toFixed(1)}s <= 90s for managed creator @${creator.username}. Demoted to public.`);
+      }
+    }
+
+    if (isVip) {
+      try {
+        assertVipPublishAllowed(creator);
+      } catch (vipErr) {
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "vip_not_allowed");
+        throw vipErr;
+      }
+      if (!isManagedCreator && !cleanR2Key.startsWith("premium/")) {
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "vip_key_mismatch");
+        return res.status(403).json({ error: "VIP video must be uploaded using a VIP presigned URL." });
+      }
+    }
+
+    // 5. Verify uploaded thumbnail image signature (or regenerate cleanly server-side from the verified video)
     const resolvedThumbKey = `thumbs/internal_${cleanInternalId}.jpg`;
+    let thumbValid = false;
     try {
-      await ensureVideoThumbnailInR2(cleanR2Key, resolvedThumbKey);
-    } catch (thumbErr) {
-      console.warn("[CREATOR COMPLETE] Server thumbnail check warning:", thumbErr.message);
+      const thumbCheck = await verifyR2MediaPayload(resolvedThumbKey, {
+        expectedKind: "image",
+        minBytes: 256,
+        maxBytes: MAX_THUMB_BYTES,
+        probeVideo: false
+      });
+      if (thumbCheck.ok) {
+        thumbValid = true;
+      } else if (thumbCheck.reason !== "missing") {
+        // Fake/malicious payload placed in thumbnail slot -> purge immediately and generate clean JPEG server-side
+        await deleteR2ObjectByUrlOrKey(resolvedThumbKey).catch(() => {});
+      }
+    } catch (_) {}
+    if (!thumbValid) {
+      try {
+        await ensureVideoThumbnailInR2(cleanR2Key, resolvedThumbKey);
+      } catch (thumbErr) {
+        console.warn("[CREATOR COMPLETE] Server thumbnail check warning:", thumbErr.message);
+      }
     }
 
     // Ensure creator exists in users table
@@ -1689,26 +2170,56 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     }
     const savedCloudflareId = `r2:${cleanR2Key}`;
 
-    // Insert video record into database (flagged as is_community = TRUE for web creators)
-    const insertRes = await pool.query(
-      `INSERT INTO videos (
-         chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
-       RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
-      [
-        "internal",
-        cleanInternalId,
-        "none",
-        creator.id,
-        safeCategory,
-        sanitizedCaption,
-        savedCloudflareId,
-        clientDuration > 0 ? Math.round(clientDuration * 10) / 10 : null
-      ]
-    );
+    // 6. Atomic transactional commit with per-user advisory lock (eliminates parallel-tab quota race & double-claim)
+    const client = await pool.connect();
+    let newVideo;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(721001, $1::int)", [Number(creator.id)]);
+      await checkCreatorUploadQuota(userId, creator, client);
 
-    const newVideo = insertRes.rows[0];
+      const claimRes = await client.query(
+        `UPDATE media_upload_sessions
+         SET status = 'completed', actual_bytes = $1, completed_at = NOW(), updated_at = NOW()
+         WHERE id = $2 AND status = 'pending'
+         RETURNING id`,
+        [mediaCheck.contentLength, sessionRow.id]
+      );
+      if (claimRes.rows.length === 0) {
+        const conflictErr = new Error("This upload has already been registered.");
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+      }
+
+      const insertRes = await client.query(
+        `INSERT INTO videos (
+           chat_id, message_id, file_id, uploader_id, category, caption, cloudflare_id, status, is_community, duration, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', TRUE, $8, NOW())
+         RETURNING id, chat_id, message_id, uploader_id, category, caption, cloudflare_id, is_community, duration, created_at, views, likes_count, comments_count`,
+        [
+          "internal",
+          cleanInternalId,
+          "none",
+          creator.id,
+          safeCategory,
+          sanitizedCaption,
+          savedCloudflareId,
+          verifiedDuration > 0 ? Math.round(verifiedDuration * 10) / 10 : null
+        ]
+      );
+      newVideo = insertRes.rows[0];
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (txErr.statusCode === 429) {
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, resolvedThumbKey, "quota_exceeded_at_commit");
+      }
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
     queueBackgroundPrewatermark(newVideo);
     normalizeVideoCodecForWebInR2({
       db: pool,
@@ -1741,7 +2252,12 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
         message_id: newVideo.message_id,
         uploader_id: newVideo.uploader_id,
         uploader_name: creator.display_name || creator.username,
+        uploader_handle: creator.username,
+        avatar_url: creator.avatar_url || null,
+        is_verified: Boolean(creator.is_verified),
+        subscription_price: Number(creator.subscription_price || 0),
         category: newVideo.category,
+        is_premium: Boolean(isVip),
         is_community: true,
         caption: newVideo.caption,
         duration: newVideo.duration ? Number(newVideo.duration) : null,
@@ -1758,7 +2274,10 @@ router.post("/complete-upload", authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error("[CREATOR COMPLETE ERROR]", err);
-    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to complete video registration" });
+    return res.status(err.statusCode || 500).json({
+      error: err.message || "Failed to complete video registration",
+      ...(err.retryAfterSec ? { retry_after_sec: err.retryAfterSec } : {})
+    });
   }
 });
 
@@ -1968,10 +2487,10 @@ async function queryCreatorTabVideos({
 /* =======================================================
    2E. WEB CREATOR 24H STORIES (UPLOAD, PUBLISH, MANAGE, VIEWERS, DELETE)
 ======================================================= */
-router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, async (req, res) => {
+router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, uploadPresignLimiter, async (req, res) => {
   try {
     const creator = await resolveStoryCreatorAndQuota(req.user.id);
-    const { filename, filetype, media_type } = req.body || {};
+    const { filename, filetype, media_type, fileSize, thumbSize } = req.body || {};
 
     const cleanMime = String(filetype || "").toLowerCase().trim();
     const ext = path.extname(filename || "").toLowerCase().replace(".", "");
@@ -1979,6 +2498,38 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, a
       media_type === "image" || cleanMime.startsWith("image/") || ALLOWED_IMAGE_EXTENSIONS.includes(ext)
         ? "image"
         : "video";
+
+    const minAllowed = inferredType === "image" ? MIN_IMAGE_BYTES : MIN_VIDEO_BYTES;
+    const maxAllowed = inferredType === "image" ? MAX_STORY_IMAGE_BYTES : MAX_STORY_VIDEO_BYTES;
+
+    let signedFileSize = null;
+    if (fileSize !== undefined && fileSize !== null && fileSize !== "") {
+      const parsedSize = Number(fileSize);
+      if (!Number.isFinite(parsedSize) || parsedSize < minAllowed) {
+        return res.status(400).json({ error: "Selected story file is too small or corrupted." });
+      }
+      if (parsedSize > maxAllowed) {
+        return res.status(400).json({
+          error: inferredType === "image"
+            ? "Story photo exceeds the 15MB limit."
+            : "Story video exceeds the 100MB limit."
+        });
+      }
+      signedFileSize = Math.floor(parsedSize);
+    }
+
+    let signedThumbSize = null;
+    if (inferredType === "video" && thumbSize !== undefined && thumbSize !== null && thumbSize !== "") {
+      const parsedThumb = Number(thumbSize);
+      if (Number.isFinite(parsedThumb) && parsedThumb >= 256 && parsedThumb <= MAX_THUMB_BYTES) {
+        signedThumbSize = Math.floor(parsedThumb);
+      }
+    }
+
+    await checkUploadSessionBudget(req.user.id, creator, {
+      kind: "story",
+      requestedBytes: signedFileSize || (inferredType === "image" ? 5 * 1024 * 1024 : 25 * 1024 * 1024)
+    });
 
     if (inferredType === "image") {
       if (!ext || !ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
@@ -2004,20 +2555,42 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, a
       username: creator.username,
       originalName: filename || (inferredType === "image" ? "story.jpg" : "story.mp4"),
       mediaType: inferredType,
-      mimeType: cleanMime
+      mimeType: cleanMime,
+      fileSize: signedFileSize,
+      thumbSize: signedThumbSize,
+      expiresInSeconds: 900
     });
+
+    await pool.query(
+      `INSERT INTO media_upload_sessions (
+         internal_id, user_id, kind, media_type, category, is_vip, r2_key, thumb_key,
+         expected_bytes, expected_mime, status, client_ip, expires_at
+       ) VALUES ($1, $2, 'story', $3, 'story', FALSE, $4, $5, $6, $7, 'pending', $8, $9)`,
+      [
+        presigned.internalId,
+        creator.id,
+        inferredType,
+        presigned.r2Key,
+        presigned.thumbKey || null,
+        signedFileSize || 0,
+        presigned.mimeType,
+        req.ip || null,
+        presigned.expiresAt
+      ]
+    );
 
     return res.json({ success: true, ...presigned });
   } catch (err) {
     console.error("[STORY PRESIGNED ERROR]", err);
     return res.status(err.statusCode || 500).json({
       error: err.message || "Failed to initialize story upload",
-      ...(err.requires_creator ? { requires_creator: true } : {})
+      ...(err.requires_creator ? { requires_creator: true } : {}),
+      ...(err.retryAfterSec ? { retry_after_sec: err.retryAfterSec } : {})
     });
   }
 });
 
-router.post("/stories", authenticateToken, requireEmailVerified, async (req, res) => {
+router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteLimiter, async (req, res) => {
   try {
     const creator = await resolveStoryCreatorAndQuota(req.user.id);
     const {
@@ -2050,30 +2623,61 @@ router.post("/stories", authenticateToken, requireEmailVerified, async (req, res
       return res.status(400).json({ error: "Story key mismatch." });
     }
 
+    // Verify bound upload session in PostgreSQL (prevents replay / fake keys / orphaned uploads)
+    const sessRes = await pool.query(
+      `SELECT id, user_id, kind, media_type, r2_key, thumb_key, status, expires_at
+       FROM media_upload_sessions
+       WHERE internal_id = $1
+       LIMIT 1`,
+      [cleanInternalId]
+    );
+    if (sessRes.rows.length === 0) {
+      return res.status(403).json({ error: "Story upload session not found or expired. Please share again." });
+    }
+    const sessionRow = sessRes.rows[0];
+    if (Number(sessionRow.user_id) !== Number(creator.id) && creator.role !== "admin") {
+      return res.status(403).json({ error: "Story upload session does not belong to your account." });
+    }
+    if (sessionRow.kind !== "story" || sessionRow.r2_key !== cleanR2Key) {
+      return res.status(400).json({ error: "Story session key mismatch." });
+    }
+    if (sessionRow.status === "completed") {
+      return res.status(409).json({ error: "This story has already been published." });
+    }
+    if (sessionRow.status !== "pending") {
+      return res.status(410).json({ error: "This story upload was cancelled or rejected. Please try again." });
+    }
+    if (new Date(sessionRow.expires_at).getTime() + 5 * 60 * 1000 < Date.now()) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "session_expired");
+      return res.status(410).json({ error: "Story upload session expired. Please upload again." });
+    }
+
     const r2Ext = path.extname(cleanR2Key).toLowerCase().replace(".", "");
     const normalizedMediaType = media_type === "image" || ALLOWED_IMAGE_EXTENSIONS.includes(r2Ext) ? "image" : "video";
     if (normalizedMediaType === "image" && !ALLOWED_IMAGE_EXTENSIONS.includes(r2Ext)) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "bad_image_ext");
       return res.status(400).json({ error: "Unsupported story image extension." });
     }
     if (normalizedMediaType === "video" && !ALLOWED_VIDEO_EXTENSIONS.includes(r2Ext)) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "bad_video_ext");
       return res.status(400).json({ error: "Unsupported story video extension." });
     }
 
-    const r2Check = await verifyR2ObjectExists(cleanR2Key);
-    if (!r2Check.exists) {
-      return res.status(400).json({ error: "Uploaded story file could not be verified in cloud storage." });
-    }
-    const minBytes = normalizedMediaType === "image" ? 512 : 1024;
-    const maxBytes = normalizedMediaType === "image" ? 15 * 1024 * 1024 : 100 * 1024 * 1024;
-    if (r2Check.contentLength < minBytes) {
-      return res.status(400).json({ error: "Uploaded story file is empty or corrupted." });
-    }
-    if (r2Check.contentLength > maxBytes) {
-      return res.status(400).json({
-        error: normalizedMediaType === "image"
-          ? "Story image exceeds 15MB limit."
-          : "Story video exceeds 100MB limit."
-      });
+    const minBytes = normalizedMediaType === "image" ? MIN_IMAGE_BYTES : MIN_VIDEO_BYTES;
+    const maxBytes = normalizedMediaType === "image" ? MAX_STORY_IMAGE_BYTES : MAX_STORY_VIDEO_BYTES;
+
+    // Deep server-side verification: HeadObject + magic bytes + (for video) real ffprobe stream & 1s–90s duration cap!
+    const mediaCheck = await verifyR2MediaPayload(cleanR2Key, {
+      expectedKind: normalizedMediaType,
+      minBytes,
+      maxBytes,
+      minDuration: 1,
+      maxDuration: 90,
+      probeVideo: normalizedMediaType === "video"
+    });
+    if (!mediaCheck.ok) {
+      await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, mediaCheck.reason);
+      return res.status(mediaCheck.statusCode || 400).json({ error: mediaCheck.error });
     }
 
     const finalMediaUrl = `${R2_PUBLIC_DOMAIN}/${cleanR2Key}`;
@@ -2086,17 +2690,35 @@ router.post("/stories", authenticateToken, requireEmailVerified, async (req, res
     }
 
     let finalThumbUrl = normalizedMediaType === "image" ? finalMediaUrl : null;
-    if (normalizedMediaType === "video" && thumbKey) {
-      const cleanThumbKey = String(thumbKey).trim().replace(/^\/+/, "");
-      if (cleanThumbKey === `thumbs/story_${cleanInternalId}.jpg`) {
-        const thumbCheck = await verifyR2ObjectExists(cleanThumbKey);
-        if (thumbCheck.exists && thumbCheck.contentLength > 0) {
+    const expectedStoryThumbKey = `thumbs/story_${cleanInternalId}.jpg`;
+    if (normalizedMediaType === "video") {
+      let validClientThumb = false;
+      const cleanThumbKey = thumbKey ? String(thumbKey).trim().replace(/^\/+/, "") : expectedStoryThumbKey;
+      if (cleanThumbKey === expectedStoryThumbKey) {
+        const thumbCheck = await verifyR2MediaPayload(cleanThumbKey, {
+          expectedKind: "image",
+          minBytes: 256,
+          maxBytes: MAX_THUMB_BYTES,
+          probeVideo: false
+        }).catch(() => ({ ok: false, reason: "missing" }));
+        if (thumbCheck.ok) {
+          validClientThumb = true;
           finalThumbUrl = `${R2_PUBLIC_DOMAIN}/${cleanThumbKey}`;
+        } else if (thumbCheck.reason !== "missing") {
+          await deleteR2ObjectByUrlOrKey(cleanThumbKey).catch(() => {});
         }
+      }
+      if (!validClientThumb) {
+        try {
+          const genThumb = await ensureVideoThumbnailInR2(cleanR2Key, expectedStoryThumbKey);
+          if (genThumb) finalThumbUrl = `${R2_PUBLIC_DOMAIN}/${expectedStoryThumbKey}`;
+        } catch (_) {}
       }
     }
 
-    const rawDuration = Number(duration || 0);
+    const rawDuration = normalizedMediaType === "video" && Number(mediaCheck.duration || 0) > 0
+      ? Number(mediaCheck.duration)
+      : Number(duration || 0);
     const safeDuration = normalizedMediaType === "image"
       ? (rawDuration >= 3 && rawDuration <= 15 ? Math.round(rawDuration * 10) / 10 : 6.0)
       : (rawDuration >= 1 && rawDuration <= 90 ? Math.round(rawDuration * 10) / 10 : 15.0);
@@ -2109,70 +2731,128 @@ router.post("/stories", authenticateToken, requireEmailVerified, async (req, res
       safeSoundTitle = normalizedMediaType === "image" ? "Photo Story" : "Original Sound";
     }
 
-    await pool.query(
-      `UPDATE creator_stories SET is_active = FALSE, is_archived = TRUE WHERE LOWER(username) = LOWER($1) AND expires_at <= NOW()`,
-      [creator.username]
-    );
+    // Atomic transactional commit with per-user advisory lock (stops parallel story-spam races)
+    const client = await pool.connect();
+    let insertedStoryRow;
+    let updatedHighlight = null;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(721002, $1::int)", [Number(creator.id)]);
+      await resolveStoryCreatorAndQuota(req.user.id, client);
 
-    const insertRes = await pool.query(
-      `INSERT INTO creator_stories (
-         creator_id, username, video_url, thumbnail_url, media_type, caption, duration, sound_title, expires_at, is_active, is_archived
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + INTERVAL '24 hours', TRUE, TRUE)
-       RETURNING *`,
-      [
-        creator.id,
-        creator.username,
-        finalMediaUrl,
-        finalThumbUrl,
-        normalizedMediaType,
-        safeCaption,
-        safeDuration,
-        safeSoundTitle
-      ]
-    );
+      const claimRes = await client.query(
+        `UPDATE media_upload_sessions
+         SET status = 'completed', actual_bytes = $1, completed_at = NOW(), updated_at = NOW()
+         WHERE id = $2 AND status = 'pending'
+         RETURNING id`,
+        [mediaCheck.contentLength, sessionRow.id]
+      );
+      if (claimRes.rows.length === 0) {
+        const conflictErr = new Error("This story has already been published.");
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+      }
+
+      await client.query(
+        `UPDATE creator_stories SET is_active = FALSE, is_archived = TRUE WHERE LOWER(username) = LOWER($1) AND expires_at <= NOW()`,
+        [creator.username]
+      );
+
+      const insertRes = await client.query(
+        `INSERT INTO creator_stories (
+           creator_id, username, video_url, thumbnail_url, media_type, caption, duration, sound_title, expires_at, is_active, is_archived
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + INTERVAL '24 hours', TRUE, TRUE)
+         RETURNING *`,
+        [
+          creator.id,
+          creator.username,
+          finalMediaUrl,
+          finalThumbUrl,
+          normalizedMediaType,
+          safeCaption,
+          safeDuration,
+          safeSoundTitle
+        ]
+      );
+      insertedStoryRow = insertRes.rows[0];
+
+      const createdStoryMapped = mapStoryRow({
+        ...insertedStoryRow,
+        display_name: creator.display_name || creator.username,
+        avatar_url: creator.avatar_url
+      });
+
+      if (highlight_id && !isNaN(Number(highlight_id))) {
+        const hlRes = await client.query(
+          `SELECT * FROM creator_story_highlights WHERE id = $1 AND LOWER(username) = LOWER($2) AND is_active = TRUE`,
+          [Number(highlight_id), creator.username]
+        );
+        if (hlRes.rows.length > 0) {
+          const hl = hlRes.rows[0];
+          const nextIds = [...(hl.story_ids || [])];
+          if (!nextIds.includes(createdStoryMapped.id) && nextIds.length < MAX_STORIES_PER_HIGHLIGHT) {
+            nextIds.push(createdStoryMapped.id);
+          }
+          const upRes = await client.query(
+            `UPDATE creator_story_highlights
+             SET story_ids = $1, cover_url = COALESCE(NULLIF(cover_url, ''), $2), updated_at = NOW()
+             WHERE id = $3
+             RETURNING *`,
+            [nextIds, finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png", hl.id]
+          );
+          const hlStoriesRes = await client.query(
+            `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
+             FROM creator_stories WHERE id = ANY($1::INT[]) ORDER BY created_at ASC`,
+            [upRes.rows[0].story_ids]
+          );
+          const hlStories = hlStoriesRes.rows.map((st) => mapStoryRow(st));
+          updatedHighlight = { ...upRes.rows[0], stories: hlStories, story_count: hlStories.length };
+        }
+      } else if (new_highlight_title && String(new_highlight_title).trim()) {
+        const hlCountRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt FROM creator_story_highlights WHERE LOWER(username) = LOWER($1) AND is_active = TRUE`,
+          [creator.username]
+        );
+        if (Number(hlCountRes.rows[0]?.cnt || 0) < MAX_MANUAL_HIGHLIGHTS_PER_CREATOR || creator.role === "admin") {
+          const cleanHlTitle = String(new_highlight_title).trim().slice(0, 60);
+          const cover = finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png";
+          const newHlRes = await client.query(
+            `INSERT INTO creator_story_highlights (
+               creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, TRUE, NOW(), NOW())
+             RETURNING *`,
+            [creator.id, creator.username, cleanHlTitle, cover, [createdStoryMapped.id]]
+          );
+          updatedHighlight = { ...newHlRes.rows[0], stories: [createdStoryMapped], story_count: 1 };
+        }
+      }
+
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (txErr.statusCode === 429) {
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, expectedStoryThumbKey, "quota_exceeded_at_commit");
+      }
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
     const createdStory = mapStoryRow({
-      ...insertRes.rows[0],
+      ...insertedStoryRow,
       display_name: creator.display_name || creator.username,
       avatar_url: creator.avatar_url
     });
 
-    let updatedHighlight = null;
-    if (highlight_id && !isNaN(Number(highlight_id))) {
-      const hlRes = await pool.query(
-        `SELECT * FROM creator_story_highlights WHERE id = $1 AND LOWER(username) = LOWER($2) AND is_active = TRUE`,
-        [Number(highlight_id), creator.username]
-      );
-      if (hlRes.rows.length > 0) {
-        const hl = hlRes.rows[0];
-        const nextIds = [...(hl.story_ids || [])];
-        if (!nextIds.includes(createdStory.id)) nextIds.push(createdStory.id);
-        const upRes = await pool.query(
-          `UPDATE creator_story_highlights
-           SET story_ids = $1, cover_url = COALESCE(NULLIF(cover_url, ''), $2), updated_at = NOW()
-           WHERE id = $3
-           RETURNING *`,
-          [nextIds, finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png", hl.id]
-        );
-        const hlStoriesRes = await pool.query(
-          `SELECT id, creator_id, username, video_url, thumbnail_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
-           FROM creator_stories WHERE id = ANY($1::INT[]) ORDER BY created_at ASC`,
-          [upRes.rows[0].story_ids]
-        );
-        const hlStories = hlStoriesRes.rows.map((st) => mapStoryRow(st));
-        updatedHighlight = { ...upRes.rows[0], stories: hlStories, story_count: hlStories.length };
-      }
-    } else if (new_highlight_title && String(new_highlight_title).trim()) {
-      const cleanHlTitle = String(new_highlight_title).trim().slice(0, 100);
-      const cover = finalThumbUrl || creator.avatar_url || "/assets/default-avatar.png";
-      const newHlRes = await pool.query(
-        `INSERT INTO creator_story_highlights (
-           creator_id, username, title, cover_url, story_ids, is_active, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, TRUE, NOW(), NOW())
-         RETURNING *`,
-        [creator.id, creator.username, cleanHlTitle, cover, [createdStory.id]]
-      );
-      updatedHighlight = { ...newHlRes.rows[0], stories: [createdStory], story_count: 1 };
+    if (normalizedMediaType === "video") {
+      normalizeVideoCodecForWebInR2({
+        db: pool,
+        storyId: createdStory.id,
+        r2VideoKey: cleanR2Key,
+        thumbKey: expectedStoryThumbKey,
+      }).catch((normErr) => {
+        console.warn(`[STORY CODEC NORMALIZE] Non-fatal warning for ${cleanInternalId}:`, normErr.message);
+      });
     }
 
     invalidateActiveStoriesCache();
@@ -2186,7 +2866,8 @@ router.post("/stories", authenticateToken, requireEmailVerified, async (req, res
     console.error("[CREATE WEB STORY ERROR]", err);
     return res.status(err.statusCode || 500).json({
       error: err.message || "Failed to publish story",
-      ...(err.requires_creator ? { requires_creator: true } : {})
+      ...(err.requires_creator ? { requires_creator: true } : {}),
+      ...(err.retryAfterSec ? { retry_after_sec: err.retryAfterSec } : {})
     });
   }
 });
@@ -3411,7 +4092,7 @@ router.get("/:username/stories/archive", authenticateOwnerOrApiKey, async (req, 
    POST /api/creator/:username/highlights
    (Allows creator to curate multiple stories into a highlight reel)
 ======================================================= */
-router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res) => {
+router.post("/:username/highlights", authenticateOwnerOrApiKey, highlightMutateLimiter, async (req, res) => {
   const { username } = req.params;
   const { title, cover_url, story_ids } = req.body;
 
@@ -3422,6 +4103,7 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
   try {
     let isOwner = false;
     let userId = null;
+    let isAdminUser = Boolean(req.isApiKey);
 
     if (req.isApiKey) {
       isOwner = true;
@@ -3429,15 +4111,19 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
       if (uRes.rows.length > 0) userId = uRes.rows[0].id;
     } else {
       const userRes = await pool.query(
-        `SELECT id, username, role FROM app_users WHERE id = $1`,
+        `SELECT id, username, role, COALESCE(email_verified, FALSE) AS email_verified, COALESCE(is_banned, FALSE) AS is_banned
+         FROM app_users WHERE id = $1`,
         [req.user.id]
       );
       if (userRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
 
       const currentUser = userRes.rows[0];
-      isOwner = 
-        currentUser.role === "admin" ||
-        currentUser.username.toLowerCase() === username.toLowerCase();
+      if (currentUser.is_banned) return res.status(403).json({ error: "Account is suspended." });
+      if (!currentUser.email_verified && currentUser.role !== "admin") {
+        return res.status(403).json({ error: "Please verify your email address first.", requires_email_verification: true });
+      }
+      isAdminUser = currentUser.role === "admin";
+      isOwner = isAdminUser || currentUser.username.toLowerCase() === username.toLowerCase();
       userId = currentUser.id;
     }
 
@@ -3445,8 +4131,23 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
       return res.status(403).json({ error: "Only the profile owner can create highlights" });
     }
 
-    const cleanTitle = (title ? String(title).trim().slice(0, 100) : "Highlights") || "Highlights";
-    const intStoryIds = story_ids.map(Number).filter(n => !isNaN(n) && n > 0);
+    if (!isAdminUser) {
+      const countRes = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM creator_story_highlights WHERE LOWER(username) = LOWER($1) AND is_active = TRUE`,
+        [username]
+      );
+      if (Number(countRes.rows[0]?.cnt || 0) >= MAX_MANUAL_HIGHLIGHTS_PER_CREATOR) {
+        return res.status(429).json({
+          error: `Maximum of ${MAX_MANUAL_HIGHLIGHTS_PER_CREATOR} active highlights reached. Edit or delete an existing highlight.`
+        });
+      }
+    }
+
+    const cleanTitle = (title ? String(title).trim().slice(0, 60) : "Highlights") || "Highlights";
+    const intStoryIds = story_ids
+      .map(Number)
+      .filter((n) => !isNaN(n) && n > 0)
+      .slice(0, MAX_STORIES_PER_HIGHLIGHT);
 
     const sRes = await pool.query(
       `SELECT id, creator_id, username, thumbnail_url, video_url, COALESCE(media_type, 'video') AS media_type, caption, duration, sound_title, created_at, expires_at, is_active
@@ -3461,10 +4162,13 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
     }
 
     const validSet = new Set(sRes.rows.map((r) => r.id));
-    const orderedValidIds = intStoryIds.filter((sid, idx) => validSet.has(sid) && intStoryIds.indexOf(sid) === idx);
+    const orderedValidIds = intStoryIds
+      .filter((sid, idx) => validSet.has(sid) && intStoryIds.indexOf(sid) === idx)
+      .slice(0, MAX_STORIES_PER_HIGHLIGHT);
     const storyById = new Map(sRes.rows.map((r) => [r.id, mapStoryRow(r)]));
     const orderedStories = orderedValidIds.map((sid) => storyById.get(sid)).filter(Boolean);
-    const firstCover = cover_url || orderedStories[0]?.thumbnail_url || "/assets/default-avatar.png";
+    const safeCoverInput = isSafeInternalCoverUrl(cover_url) ? String(cover_url).trim() : null;
+    const firstCover = safeCoverInput || orderedStories[0]?.thumbnail_url || "/assets/default-avatar.png";
 
     const insertRes = await pool.query(
       `INSERT INTO creator_story_highlights (
@@ -3493,7 +4197,7 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, async (req, res)
    3.10. UPDATE STORY HIGHLIGHT (Append stories, touch updated_at to push to front)
    PATCH /api/creator/:username/highlights/:id
 ======================================================= */
-router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req, res) => {
+router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, highlightMutateLimiter, async (req, res) => {
   const { username, id } = req.params;
   const { story_id, story_ids, title, cover_url } = req.body;
 
@@ -3506,9 +4210,17 @@ router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req,
       const uRes = await pool.query(`SELECT id FROM app_users WHERE LOWER(username) = LOWER($1)`, [username]);
       if (uRes.rows.length > 0) creatorId = uRes.rows[0].id;
     } else {
-      const userRes = await pool.query(`SELECT id, username, role FROM app_users WHERE id = $1`, [req.user.id]);
+      const userRes = await pool.query(
+        `SELECT id, username, role, COALESCE(email_verified, FALSE) AS email_verified, COALESCE(is_banned, FALSE) AS is_banned
+         FROM app_users WHERE id = $1`,
+        [req.user.id]
+      );
       if (userRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
       const currentUser = userRes.rows[0];
+      if (currentUser.is_banned) return res.status(403).json({ error: "Account is suspended." });
+      if (!currentUser.email_verified && currentUser.role !== "admin") {
+        return res.status(403).json({ error: "Please verify your email address first.", requires_email_verification: true });
+      }
       isOwner = currentUser.role === "admin" || currentUser.username.toLowerCase() === username.toLowerCase();
       creatorId = currentUser.id;
     }
@@ -3565,10 +4277,12 @@ router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req,
       }
     }
 
-    const newTitle = title !== undefined && String(title).trim() ? String(title).trim().slice(0, 100) : currentHl.title;
-    const newCover = cover_url || currentHl.cover_url;
+    const cappedStoryIds = updatedStoryIds.slice(0, MAX_STORIES_PER_HIGHLIGHT);
+    const newTitle = title !== undefined && String(title).trim() ? String(title).trim().slice(0, 60) : currentHl.title;
+    const safeCoverInput = isSafeInternalCoverUrl(cover_url) ? String(cover_url).trim() : null;
+    const newCover = safeCoverInput || currentHl.cover_url;
 
-    if (updatedStoryIds.length === 0) {
+    if (cappedStoryIds.length === 0) {
       return res.status(400).json({ error: "A highlight must keep at least one story (or delete the highlight)." });
     }
 
@@ -3578,7 +4292,7 @@ router.patch("/:username/highlights/:id", authenticateOwnerOrApiKey, async (req,
        SET story_ids = $1, title = $2, cover_url = $3, updated_at = NOW()
        WHERE id = $4 AND LOWER(username) = LOWER($5)
        RETURNING *`,
-      [updatedStoryIds, newTitle, newCover, id, username]
+      [cappedStoryIds, newTitle, newCover, id, username]
     );
 
     const updated = updateRes.rows[0];

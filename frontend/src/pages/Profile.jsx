@@ -593,18 +593,39 @@ export default function Profile({
     }
   }, [user?.is_creator, user?.username, activeTab, hasLoadedPremiumOnce, creatorPremiumLoading, fetchCreatorPremiumPosts]);
 
-  const handleUploadSuccess = (newVideo) => {
-    if (!newVideo) return;
-    setCreatorPosts(prev => [newVideo, ...prev]);
+  const handleUploadSuccess = useCallback((newVideo) => {
+    if (!newVideo?.message_id) return;
+    let added = false;
+    setCreatorPosts((prev) => {
+      if (prev.some((v) => String(v.message_id) === String(newVideo.message_id))) return prev;
+      added = true;
+      return [newVideo, ...prev];
+    });
     const isVip = String(newVideo.category || "").toLowerCase().trim() === "premium" || Boolean(newVideo.is_premium);
     if (isVip) {
-      setCreatorPremiumPosts(prev => [newVideo, ...prev]);
+      setCreatorPremiumPosts((prev) => {
+        if (prev.some((v) => String(v.message_id) === String(newVideo.message_id))) return prev;
+        return [newVideo, ...prev];
+      });
     }
-    setCreatorStats(prev => ({
-      ...prev,
-      posts: (prev.posts || 0) + 1
-    }));
-  };
+    if (added) {
+      setCreatorStats((prev) => ({
+        ...prev,
+        posts: (prev.posts || 0) + 1
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    const onCreatorPostCreated = (ev) => {
+      const newVideo = ev?.detail?.video;
+      if (!newVideo?.message_id) return;
+      if (user?.id && Number(newVideo.uploader_id) !== Number(user.id)) return;
+      handleUploadSuccess(newVideo);
+    };
+    window.addEventListener("creatorPostCreated", onCreatorPostCreated);
+    return () => window.removeEventListener("creatorPostCreated", onCreatorPostCreated);
+  }, [user?.id, handleUploadSuccess]);
 
   let rawVideosToDisplay = [];
   let loading = false;

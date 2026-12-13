@@ -5,25 +5,33 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
-  CheckCircle2,
   AlertCircle,
   Music,
   Sparkles,
   Plus,
-  ShieldCheck
+  ShieldCheck,
+  Volume2,
+  VolumeOff,
+  Clock
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showToast, promptEmailVerification, openFeedbackSheet } from "../utils/toast";
-import { reportClientIssue } from "../utils/behaviorTracker";
+import { promptEmailVerification, openFeedbackSheet } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { getNextOverlayZIndex } from "../utils/zIndex";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
-import { captureVideoThumbnail } from "../utils/videoThumbnail";
+import { captureVideoThumbnail, compressStoryImage } from "../utils/videoThumbnail";
+import { startStoryUpload } from "../utils/uploadManager";
 
 const ALLOWED_VIDEO_EXTS = [".mp4", ".mov", ".webm", ".m4v", ".mkv"];
 const ALLOWED_IMAGE_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
+
+function formatSizeShort(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export default function StoryComposerModal({
   isOpen,
@@ -45,6 +53,8 @@ export default function StoryComposerModal({
   const [previewUrl, setPreviewUrl] = useState(null);
   const [thumbBlob, setThumbBlob] = useState(null);
   const [durationSec, setDurationSec] = useState(6);
+  const [wasPhotoCompressed, setWasPhotoCompressed] = useState(false);
+  const [previewMuted, setPreviewMuted] = useState(true);
 
   const [caption, setCaption] = useState("");
   const [soundTitle, setSoundTitle] = useState("");
@@ -55,18 +65,31 @@ export default function StoryComposerModal({
 
   const [pickerMediaType, setPickerMediaType] = useState(null); // null | "video" | "image"
   const [isDragOver, setIsDragOver] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState("idle"); // "idle" | "uploading" | "processing" | "success" | "error"
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
-  const activeXhrRef = useRef(null);
+  const [quotaInfo, setQuotaInfo] = useState(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
+
   const previewUrlRef = useRef(null);
+  const previewVideoRef = useRef(null);
+  const thumbCapturePromiseRef = useRef(null);
+  const desktopVideoInputRef = useRef(null);
+  const desktopImageInputRef = useRef(null);
 
   useEffect(() => {
     const onResize = () => setIsDesktop(window.innerWidth > 768);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const t = setInterval(() => {
+      setCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [cooldownSec > 0]);
 
   const isCreatorAllowed = Boolean(
     user?.role === "admin" ||
@@ -79,8 +102,7 @@ export default function StoryComposerModal({
     if (isOpen) {
       setModalZIndex(getNextOverlayZIndex());
       setErrorMessage("");
-      setUploadStatus("idle");
-      setUploadProgress(0);
+      setIsPreparing(false);
       if (initialHighlightId) {
         setPinMode("existing");
         setSelectedHighlightId(Number(initialHighlightId));
@@ -90,9 +112,8 @@ export default function StoryComposerModal({
       }
       setNewHighlightTitle("");
 
-      // Fetch creator's existing manual highlights for one-tap pinning
+      const token = localStorage.getItem("token");
       if (user?.username && isCreatorAllowed) {
-        const token = localStorage.getItem("token");
         fetch(`${APP_CONFIG.apiUrl}/api/creator/${encodeURIComponent(user.username)}/highlights`, {
           headers: token ? { Authorization: `Bearer ${token}` } : {}
         })
@@ -104,22 +125,33 @@ export default function StoryComposerModal({
           })
           .catch(() => {});
       }
-    } else {
-      if (activeXhrRef.current) {
-        activeXhrRef.current.abort();
-        activeXhrRef.current = null;
+      if (token) {
+        fetch(`${APP_CONFIG.apiUrl}/api/creator/upload-quota`, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.success) {
+              setQuotaInfo(data);
+              setCooldownSec(Number(data.story?.cooldown_remaining_sec || 0));
+            }
+          })
+          .catch(() => {});
       }
+    } else {
       if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
+        try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
         previewUrlRef.current = null;
       }
+      thumbCapturePromiseRef.current = null;
       setMediaFile(null);
       setPreviewUrl(null);
       setThumbBlob(null);
+      setWasPhotoCompressed(false);
+      setPreviewMuted(true);
       setCaption("");
       setSoundTitle("");
-      setUploadProgress(0);
-      setUploadStatus("idle");
+      setIsPreparing(false);
       setErrorMessage("");
       setPickerMediaType(null);
     }
@@ -128,22 +160,23 @@ export default function StoryComposerModal({
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
+        try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
       }
     };
   }, []);
 
   const setNewPreviewUrl = (url) => {
     if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current);
+      try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
     }
     previewUrlRef.current = url;
     setPreviewUrl(url);
   };
 
-  const handleFileSelect = (file) => {
+  const handleFileSelect = async (file) => {
     if (!file) return;
     setErrorMessage("");
+    setWasPhotoCompressed(false);
 
     const ext = file.name && file.name.includes(".")
       ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase()
@@ -162,22 +195,38 @@ export default function StoryComposerModal({
         setErrorMessage("Unsupported photo format. Use JPG, PNG, or WebP.");
         return;
       }
+      if (file.size < 512) {
+        setErrorMessage("This photo appears empty or corrupted.");
+        return;
+      }
       if (file.size > 15 * 1024 * 1024) {
         setErrorMessage("Story photos must be 15MB or smaller.");
         return;
       }
+      // Show preview immediately, then transparently optimize oversized phone photos to crisp 1080x1920 JPEG
       setMediaType("image");
       setDurationSec(6);
       setThumbBlob(null);
+      thumbCapturePromiseRef.current = null;
       setMediaFile(file);
       if (!soundTitle) setSoundTitle("Photo Story");
       setNewPreviewUrl(URL.createObjectURL(file));
+
+      const optimized = await compressStoryImage(file, { maxWidth: 1080, maxHeight: 1920, quality: 0.86 });
+      if (optimized && optimized !== file && optimized.size < file.size) {
+        setMediaFile(optimized);
+        setWasPhotoCompressed(true);
+      }
       return;
     }
 
     // Video story checks
     if (ext && !ALLOWED_VIDEO_EXTS.includes(ext)) {
       setErrorMessage("Unsupported video format. Use MP4, MOV, WebM, M4V, or MKV.");
+      return;
+    }
+    if (file.size < 1024) {
+      setErrorMessage("This video file appears empty or corrupted.");
       return;
     }
     if (file.size > 100 * 1024 * 1024) {
@@ -193,14 +242,14 @@ export default function StoryComposerModal({
     tempVideo.src = probeUrl;
 
     const timer = setTimeout(() => {
-      URL.revokeObjectURL(probeUrl);
-    }, 5000);
+      try { URL.revokeObjectURL(probeUrl); } catch (_) {}
+    }, 5500);
 
     tempVideo.onloadedmetadata = () => {
       clearTimeout(timer);
-      URL.revokeObjectURL(probeUrl);
-
       const dur = tempVideo.duration;
+      try { URL.revokeObjectURL(probeUrl); } catch (_) {}
+
       if (!dur || Number.isNaN(dur) || dur < 1) {
         setErrorMessage("Story video must be at least 1 second long.");
         return;
@@ -214,30 +263,30 @@ export default function StoryComposerModal({
       setDurationSec(Math.round(dur * 10) / 10);
       setMediaFile(file);
       setThumbBlob(null);
+      setPreviewMuted(true);
       if (!soundTitle || soundTitle === "Photo Story") setSoundTitle("Original Sound");
-      captureVideoThumbnail(file, { maxDimension: 540 }).then((blob) => {
-        if (blob) setThumbBlob(blob);
-      });
+
+      thumbCapturePromiseRef.current = captureVideoThumbnail(file, { maxDimension: 540 })
+        .then((blob) => {
+          if (blob) setThumbBlob(blob);
+          return blob || null;
+        })
+        .catch(() => null);
+
       setNewPreviewUrl(URL.createObjectURL(file));
     };
 
     tempVideo.onerror = () => {
       clearTimeout(timer);
-      URL.revokeObjectURL(probeUrl);
+      try { URL.revokeObjectURL(probeUrl); } catch (_) {}
       setErrorMessage("Could not read video file. Please pick another clip.");
     };
   };
 
   const handlePublish = async () => {
-    if (!mediaFile || uploadStatus === "uploading" || uploadStatus === "processing") return;
+    if (!mediaFile || isPreparing) return;
     if (pinMode === "new" && !newHighlightTitle.trim()) {
       setErrorMessage("Enter a name for the new Highlight or choose 24h Story Only.");
-      return;
-    }
-
-    const token = localStorage.getItem("token");
-    if (!token) {
-      setErrorMessage("Please sign in to post a Story.");
       return;
     }
 
@@ -246,160 +295,68 @@ export default function StoryComposerModal({
       return;
     }
 
+    if (cooldownSec > 0) {
+      setErrorMessage(`Please wait ${cooldownSec}s before sharing another story.`);
+      return;
+    }
+
     setErrorMessage("");
-    setUploadStatus("uploading");
-    setUploadProgress(0);
+    setIsPreparing(true);
 
     try {
-      const preRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/presigned-url`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          filename: mediaFile.name,
-          filetype: mediaFile.type || (mediaType === "image" ? "image/jpeg" : "video/mp4"),
-          media_type: mediaType
-        })
+      await startStoryUpload({
+        file: mediaFile,
+        mediaType,
+        thumbBlob,
+        thumbCapturePromise: thumbCapturePromiseRef.current,
+        duration: durationSec,
+        soundTitle: soundTitle.trim(),
+        caption: caption.trim(),
+        pinMode,
+        selectedHighlightId,
+        newHighlightTitle: newHighlightTitle.trim(),
+        user,
+        onSuccess
       });
 
-      const preData = await preRes.json().catch(() => ({}));
-      if (!preRes.ok) {
-        if (preData.requires_email_verification) {
-          promptEmailVerification({ reason: "story", email: preData.email || user?.email || "" });
-        }
-        const preErr = new Error(preData.error || "Failed to initialize story upload.");
-        if (preRes.status >= 400 && preRes.status < 500) preErr.isUserValidation = true;
-        throw preErr;
-      }
-
-      const { internalId, r2Key, thumbKey, mediaUploadUrl, thumbUploadUrl, mimeType } = preData;
-
-      const xhr = new XMLHttpRequest();
-      activeXhrRef.current = xhr;
-
-      xhr.upload.addEventListener("progress", (ev) => {
-        if (ev.lengthComputable) {
-          const pct = Math.round((ev.loaded / ev.total) * 90);
-          setUploadProgress(pct);
-          if (pct >= 88) setUploadStatus("processing");
-        }
-      });
-
-      await new Promise((resolve, reject) => {
-        xhr.onload = () => {
-          activeXhrRef.current = null;
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error(`Cloud upload failed (HTTP ${xhr.status}).`));
-        };
-        xhr.onerror = () => {
-          activeXhrRef.current = null;
-          reject(new Error("Network error uploading story media."));
-        };
-        xhr.onabort = () => {
-          activeXhrRef.current = null;
-          const abortErr = new Error("Upload cancelled.");
-          abortErr.isUserValidation = true;
-          reject(abortErr);
-        };
-        xhr.open("PUT", mediaUploadUrl);
-        xhr.setRequestHeader("Content-Type", mimeType || mediaFile.type || "application/octet-stream");
-        xhr.send(mediaFile);
-      });
-
-      if (mediaType === "video" && thumbBlob && thumbUploadUrl) {
-        await fetch(thumbUploadUrl, {
-          method: "PUT",
-          headers: { "Content-Type": "image/jpeg" },
-          body: thumbBlob
-        }).catch(() => {});
-      }
-
-      setUploadProgress(96);
-      setUploadStatus("processing");
-
-      const completeRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          internalId,
-          r2Key,
-          thumbKey,
-          media_type: mediaType,
-          duration: durationSec,
-          sound_title: soundTitle.trim(),
-          caption: caption.trim(),
-          ...(pinMode === "existing" && selectedHighlightId ? { highlight_id: selectedHighlightId } : {}),
-          ...(pinMode === "new" && newHighlightTitle.trim() ? { new_highlight_title: newHighlightTitle.trim() } : {})
-        })
-      });
-
-      const completeData = await completeRes.json().catch(() => ({}));
-      if (!completeRes.ok) {
-        const compErr = new Error(completeData.error || "Could not publish story.");
-        if (completeRes.status >= 400 && completeRes.status < 500) compErr.isUserValidation = true;
-        throw compErr;
-      }
-
-      setUploadProgress(100);
-      setUploadStatus("success");
-
-      showToast(
-        completeData.highlight
-          ? `Story live & pinned to "${completeData.highlight.title}"!`
-          : "24h Story published!",
-        "success"
-      );
-
-      window.dispatchEvent(
-        new CustomEvent("storiesUpdated", {
-          detail: {
-            action: "created",
-            story: completeData.story,
-            username: user?.username
-          }
-        })
-      );
-      if (completeData.highlight) {
-        window.dispatchEvent(
-          new CustomEvent("highlightsUpdated", {
-            detail: {
-              action: "updated",
-              highlight: completeData.highlight,
-              username: user?.username
-            }
-          })
-        );
-      }
-
-      onSuccess?.(completeData);
-      setTimeout(() => {
-        handleSafeClose();
-      }, 950);
+      // Smooth Instagram handoff: close composer immediately while GlobalUploadBanner finishes sharing
+      setIsPreparing(false);
+      handleSafeClose();
     } catch (err) {
-      const errMsg = err.message || "Failed to publish story.";
-      if (!err?.isUserValidation) {
-        reportClientIssue("upload_error", {
-          component: "StoryComposerModal",
-          target_type: "story_upload",
-          message: errMsg,
-          dedupMs: 8000,
-          immediate: true
-        });
-      }
-      setErrorMessage(errMsg);
-      setUploadStatus("error");
+      setIsPreparing(false);
+      if (err?.requiresEmailVerification) return;
+      setErrorMessage(err?.message || "Failed to share story.");
     }
+  };
+
+  const triggerPick = (kind) => {
+    if (isPreparing) return;
+    if (isDesktop) {
+      if (kind === "video" && desktopVideoInputRef.current) {
+        desktopVideoInputRef.current.click();
+        return;
+      }
+      if (kind === "image" && desktopImageInputRef.current) {
+        desktopImageInputRef.current.click();
+        return;
+      }
+    }
+    setPickerMediaType(kind);
   };
 
   if (!isOpen) return null;
 
-  const isBusy = uploadStatus === "uploading" || uploadStatus === "processing";
-  const canPublish = Boolean(mediaFile && isCreatorAllowed && !isBusy);
+  const emailUnverified = Boolean(user && !user.email_verified && user.role !== "admin");
+  const quotaRemaining = quotaInfo?.story ? Number(quotaInfo.story.remaining) : null;
+  const quotaExhausted = quotaRemaining !== null && quotaRemaining <= 0;
+  const canPublish = Boolean(
+    mediaFile &&
+    isCreatorAllowed &&
+    !isPreparing &&
+    !emailUnverified &&
+    cooldownSec <= 0 &&
+    !quotaExhausted
+  );
 
   return createPortal(
     <div
@@ -415,24 +372,24 @@ export default function StoryComposerModal({
         boxSizing: "border-box"
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isBusy) handleSafeClose();
+        if (e.target === e.currentTarget && !isPreparing) handleSafeClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",
-          maxWidth: isDesktop ? "490px" : "580px",
+          maxWidth: isDesktop ? "510px" : "580px",
           maxHeight: isDesktop ? "90dvh" : "92dvh",
-          backgroundColor: "#0e0f13",
-          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.06)" : "none",
-          borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.07)" : undefined,
+          backgroundColor: "#09090b",
+          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
+          borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
           borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          color: "#e5e7eb",
-          boxShadow: isDesktop ? "0 18px 44px rgba(0, 0, 0, 0.48)" : "0 -8px 28px rgba(0, 0, 0, 0.38)",
+          color: "#e4e4e7",
+          boxShadow: isDesktop ? "0 18px 44px rgba(0, 0, 0, 0.52)" : "0 -8px 28px rgba(0, 0, 0, 0.4)",
           animation: isDesktop
             ? "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
             : "nhmSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
@@ -450,33 +407,34 @@ export default function StoryComposerModal({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            padding: isDesktop ? "14px 18px" : "10px 16px 12px 16px"
+            padding: isDesktop ? "14px 18px" : "10px 16px 12px 16px",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.06)"
           }}
         >
           <button
             type="button"
             className="nhm-tactile"
-            disabled={isBusy}
+            disabled={isPreparing}
             onClick={handleSafeClose}
             style={{
               background: "transparent",
               border: "none",
-              color: "#9ca3af",
+              color: "#a1a1aa",
               minWidth: "48px",
               minHeight: "48px",
               margin: "-8px 0 -8px -10px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: isBusy ? "default" : "pointer"
+              cursor: isPreparing ? "default" : "pointer"
             }}
             aria-label="Close story composer"
           >
             <X size={21} strokeWidth={2} />
           </button>
 
-          <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f3f4f6" }}>
-            {isBusy ? `Sharing (${uploadProgress}%)...` : "Share to Story"}
+          <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f4f4f5" }}>
+            Share to Story
           </div>
 
           <button
@@ -485,8 +443,8 @@ export default function StoryComposerModal({
             disabled={!canPublish}
             onClick={handlePublish}
             style={{
-              backgroundColor: canPublish ? "#f3f4f6" : "#16181e",
-              color: canPublish ? "#0a0b0d" : "#6b7280",
+              backgroundColor: canPublish ? "#e4e4e7" : "#27272a",
+              color: canPublish ? "#09090b" : "#71717a",
               border: "none",
               borderRadius: "9999px",
               padding: "8px 18px",
@@ -499,9 +457,9 @@ export default function StoryComposerModal({
               transition: "background-color 0.18s ease, color 0.18s ease"
             }}
           >
-            {isBusy ? (
+            {isPreparing ? (
               <>
-                <Loader2 size={14} className="nhm-spin" />
+                <Loader2 size={14} className="spin-animation" />
                 <span>Sharing</span>
               </>
             ) : (
@@ -510,18 +468,29 @@ export default function StoryComposerModal({
           </button>
         </div>
 
-        {isBusy && (
-          <div style={{ width: "100%", height: "2.5px", backgroundColor: "#16181e" }}>
-            <div
-              style={{
-                width: `${uploadProgress}%`,
-                height: "100%",
-                backgroundColor: "#f3f4f6",
-                transition: "width 0.22s ease"
-              }}
-            />
-          </div>
-        )}
+        {/* Hidden desktop native pickers for zero extra modal friction */}
+        <input
+          ref={desktopVideoInputRef}
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,.mp4,.mov,.webm,.m4v,.mkv"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) handleFileSelect(f);
+          }}
+        />
+        <input
+          ref={desktopImageInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) handleFileSelect(f);
+          }}
+        />
 
         <div
           ref={scrollAreaRef}
@@ -529,20 +498,81 @@ export default function StoryComposerModal({
           style={{
             flex: 1,
             overflowY: "auto",
-            padding: isDesktop ? "6px 20px 22px 20px" : "4px 16px calc(22px + env(safe-area-inset-bottom)) 16px"
+            padding: isDesktop ? "14px 20px 22px 20px" : "12px 16px calc(22px + env(safe-area-inset-bottom)) 16px"
           }}
         >
+          {emailUnverified && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                backgroundColor: "#18181b",
+                border: "1px solid rgba(255,255,255,0.08)",
+                borderRadius: "14px",
+                padding: "10px 14px",
+                marginBottom: "12px"
+              }}
+            >
+              <ShieldCheck size={16} color="#e4e4e7" style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1, fontSize: "12.5px", color: "#d4d4d8" }}>
+                Verify your email once before sharing 24h Stories.
+              </span>
+              <button
+                type="button"
+                onClick={() => promptEmailVerification({ reason: "story", email: user?.email || "" })}
+                style={{
+                  backgroundColor: "#e4e4e7",
+                  color: "#09090b",
+                  border: "none",
+                  borderRadius: "9999px",
+                  padding: "6px 12px",
+                  fontSize: "12px",
+                  fontWeight: "700",
+                  cursor: "pointer"
+                }}
+              >
+                Verify
+              </button>
+            </div>
+          )}
+
+          {!emailUnverified && (cooldownSec > 0 || quotaExhausted) && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                backgroundColor: "#18181b",
+                border: "1px solid rgba(255,255,255,0.08)",
+                borderRadius: "14px",
+                padding: "10px 14px",
+                marginBottom: "12px",
+                fontSize: "12.5px",
+                color: "#e4e4e7"
+              }}
+            >
+              <Clock size={15} color="#fbbf24" style={{ flexShrink: 0 }} />
+              <span>
+                {cooldownSec > 0
+                  ? `Ready to share next story in ${cooldownSec}s.`
+                  : `Daily story limit reached (${quotaInfo?.story?.daily_used}/${quotaInfo?.story?.daily_limit} in 24h).`}
+              </span>
+            </div>
+          )}
+
           {errorMessage && (
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 gap: "10px",
-                backgroundColor: "rgba(239, 68, 68, 0.1)",
+                backgroundColor: "rgba(244, 63, 94, 0.12)",
+                border: "1px solid rgba(244, 63, 94, 0.28)",
                 borderRadius: "14px",
                 padding: "11px 14px",
                 fontSize: "12.5px",
-                color: "#fca5a5",
+                color: "#fda4af",
                 marginBottom: "14px"
               }}
             >
@@ -554,7 +584,7 @@ export default function StoryComposerModal({
                 onClick={() => openFeedbackSheet({ category: "upload", summary: errorMessage })}
                 style={{
                   backgroundColor: "rgba(255, 255, 255, 0.08)",
-                  color: "#f3f4f6",
+                  color: "#f4f4f5",
                   border: "none",
                   borderRadius: "9999px",
                   padding: "5px 11px",
@@ -572,15 +602,14 @@ export default function StoryComposerModal({
           {!isCreatorAllowed ? (
             <div
               style={{
-                backgroundColor: "#111215",
+                backgroundColor: "#18181b",
                 borderRadius: "20px",
                 padding: "28px 20px",
                 textAlign: "center",
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
-                gap: "12px",
-                animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+                gap: "12px"
               }}
             >
               <div
@@ -588,18 +617,18 @@ export default function StoryComposerModal({
                   width: "52px",
                   height: "52px",
                   borderRadius: "50%",
-                  backgroundColor: "#16181e",
+                  backgroundColor: "#27272a",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center"
                 }}
               >
-                <ShieldCheck size={23} color="#e5e7eb" strokeWidth={1.8} />
+                <ShieldCheck size={23} color="#e4e4e7" strokeWidth={1.8} />
               </div>
-              <div style={{ fontSize: "16px", fontWeight: "700", color: "#f3f4f6" }}>
+              <div style={{ fontSize: "16px", fontWeight: "700", color: "#f4f4f5" }}>
                 Creator Verification Required
               </div>
-              <p style={{ margin: 0, fontSize: "13px", color: "#9ca3af", lineHeight: "1.5", maxWidth: "320px" }}>
+              <p style={{ margin: 0, fontSize: "13px", color: "#a1a1aa", lineHeight: "1.5", maxWidth: "320px" }}>
                 Verified creators can post 24-hour status stories to the Explore bar and curate permanent Profile Highlights.
               </p>
               <button
@@ -611,8 +640,8 @@ export default function StoryComposerModal({
                 }}
                 style={{
                   marginTop: "6px",
-                  backgroundColor: "#f3f4f6",
-                  color: "#0a0b0d",
+                  backgroundColor: "#e4e4e7",
+                  color: "#09090b",
                   border: "none",
                   borderRadius: "9999px",
                   padding: "11px 22px",
@@ -624,59 +653,34 @@ export default function StoryComposerModal({
                 Complete Creator Setup
               </button>
             </div>
-          ) : uploadStatus === "success" ? (
-            <div
-              style={{
-                padding: "46px 16px",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                textAlign: "center",
-                gap: "10px",
-                animation: "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
-              }}
-            >
-              <div
-                style={{
-                  width: "58px",
-                  height: "58px",
-                  borderRadius: "50%",
-                  backgroundColor: "rgba(16, 185, 129, 0.14)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center"
-                }}
-              >
-                <CheckCircle2 size={32} color="#34d399" />
-              </div>
-              <div style={{ fontSize: "17.5px", fontWeight: "700", color: "#f3f4f6", marginTop: "4px" }}>
-                Your story is live
-              </div>
-              <p style={{ margin: 0, fontSize: "13px", color: "#9ca3af", maxWidth: "280px", lineHeight: "1.45" }}>
-                Visible for 24 hours on your profile ring and the Explore stories bar.
-              </p>
-            </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               {/* Creator identity row */}
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "2px 2px 4px 2px" }}>
-                <img
-                  src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
-                  onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
-                  alt=""
-                  style={{ width: "36px", height: "36px", borderRadius: "50%", objectFit: "cover", backgroundColor: "#16181e" }}
-                />
-                <div>
-                  <div style={{ fontSize: "14px", fontWeight: "700", color: "#f3f4f6" }}>
-                    {user?.display_name || user?.username}
-                  </div>
-                  <div style={{ fontSize: "12px", color: "#9ca3af" }}>
-                    @{user?.username} · Live for 24h &amp; auto-archived
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                  <img
+                    src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
+                    onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
+                    alt=""
+                    style={{ width: "36px", height: "36px", flexShrink: 0, borderRadius: "50%", objectFit: "cover", backgroundColor: "#18181b" }}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {user?.display_name || user?.username}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#a1a1aa" }}>
+                      @{user?.username} · Live 24h &amp; auto-archived
+                    </div>
                   </div>
                 </div>
+                {quotaRemaining !== null && quotaInfo?.story?.daily_limit < 999 && (
+                  <span style={{ fontSize: "11.5px", color: "#71717a", fontWeight: "600", flexShrink: 0 }}>
+                    {quotaRemaining} left today
+                  </span>
+                )}
               </div>
 
-              {/* Layered Obsidian Media Card OR 9:16 Live Preview */}
+              {/* Media Picker OR Full Instagram 9:16 Live Preview */}
               {!previewUrl ? (
                 <div
                   onDragOver={(e) => {
@@ -690,31 +694,32 @@ export default function StoryComposerModal({
                     if (e.dataTransfer.files?.[0]) handleFileSelect(e.dataTransfer.files[0]);
                   }}
                   style={{
-                    backgroundColor: isDragOver ? "#17191d" : "#111215",
+                    backgroundColor: isDragOver ? "#27272a" : "#18181b",
+                    border: isDragOver ? "1.5px dashed #e4e4e7" : "1.5px dashed rgba(255,255,255,0.1)",
                     borderRadius: "20px",
-                    padding: "28px 20px",
+                    padding: "30px 20px",
                     textAlign: "center",
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "center",
                     gap: "12px",
-                    transition: "background-color 0.2s ease, transform 0.2s ease"
+                    transition: "background-color 0.2s ease, border-color 0.2s ease"
                   }}
                 >
-                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#f3f4f6" }}>
+                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
                     Choose a clip or photo
                   </div>
-                  <div style={{ fontSize: "12.5px", color: "#9ca3af", maxWidth: "290px", lineHeight: "1.48" }}>
-                    Videos up to 90s or crisp photos. Vertical 9:16 fills the frame cleanly.
+                  <div style={{ fontSize: "12.5px", color: "#a1a1aa", maxWidth: "290px", lineHeight: "1.48" }}>
+                    Videos up to 90s or crisp photos. Vertical 9:16 fills the screen cleanly.
                   </div>
                   <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "4px" }}>
                     <button
                       type="button"
                       className="nhm-tactile"
-                      onClick={() => setPickerMediaType("video")}
+                      onClick={() => triggerPick("video")}
                       style={{
-                        backgroundColor: "#f3f4f6",
-                        color: "#0a0b0d",
+                        backgroundColor: "#e4e4e7",
+                        color: "#09090b",
                         border: "none",
                         borderRadius: "9999px",
                         padding: "10px 18px",
@@ -732,10 +737,10 @@ export default function StoryComposerModal({
                     <button
                       type="button"
                       className="nhm-tactile"
-                      onClick={() => setPickerMediaType("image")}
+                      onClick={() => triggerPick("image")}
                       style={{
-                        backgroundColor: "#1b1e26",
-                        color: "#f3f4f6",
+                        backgroundColor: "#27272a",
+                        color: "#f4f4f5",
                         border: "none",
                         borderRadius: "9999px",
                         padding: "10px 18px",
@@ -755,7 +760,7 @@ export default function StoryComposerModal({
               ) : (
                 <div
                   style={{
-                    backgroundColor: "#111215",
+                    backgroundColor: "#18181b",
                     borderRadius: "20px",
                     padding: "14px",
                     display: "flex",
@@ -765,16 +770,16 @@ export default function StoryComposerModal({
                     animation: "nhmAuthFadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
                   }}
                 >
-                  {/* 9:16 Preview Frame */}
+                  {/* Live Instagram-style 9:16 Story Stage */}
                   <div
                     style={{
                       position: "relative",
-                      width: "148px",
-                      aspectRatio: "9/16",
+                      width: "168px",
+                      aspectRatio: "9 / 16",
                       borderRadius: "16px",
                       overflow: "hidden",
-                      backgroundColor: "#0a0b0d",
-                      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.45)",
+                      backgroundColor: "#09090b",
+                      boxShadow: "0 10px 28px rgba(0, 0, 0, 0.5)",
                       flexShrink: 0,
                       margin: "0 auto"
                     }}
@@ -787,37 +792,123 @@ export default function StoryComposerModal({
                       />
                     ) : (
                       <video
+                        ref={previewVideoRef}
                         src={previewUrl}
                         autoPlay
                         loop
-                        muted
+                        muted={previewMuted}
                         playsInline
                         style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                       />
                     )}
-                    {caption.trim() && (
-                      <div
+
+                    {/* Top progress bar mock + creator pill */}
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        padding: "8px 8px 18px 8px",
+                        background: "linear-gradient(180deg, rgba(9,9,11,0.65) 0%, transparent 100%)",
+                        pointerEvents: "none"
+                      }}
+                    >
+                      <div style={{ height: "2px", borderRadius: "9999px", backgroundColor: "rgba(255,255,255,0.65)", marginBottom: "6px" }} />
+                      <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                        <img
+                          src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
+                          alt=""
+                          style={{ width: "18px", height: "18px", borderRadius: "50%", objectFit: "cover" }}
+                        />
+                        <span style={{ fontSize: "10px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "96px" }}>
+                          {user?.username || "story"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Bottom caption & audio preview */}
+                    <div
+                      style={{
+                        position: "absolute",
+                        bottom: "8px",
+                        left: "8px",
+                        right: "8px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "5px",
+                        pointerEvents: "none"
+                      }}
+                    >
+                      {caption.trim() && (
+                        <div
+                          style={{
+                            backgroundColor: "rgba(9, 9, 11, 0.72)",
+                            backdropFilter: "blur(8px)",
+                            WebkitBackdropFilter: "blur(8px)",
+                            borderRadius: "10px",
+                            padding: "5px 8px",
+                            fontSize: "11px",
+                            color: "#f4f4f5",
+                            textAlign: "center",
+                            lineHeight: "1.35",
+                            wordBreak: "break-word"
+                          }}
+                        >
+                          {caption.trim()}
+                        </div>
+                      )}
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
+                        <span
+                          style={{
+                            backgroundColor: "rgba(9, 9, 11, 0.68)",
+                            color: "#d4d4d8",
+                            borderRadius: "9999px",
+                            padding: "2px 7px",
+                            fontSize: "9.5px",
+                            fontWeight: "600",
+                            fontVariantNumeric: "tabular-nums"
+                          }}
+                        >
+                          {mediaType === "video"
+                            ? `${Math.round(durationSec)}s · ${formatSizeShort(mediaFile?.size)}`
+                            : `${wasPhotoCompressed ? "HD · " : ""}${formatSizeShort(mediaFile?.size)}`}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Video preview mute button */}
+                    {mediaType === "video" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !previewMuted;
+                          setPreviewMuted(next);
+                          if (previewVideoRef.current) previewVideoRef.current.muted = next;
+                        }}
+                        aria-label={previewMuted ? "Unmute story preview" : "Mute story preview"}
                         style={{
                           position: "absolute",
-                          bottom: "10px",
-                          left: "8px",
+                          bottom: "8px",
                           right: "8px",
-                          backgroundColor: "rgba(10, 11, 13, 0.68)",
-                          backdropFilter: "blur(8px)",
-                          WebkitBackdropFilter: "blur(8px)",
-                          borderRadius: "10px",
-                          padding: "5px 8px",
-                          fontSize: "11px",
-                          color: "#f3f4f6",
-                          textAlign: "center",
-                          lineHeight: "1.35",
-                          wordBreak: "break-word"
+                          width: "28px",
+                          height: "28px",
+                          borderRadius: "50%",
+                          backgroundColor: "rgba(9, 9, 11, 0.55)",
+                          border: "1px solid rgba(255,255,255,0.18)",
+                          color: "#f4f4f5",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          cursor: "pointer"
                         }}
                       >
-                        {caption.trim()}
-                      </div>
+                        {previewMuted ? <VolumeOff size={13} /> : <Volume2 size={13} />}
+                      </button>
                     )}
-                    {!isBusy && (
+
+                    {/* Remove / change button */}
+                    {!isPreparing && (
                       <button
                         type="button"
                         className="nhm-tactile"
@@ -825,19 +916,21 @@ export default function StoryComposerModal({
                           setMediaFile(null);
                           setNewPreviewUrl(null);
                           setThumbBlob(null);
+                          setWasPhotoCompressed(false);
                         }}
                         title="Change media"
+                        aria-label="Change media"
                         style={{
                           position: "absolute",
-                          top: "6px",
-                          right: "6px",
+                          top: "14px",
+                          right: "8px",
                           width: "28px",
                           height: "28px",
                           borderRadius: "50%",
-                          backgroundColor: "rgba(10, 11, 13, 0.72)",
+                          backgroundColor: "rgba(9, 9, 11, 0.72)",
                           backdropFilter: "blur(6px)",
                           border: "none",
-                          color: "#f3f4f6",
+                          color: "#f4f4f5",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
@@ -850,25 +943,32 @@ export default function StoryComposerModal({
                   </div>
 
                   {/* Caption + Sound controls */}
-                  <div style={{ flex: 1, minWidth: "196px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <div style={{ flex: 1, minWidth: "190px", display: "flex", flexDirection: "column", gap: "12px" }}>
                     <div>
-                      <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#9ca3af", marginBottom: "6px" }}>
-                        Caption (optional)
-                      </label>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#a1a1aa" }}>
+                          Caption (optional)
+                        </label>
+                        {caption.length > 0 && (
+                          <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
+                            {220 - caption.length}
+                          </span>
+                        )}
+                      </div>
                       <textarea
                         rows={3}
                         maxLength={220}
-                        disabled={isBusy}
+                        disabled={isPreparing}
                         value={caption}
                         onChange={(e) => setCaption(e.target.value)}
-                        placeholder="Add a quiet note or tease..."
+                        placeholder="Add a note or tease..."
                         style={{
                           width: "100%",
-                          backgroundColor: "#16181e",
+                          backgroundColor: "#27272a",
                           border: "none",
                           borderRadius: "14px",
                           padding: "10px 12px",
-                          color: "#f3f4f6",
+                          color: "#f4f4f5",
                           fontSize: "13.5px",
                           outline: "none",
                           resize: "none",
@@ -879,29 +979,33 @@ export default function StoryComposerModal({
                     </div>
 
                     <div>
-                      <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: "600", color: "#9ca3af", marginBottom: "6px" }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: "600", color: "#a1a1aa", marginBottom: "6px" }}>
                         <Music size={12} />
                         <span>Audio / Vibe label</span>
                       </label>
                       <input
                         type="text"
                         maxLength={80}
-                        disabled={isBusy}
+                        disabled={isPreparing}
                         value={soundTitle}
                         onChange={(e) => setSoundTitle(e.target.value)}
                         placeholder={mediaType === "image" ? "Photo Story" : "Original Sound"}
                         style={{
                           width: "100%",
-                          backgroundColor: "#16181e",
+                          backgroundColor: "#27272a",
                           border: "none",
                           borderRadius: "14px",
                           padding: "10px 12px",
-                          color: "#f3f4f6",
+                          color: "#f4f4f5",
                           fontSize: "13.5px",
                           outline: "none",
                           boxSizing: "border-box"
                         }}
                       />
+                    </div>
+
+                    <div style={{ fontSize: "11.5px", color: "#71717a", lineHeight: "1.4" }}>
+                      Shares in the background so you can keep browsing immediately.
                     </div>
                   </div>
                 </div>
@@ -910,7 +1014,7 @@ export default function StoryComposerModal({
               {/* Pin directly to a Profile Highlight Reel */}
               <div
                 style={{
-                  backgroundColor: "#111215",
+                  backgroundColor: "#18181b",
                   borderRadius: "18px",
                   padding: "14px",
                   display: "flex",
@@ -918,8 +1022,8 @@ export default function StoryComposerModal({
                   gap: "10px"
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: "600", color: "#e5e7eb" }}>
-                  <Sparkles size={14} color="#9ca3af" />
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: "600", color: "#e4e4e7" }}>
+                  <Sparkles size={14} color="#a1a1aa" />
                   <span>Pin to Profile Highlight</span>
                 </div>
 
@@ -927,7 +1031,7 @@ export default function StoryComposerModal({
                   <button
                     type="button"
                     className="nhm-tactile"
-                    disabled={isBusy}
+                    disabled={isPreparing}
                     onClick={() => {
                       setPinMode("none");
                       setSelectedHighlightId(null);
@@ -936,12 +1040,11 @@ export default function StoryComposerModal({
                       padding: "7px 13px",
                       borderRadius: "9999px",
                       border: "none",
-                      backgroundColor: pinMode === "none" ? "#f3f4f6" : "#16181e",
-                      color: pinMode === "none" ? "#0a0b0d" : "#d4d4d8",
+                      backgroundColor: pinMode === "none" ? "#e4e4e7" : "#27272a",
+                      color: pinMode === "none" ? "#09090b" : "#d4d4d8",
                       fontSize: "12px",
                       fontWeight: "600",
-                      cursor: "pointer",
-                      transition: "all 0.18s ease"
+                      cursor: "pointer"
                     }}
                   >
                     24h Story Only
@@ -954,7 +1057,7 @@ export default function StoryComposerModal({
                         key={hl.id}
                         type="button"
                         className="nhm-tactile"
-                        disabled={isBusy}
+                        disabled={isPreparing}
                         onClick={() => {
                           setPinMode("existing");
                           setSelectedHighlightId(Number(hl.id));
@@ -963,12 +1066,11 @@ export default function StoryComposerModal({
                           padding: "7px 13px",
                           borderRadius: "9999px",
                           border: "none",
-                          backgroundColor: active ? "#f3f4f6" : "#16181e",
-                          color: active ? "#0a0b0d" : "#d4d4d8",
+                          backgroundColor: active ? "#e4e4e7" : "#27272a",
+                          color: active ? "#09090b" : "#d4d4d8",
                           fontSize: "12px",
                           fontWeight: "600",
-                          cursor: "pointer",
-                          transition: "all 0.18s ease"
+                          cursor: "pointer"
                         }}
                       >
                         {hl.title}
@@ -979,7 +1081,7 @@ export default function StoryComposerModal({
                   <button
                     type="button"
                     className="nhm-tactile"
-                    disabled={isBusy}
+                    disabled={isPreparing}
                     onClick={() => {
                       setPinMode("new");
                       setSelectedHighlightId(null);
@@ -988,15 +1090,14 @@ export default function StoryComposerModal({
                       padding: "7px 13px",
                       borderRadius: "9999px",
                       border: "none",
-                      backgroundColor: pinMode === "new" ? "#f3f4f6" : "#1b1e26",
-                      color: pinMode === "new" ? "#0a0b0d" : "#d4d4d8",
+                      backgroundColor: pinMode === "new" ? "#e4e4e7" : "#27272a",
+                      color: pinMode === "new" ? "#09090b" : "#d4d4d8",
                       fontSize: "12px",
                       fontWeight: "600",
                       cursor: "pointer",
                       display: "flex",
                       alignItems: "center",
-                      gap: "4px",
-                      transition: "all 0.18s ease"
+                      gap: "4px"
                     }}
                   >
                     <Plus size={13} />
@@ -1008,17 +1109,17 @@ export default function StoryComposerModal({
                   <input
                     type="text"
                     maxLength={40}
-                    disabled={isBusy}
+                    disabled={isPreparing}
                     value={newHighlightTitle}
                     onChange={(e) => setNewHighlightTitle(e.target.value)}
                     placeholder="Highlight title (e.g. Behind the scenes, VIP)..."
                     style={{
                       width: "100%",
-                      backgroundColor: "#16181e",
+                      backgroundColor: "#27272a",
                       border: "none",
                       borderRadius: "12px",
                       padding: "10px 13px",
-                      color: "#f3f4f6",
+                      color: "#f4f4f5",
                       fontSize: "13px",
                       outline: "none",
                       boxSizing: "border-box"

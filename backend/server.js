@@ -33,7 +33,7 @@ import {
   normalizeLocalVideoFile,
 } from "./r2.js"; 
 import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js";
-import { pruneExpiredUnhighlightedStories } from "./storyPruner.js";
+import { pruneExpiredUnhighlightedStories, pruneOrphanedUploadSessions } from "./storyPruner.js";
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { isAdmin, syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
 import authRoutes, { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
@@ -613,6 +613,34 @@ async function initDatabase() {
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_user_created ON reposts (user_id, created_at DESC)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_reposts_message_id ON reposts (message_id)`);
       await pool.query(`CREATE INDEX IF NOT EXISTS idx_stories_active_expires ON creator_stories (expires_at) WHERE is_active = TRUE`);
+
+      // 🛡️ Upload Session Ownership, Quota & Orphan Cleanup Ledger
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS media_upload_sessions (
+          id SERIAL PRIMARY KEY,
+          internal_id TEXT UNIQUE NOT NULL,
+          user_id INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+          kind VARCHAR(16) NOT NULL,
+          media_type VARCHAR(16) NOT NULL DEFAULT 'video',
+          category VARCHAR(32) NOT NULL DEFAULT 'community',
+          is_vip BOOLEAN NOT NULL DEFAULT FALSE,
+          r2_key TEXT NOT NULL,
+          thumb_key TEXT,
+          expected_bytes BIGINT NOT NULL DEFAULT 0,
+          actual_bytes BIGINT,
+          expected_mime VARCHAR(64),
+          status VARCHAR(20) NOT NULL DEFAULT 'pending',
+          reject_reason TEXT,
+          client_ip TEXT,
+          expires_at TIMESTAMP NOT NULL,
+          completed_at TIMESTAMP,
+          cleaned_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW(),
+          updated_at TIMESTAMP DEFAULT NOW()
+        )
+      `);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_upload_sessions_user_created ON media_upload_sessions (user_id, kind, created_at DESC)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_upload_sessions_pending_exp ON media_upload_sessions (status, expires_at) WHERE cleaned_at IS NULL`);
       
       console.log("✅ Database initialized (Admins, App_Users, Videos, Transactions, Stories & Interactions)");
 
@@ -5462,6 +5490,13 @@ cron.schedule("15 4 * * *", () => {
 cron.schedule("*/10 * * * *", () => {
   reconcilePendingCryptoTransactions(pool, { lookbackDays: 30, batchLimit: 250 }).catch((err) => {
     console.warn("⚠️ [CRYPTO RECONCILE] Scheduled sweep error:", err.message);
+  });
+});
+
+// 🧹 Upload Session Orphan Sweeper (every 15m): purges abandoned/rejected R2 uploads so storage never bloats
+cron.schedule("*/15 * * * *", () => {
+  pruneOrphanedUploadSessions(pool, { batchLimit: 200, graceMinutes: 10 }).catch((err) => {
+    console.warn("⚠️ [UPLOAD ORPHAN SWEEPER] Scheduled sweep error:", err.message);
   });
 });
 

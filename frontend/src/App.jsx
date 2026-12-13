@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import AppToast from "./components/AppToast";
+import GlobalUploadBanner from "./components/GlobalUploadBanner";
 import DirectMessageIcon from "./components/DirectMessageIcon";
 import {
   AtelierHomeGlyph,
@@ -2621,6 +2622,7 @@ export default function App() {
         )
       )}
 
+      <GlobalUploadBanner onOpenVideo={handleOpenVideo} />
       <TapLiveEffect />
       
     </div>
