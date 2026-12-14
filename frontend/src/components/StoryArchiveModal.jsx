@@ -13,6 +13,7 @@ export default function StoryArchiveModal({
   onClose,
   username,
   user = null,
+  targetUserId = null,
   editingHighlight = null,
   onHighlightCreated,
   onHighlightUpdated,
@@ -783,6 +784,7 @@ export default function StoryArchiveModal({
           isOpen={showInlineComposer}
           onClose={() => setShowInlineComposer(false)}
           user={user || { username, is_creator: true }}
+          targetUserId={targetUserId}
           onSuccess={({ story }) => {
             if (story) {
               setStories((prev) => [story, ...prev.filter((x) => x.id !== story.id)]);

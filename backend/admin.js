@@ -8,6 +8,7 @@ import pool from "./db.js";
 import { deleteMediaFromR2, toKycProxyUrl } from "./r2.js";
 import { createNotification } from "./notifications.js";
 import { syncTelegramCreatorProfile } from "./telegramCreatorSync.js";
+import { purgeAvatarCache } from "./avatarCache.js";
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { getBehaviorExportRows } from "./behaviorAnalytics.js";
 import { fetchEngagementAnalytics, fetchEngagementExportRows, ENGAGEMENT_SPECS } from "./adminEngagement.js";
@@ -2102,8 +2103,12 @@ router.put("/creator/:id", authenticateToken, isAdmin, async (req, res) => {
     }
 
     if (req.body.source_channel !== undefined) {
+      const isCanonicalNaijaxxx = String(creatorId) === "458";
+      const nextSource = isCanonicalNaijaxxx
+        ? "-1004344719694"
+        : (req.body.source_channel ? String(req.body.source_channel).trim() : null);
       updates.push(`source_channel = $${idx++}`);
-      values.push(req.body.source_channel ? String(req.body.source_channel).trim() : null);
+      values.push(nextSource);
     }
 
     if (req.body.telegram_user_id !== undefined) {
@@ -2121,7 +2126,12 @@ router.put("/creator/:id", authenticateToken, isAdmin, async (req, res) => {
       SET ${updates.join(", ")} 
       WHERE id = $${idx} 
       RETURNING id, username, email, display_name, avatar_url, banner_url, 
-                creator_bio, creator_category, subscription_price, is_verified, kyc_status, is_creator, is_managed, telegram_user_id, source_channel
+                creator_bio, creator_category, subscription_price, is_verified, kyc_status,
+                is_creator, COALESCE(is_managed, FALSE) AS is_managed,
+                COALESCE(is_userbot, FALSE) AS is_userbot,
+                COALESCE(is_banned, FALSE) AS is_banned, ban_reason,
+                location, website, social_links, settings,
+                telegram_user_id, source_channel
     `;
 
     const result = await pool.query(query, values);
@@ -2130,6 +2140,9 @@ router.put("/creator/:id", authenticateToken, isAdmin, async (req, res) => {
     }
 
     let creator = result.rows[0];
+    if (avatar_url !== undefined || username !== undefined) {
+      purgeAvatarCache([creator.id, creator.username, creator.source_channel, creator.telegram_user_id]);
+    }
     if (req.body.fetch_telegram === true) {
       try {
         creator = await syncTelegramCreatorProfile(creator, pool);

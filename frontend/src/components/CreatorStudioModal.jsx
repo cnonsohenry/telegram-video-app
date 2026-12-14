@@ -40,7 +40,18 @@ function formatCompact(num) {
   return n.toLocaleString();
 }
 
-export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser }) {
+export default function CreatorStudioModal({
+  isOpen,
+  onClose,
+  user,
+  onUpdateUser,
+  targetUserId = null,
+  adminManageMode = false,
+  onReturnToProfile = null,
+  zIndex = null
+}) {
+  const isAdminTargetMode = Boolean(adminManageMode || targetUserId);
+  const targetQuery = targetUserId ? `?target_user_id=${encodeURIComponent(targetUserId)}` : "";
   const handleSafeClose = useModalHistory(isOpen, onClose, "creatorStudio");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1024 : false
@@ -94,7 +105,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
       const token = localStorage.getItem("token");
       if (!token) throw new Error("Authentication required");
 
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/studio/insights`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/studio/insights${targetQuery}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
@@ -117,14 +128,14 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [targetQuery]);
 
   const fetchStoryManage = useCallback(async () => {
     const token = localStorage.getItem("token");
     if (!token) return;
     setStoryManageLoading(true);
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/manage`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/manage${targetQuery}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
@@ -139,7 +150,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     finally {
       setStoryManageLoading(false);
     }
-  }, []);
+  }, [targetQuery]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -281,6 +292,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
+          ...(targetUserId ? { target_user_id: targetUserId } : {}),
           display_name: editDisplayName,
           creator_category: editCategory,
           subscription_price: Number(editPrice),
@@ -347,6 +359,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     } else {
       handleSafeClose();
     }
+    if (isAdminTargetMode) {
+      onReturnToProfile?.();
+      return;
+    }
     if (uname) {
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: uname }));
@@ -354,8 +370,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
     }
   };
 
+  const resolvedZIndex = zIndex || 100003;
+
   return createPortal(
-    <div style={fullscreenContainerStyle}>
+    <div style={{ ...fullscreenContainerStyle, zIndex: resolvedZIndex }}>
       {/* TOP NAVIGATION HEADER */}
       <div style={navBarStyle}>
         <div style={{ display: "flex", alignItems: "center", gap: "4px", minWidth: 0, flex: 1 }}>
@@ -1324,7 +1342,7 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
       {/* DELETE CONFIRMATION BOTTOM SHEET (Calm Obsidian Drawer) */}
       {confirmDeleteVideo && (
         <div
-          style={sheetOverlayStyle}
+          style={{ ...sheetOverlayStyle, zIndex: resolvedZIndex + 2 }}
           onClick={() => !deletingMessageId && setConfirmDeleteVideo(null)}
         >
           <div style={sheetCardStyle} onClick={(e) => e.stopPropagation()}>
@@ -1396,7 +1414,10 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
             }
           }}
           defaultCategory={uploadDefaultCategory}
-          user={user}
+          user={creator}
+          targetUserId={targetUserId}
+          onUpdateUser={onUpdateUser}
+          zIndex={resolvedZIndex + 4}
         />
       )}
 
@@ -1405,7 +1426,8 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
         <StoryComposerModal
           isOpen={showStoryComposer}
           onClose={() => setShowStoryComposer(false)}
-          user={user}
+          user={creator}
+          targetUserId={targetUserId}
           onSuccess={() => fetchStoryManage()}
         />
       )}
@@ -1419,7 +1441,8 @@ export default function CreatorStudioModal({ isOpen, onClose, user, onUpdateUser
             setEditingHighlight(null);
           }}
           username={data?.creator?.username || user?.username}
-          user={user}
+          user={creator}
+          targetUserId={targetUserId}
           editingHighlight={editingHighlight}
           onPostStory={() => setShowStoryComposer(true)}
           onHighlightCreated={() => fetchStoryManage()}

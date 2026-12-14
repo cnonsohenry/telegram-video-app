@@ -41,12 +41,16 @@ export default function CreatorUploadModal({
   onClose,
   onSuccess,
   defaultCategory = "community",
-  user
+  user,
+  targetUserId = null,
+  onUpdateUser = null,
+  zIndex = null
 }) {
   const [storyMode, setStoryMode] = useState(defaultCategory === "story");
   const handleSafeClose = useModalHistory(Boolean(isOpen && !storyMode), onClose, "creatorUpload");
+  const isAdminTargetMode = Boolean(targetUserId);
   const isCreatorAccount = Boolean(
-    user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator"
+    isAdminTargetMode || user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator"
   );
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 768 : false
@@ -122,7 +126,10 @@ export default function CreatorUploadModal({
 
       const token = localStorage.getItem("token");
       if (token) {
-        fetch(`${APP_CONFIG.apiUrl}/api/creator/upload-quota`, {
+        const quotaUrl = targetUserId
+          ? `${APP_CONFIG.apiUrl}/api/creator/upload-quota?target_user_id=${encodeURIComponent(targetUserId)}`
+          : `${APP_CONFIG.apiUrl}/api/creator/upload-quota`;
+        fetch(quotaUrl, {
           headers: { Authorization: `Bearer ${token}` }
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -141,7 +148,7 @@ export default function CreatorUploadModal({
       setStoryMode(false);
       handleReset();
     }
-  }, [isOpen, defaultCategory]);
+  }, [isOpen, defaultCategory, targetUserId]);
 
   const clearCoverFrames = () => {
     coverFramesRef.current.forEach((f) => {
@@ -358,13 +365,21 @@ export default function CreatorUploadModal({
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ subscription_price: val })
+        body: JSON.stringify({
+          ...(targetUserId ? { target_user_id: targetUserId } : {}),
+          subscription_price: val
+        })
       });
       if (res.ok) {
+        const updatedData = await res.json().catch(() => ({}));
         setCurrentSubPrice(val);
-        if (user) user.subscription_price = val;
+        if (updatedData?.user && onUpdateUser) {
+          onUpdateUser(updatedData.user);
+        }
         showToast(`Monthly VIP pass set to ${val.toLocaleString()} Stars.`, "success");
-        window.dispatchEvent(new CustomEvent("refreshUser"));
+        if (!targetUserId) {
+          window.dispatchEvent(new CustomEvent("refreshUser"));
+        }
       } else {
         const errData = await res.json().catch(() => ({}));
         showToast(errData.error || "Failed to set subscription price", "error");
@@ -389,7 +404,7 @@ export default function CreatorUploadModal({
     if (e) e.preventDefault();
     if (!videoFile || isPreparing) return;
 
-    if (user && !user.email_verified && user.role !== "admin") {
+    if (!isAdminTargetMode && user && !user.email_verified && user.role !== "admin") {
       promptEmailVerification({ reason: "upload", email: user.email || "" });
       return;
     }
@@ -416,6 +431,7 @@ export default function CreatorUploadModal({
         isVip,
         duration: videoDuration,
         user,
+        targetUserId,
         onSuccess
       });
 
@@ -441,11 +457,12 @@ export default function CreatorUploadModal({
           onClose?.();
         }}
         user={user}
+        targetUserId={targetUserId}
       />
     );
   }
 
-  const emailUnverified = Boolean(user && !user.email_verified && user.role !== "admin");
+  const emailUnverified = Boolean(!isAdminTargetMode && user && !user.email_verified && user.role !== "admin");
   const quotaRemaining = quotaInfo?.post ? Number(quotaInfo.post.remaining) : null;
   const quotaLimit = quotaInfo?.post ? Number(quotaInfo.post.daily_limit) : null;
   const quotaExhausted = quotaRemaining !== null && quotaRemaining <= 0;
@@ -459,8 +476,25 @@ export default function CreatorUploadModal({
   );
 
   return createPortal(
-    <div style={backdropContainerStyle}>
+    <div style={{ ...backdropContainerStyle, ...(zIndex ? { zIndex } : {}) }}>
       <div style={modalWindowStyle}>
+        {isAdminTargetMode && user?.username && (
+          <div style={{
+            padding: "8px 16px",
+            backgroundColor: "#14161b",
+            borderBottom: "1px solid rgba(255,255,255,0.06)",
+            fontSize: "12px",
+            fontWeight: "600",
+            color: "#d4d4d8",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "6px"
+          }}>
+            <ShieldCheck size={14} color="#a1a1aa" />
+            <span>Admin publish · Posting as @{user.username}</span>
+          </div>
+        )}
         {/* Top Header Bar */}
         <div style={headerBarStyle}>
           <button

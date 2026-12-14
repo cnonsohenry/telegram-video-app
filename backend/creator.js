@@ -14,7 +14,7 @@ import { promisify } from "util";
 import pool from "./db.js";
 
 const execFilePromise = promisify(execFile);
-import { authenticateToken, requireEmailVerified, JWT_SECRET } from "./auth.js";
+import { authenticateToken, requireEmailVerified, resolveEffectiveTargetUser, JWT_SECRET } from "./auth.js";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { 
   r2,
@@ -117,9 +117,10 @@ function isSafeInternalCoverUrl(rawUrl) {
   }
 }
 
-async function resolveStoryCreatorAndQuota(userId, dbClient = pool) {
+async function resolveStoryCreatorAndQuota(userId, dbClient = pool, { actorIsAdmin = false } = {}) {
   const userRes = await dbClient.query(
     `SELECT id, username, display_name, avatar_url, is_creator, role, is_verified, is_managed,
+            COALESCE(is_userbot, FALSE) AS is_userbot,
             COALESCE(email_verified, FALSE) AS email_verified,
             COALESCE(is_banned, FALSE) AS is_banned, ban_reason
      FROM app_users WHERE id = $1`,
@@ -137,6 +138,7 @@ async function resolveStoryCreatorAndQuota(userId, dbClient = pool) {
     throw err;
   }
   const isCreatorAllowed = Boolean(
+    actorIsAdmin ||
     creator.role === "admin" ||
     creator.is_managed ||
     creator.is_creator ||
@@ -149,7 +151,7 @@ async function resolveStoryCreatorAndQuota(userId, dbClient = pool) {
     throw err;
   }
 
-  if (creator.role !== "admin") {
+  if (!actorIsAdmin && creator.role !== "admin") {
     const [latestRes, dailyRes, sessRes] = await Promise.all([
       dbClient.query(
         `SELECT created_at FROM creator_stories WHERE creator_id = $1 ORDER BY created_at DESC LIMIT 1`,
@@ -249,8 +251,8 @@ const kycSubmitLimiter = rateLimit({
  * - Limits simultaneous active pending sessions per user (stops parallel presign bombing)
  * - Caps 24h issued presigns & 24h cumulative bytes (stops abandoned-R2 storage billing attacks)
  */
-async function checkUploadSessionBudget(userId, creator, { kind = "post", requestedBytes = 0 } = {}) {
-  if (creator.role === "admin") return;
+async function checkUploadSessionBudget(userId, creator, { kind = "post", requestedBytes = 0, actorIsAdmin = false } = {}) {
+  if (actorIsAdmin || creator.role === "admin") return;
 
   const isVerified = Boolean(creator.is_verified || creator.is_managed);
   const maxPresigns24h = isVerified ? 60 : 18;
@@ -333,7 +335,7 @@ function assertVipPublishAllowed(creator) {
  * 3. Enforces daily 24-hour quota (5 for unverified creators, 20 for verified creators, unlimited for admin)
  *    using MAX(live videos, completed upload sessions) so delete-and-reupload cannot bypass quotas.
  */
-async function checkCreatorUploadQuota(userId, creator, dbClient = pool) {
+async function checkCreatorUploadQuota(userId, creator, dbClient = pool, { actorIsAdmin = false } = {}) {
   if (creator.is_banned) {
     const err = new Error(creator.ban_reason || "Your account has been suspended from publishing content.");
     err.statusCode = 403;
@@ -341,7 +343,7 @@ async function checkCreatorUploadQuota(userId, creator, dbClient = pool) {
   }
 
   // Admins are exempt from rate limits and daily quotas
-  if (creator.role === "admin") return;
+  if (actorIsAdmin || creator.role === "admin") return;
 
   const [lastVidRes, dailyRes, sessRes] = await Promise.all([
     dbClient.query(
@@ -637,20 +639,24 @@ router.post("/upload-image", authenticateToken, imageUploadLimiter, upload.singl
     // 🟢 AUTO-PERSIST AVATAR: Immediately persist profile photo to app_users.avatar_url
     let updatedUser = null;
     if (folder === "avatars") {
+      const { effectiveUserId } = await resolveEffectiveTargetUser(req);
       const uRes = await pool.query(
         `UPDATE app_users 
          SET avatar_url = $1 
          WHERE id = $2 
          RETURNING id, email, username, avatar_url, role, settings, is_premium,
-                   is_creator, display_name, creator_bio, banner_url, creator_category, 
+                   is_creator, COALESCE(is_managed, FALSE) AS is_managed,
+                   COALESCE(is_userbot, FALSE) AS is_userbot, source_channel, telegram_user_id,
+                   COALESCE(is_banned, FALSE) AS is_banned, ban_reason,
+                   display_name, creator_bio, banner_url, creator_category, 
                    subscription_price, social_links, is_verified, location, website,
                    email_verified, kyc_status, kyc_verified_at`,
-        [r2Res.url, req.user.id]
+        [r2Res.url, effectiveUserId]
       );
       if (uRes.rows.length > 0) {
         updatedUser = uRes.rows[0];
       }
-      purgeAvatarCache([req.user.id, updatedUser?.username, updatedUser?.source_channel, updatedUser?.telegram_user_id]);
+      purgeAvatarCache([effectiveUserId, updatedUser?.username, updatedUser?.source_channel, updatedUser?.telegram_user_id]);
     }
 
     return res.json({
@@ -663,7 +669,7 @@ router.post("/upload-image", authenticateToken, imageUploadLimiter, upload.singl
   } catch (err) {
     console.error("[IMAGE UPLOAD ERROR]", err);
     cleanupTemp();
-    return res.status(500).json({ error: err.message || "Failed to upload image" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to upload image" });
   }
 });
 
@@ -1244,7 +1250,7 @@ const handleUpdateProfile = async (req, res) => {
   } = req.body;
 
   try {
-    const userId = req.user.id;
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
 
     const userCheck = await pool.query("SELECT * FROM app_users WHERE id = $1", [userId]);
     if (userCheck.rows.length === 0) return res.status(404).json({ error: "User not found" });
@@ -1267,7 +1273,7 @@ const handleUpdateProfile = async (req, res) => {
 
     // 🛑 Enforce Email + KYC verification if attempting to set a non-zero subscription price
     if (cleanPrice !== null && cleanPrice > 0) {
-      const isExempt = existing.role === "admin" || existing.is_managed === true;
+      const isExempt = isAdminActing || existing.role === "admin" || existing.is_managed === true;
       if (!isExempt && (!existing.email_verified || existing.kyc_status !== "verified" || !existing.is_verified)) {
         return res.status(403).json({
           error: "You must verify your email and complete Identity KYC before setting a subscription price to monetize.",
@@ -1296,7 +1302,10 @@ const handleUpdateProfile = async (req, res) => {
           website = COALESCE($9, website)
       WHERE id = $10
       RETURNING id, email, username, avatar_url, role, settings, is_premium,
-                is_creator, display_name, creator_bio, banner_url, creator_category, 
+                is_creator, COALESCE(is_managed, FALSE) as is_managed,
+                COALESCE(is_userbot, FALSE) as is_userbot, source_channel, telegram_user_id,
+                COALESCE(is_banned, FALSE) as is_banned, ban_reason,
+                display_name, creator_bio, banner_url, creator_category, 
                 subscription_price, social_links, is_verified, location, website,
                 COALESCE(stars_balance, 0)::int as stars_balance,
                 COALESCE(earned_stars, 0)::int as earned_stars,
@@ -1323,7 +1332,7 @@ const handleUpdateProfile = async (req, res) => {
     res.json({ success: true, user: result.rows[0] });
   } catch (err) {
     console.error("[CREATOR PROFILE UPDATE ERROR]", err);
-    res.status(500).json({ error: "Failed to update profile" });
+    res.status(err.statusCode || 500).json({ error: err.message || "Failed to update profile" });
   }
 };
 
@@ -1335,11 +1344,14 @@ router.put("/profile", authenticateToken, handleUpdateProfile);
    GET /api/creator/studio/insights
 ======================================================= */
 router.get("/studio/insights", authenticateToken, async (req, res) => {
-  const userId = req.user.id;
   try {
+    const { effectiveUserId: userId } = await resolveEffectiveTargetUser(req);
     const userRes = await pool.query(
       `SELECT id, username, email, display_name, avatar_url, banner_url,
               creator_bio, creator_category, subscription_price, is_verified, is_creator,
+              COALESCE(is_managed, FALSE) AS is_managed,
+              COALESCE(is_userbot, FALSE) AS is_userbot,
+              telegram_user_id, source_channel,
               COALESCE(stars_balance, 0)::int as stars_balance,
               COALESCE(earned_stars, 0)::int as earned_stars,
               created_at
@@ -1352,6 +1364,7 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
     }
 
     const creator = userRes.rows[0];
+    const creatorTgId = creator.telegram_user_id || null;
 
     // 1. Active subscribers count & list
     const subscribersRes = await pool.query(
@@ -1361,16 +1374,18 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
               u.username as subscriber_username, u.display_name as subscriber_display_name, u.avatar_url as subscriber_avatar
        FROM creator_subscriptions cs
        JOIN app_users u ON cs.subscriber_id = u.id
-       WHERE cs.creator_id = $1 AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW())
+       WHERE (cs.creator_id = $1 OR ($2::BIGINT IS NOT NULL AND cs.creator_id = $2::BIGINT))
+         AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW())
        ORDER BY cs.created_at DESC
        LIMIT 50`,
-      [userId]
+      [userId, creatorTgId]
     );
 
     const subCountRes = await pool.query(
       `SELECT COUNT(*) FROM creator_subscriptions 
-       WHERE creator_id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())`,
-      [userId]
+       WHERE (creator_id = $1 OR ($2::BIGINT IS NOT NULL AND creator_id = $2::BIGINT))
+         AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW())`,
+      [userId, creatorTgId]
     );
     const activeSubscribers = Number(subCountRes.rows[0]?.count || 0);
 
@@ -1414,31 +1429,33 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
     const tipsTotalStars = Math.round(Number(tipsTotalRes.rows[0]?.total_stars || 0));
     const tipsCount = Number(tipsTotalRes.rows[0]?.count || 0);
 
-    // 4. Video Stats
+    // 4. Video Stats (strictly indexed numeric comparisons — no ::text cast on v.uploader_id)
     const videosRes = await pool.query(
       `SELECT v.id, v.chat_id, v.message_id, v.caption, v.category, v.views, v.likes_count, v.comments_count, v.created_at, v.cloudflare_id
        FROM videos v
        LEFT JOIN users u ON v.uploader_id = u.user_id
-       WHERE (CAST(v.uploader_id AS TEXT) = CAST($1 AS TEXT) 
+       WHERE (v.uploader_id = $1::BIGINT
+          OR ($3::BIGINT IS NOT NULL AND v.uploader_id = $3::BIGINT)
           OR LOWER(COALESCE(u.username, '')) = LOWER($2))
           AND (v.status = 'ready' OR v.status IS NULL)
           AND (v.status != 'flagged' AND v.status != 'deleted')
           AND (v.flags_count < 5 OR v.flags_count IS NULL)
        ORDER BY v.views DESC
        LIMIT 30`,
-      [userId, creator.username]
+      [userId, creator.username, creatorTgId]
     );
 
     const videoSummaryRes = await pool.query(
       `SELECT COUNT(*) as posts_count, COALESCE(SUM(v.views), 0) as total_views, COALESCE(SUM(v.likes_count), 0) as total_likes
        FROM videos v
        LEFT JOIN users u ON v.uploader_id = u.user_id
-       WHERE (CAST(v.uploader_id AS TEXT) = CAST($1 AS TEXT) 
+       WHERE (v.uploader_id = $1::BIGINT
+          OR ($3::BIGINT IS NOT NULL AND v.uploader_id = $3::BIGINT)
           OR LOWER(COALESCE(u.username, '')) = LOWER($2))
           AND (v.status = 'ready' OR v.status IS NULL)
           AND (v.status != 'flagged' AND v.status != 'deleted')
           AND (v.flags_count < 5 OR v.flags_count IS NULL)`,
-      [userId, creator.username]
+      [userId, creator.username, creatorTgId]
     );
 
     const postsCount = Number(videoSummaryRes.rows[0]?.posts_count || 0);
@@ -1477,7 +1494,7 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error("[CREATOR STUDIO INSIGHTS ERROR]", err);
-    res.status(500).json({ error: "Failed to fetch studio insights" });
+    res.status(err.statusCode || 500).json({ error: err.message || "Failed to fetch studio insights" });
   }
 });
 
@@ -1488,9 +1505,10 @@ router.get("/studio/insights", authenticateToken, async (req, res) => {
 ======================================================= */
 router.get("/upload-quota", authenticateToken, async (req, res) => {
   try {
-    const userId = req.user.id;
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
     const userRes = await pool.query(
       `SELECT id, username, is_creator, role, is_verified, is_managed, subscription_price,
+              COALESCE(is_userbot, FALSE) AS is_userbot,
               COALESCE(email_verified, FALSE) AS email_verified,
               COALESCE(kyc_status, 'unverified') AS kyc_status,
               COALESCE(is_banned, FALSE) AS is_banned, ban_reason
@@ -1499,7 +1517,7 @@ router.get("/upload-quota", authenticateToken, async (req, res) => {
     );
     if (userRes.rows.length === 0) return res.status(404).json({ error: "User not found" });
     const creator = userRes.rows[0];
-    const isAdmin = creator.role === "admin";
+    const isAdmin = isAdminActing || creator.role === "admin";
     const isStoryAllowed = Boolean(isAdmin || creator.is_managed || creator.is_creator || creator.role === "creator");
 
     const [postRes, storyRes, sessRes] = await Promise.all([
@@ -1553,7 +1571,7 @@ router.get("/upload-quota", authenticateToken, async (req, res) => {
       email_verified: Boolean(creator.email_verified || isAdmin),
       is_banned: Boolean(creator.is_banned),
       ban_reason: creator.ban_reason || null,
-      can_publish_vip: Boolean(isCreatorMonetizationEligible(creator)),
+      can_publish_vip: Boolean(isCreatorMonetizationEligible(creator) || (isAdminActing && (creator.is_managed || creator.is_creator))),
       subscription_price: Number(creator.subscription_price || 0),
       active_pending_uploads: Number(sRow.active_pending || 0),
       max_pending_uploads: MAX_PENDING_UPLOAD_SESSIONS,
@@ -1576,7 +1594,7 @@ router.get("/upload-quota", authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error("[UPLOAD QUOTA ERROR]", err.message);
-    return res.status(500).json({ error: "Failed to load upload quota" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to load upload quota" });
   }
 });
 
@@ -1586,12 +1604,14 @@ router.post("/upload-sessions/:internalId/abort", authenticateToken, async (req,
     if (!cleanId || cleanId.length > 100) {
       return res.status(400).json({ error: "Invalid upload session ID." });
     }
+    const actorRes = await pool.query("SELECT role FROM app_users WHERE id = $1 LIMIT 1", [req.user.id]);
+    const actorIsAdmin = actorRes.rows[0]?.role === "admin";
     const updRes = await pool.query(
       `UPDATE media_upload_sessions
        SET status = 'aborted', updated_at = NOW()
-       WHERE internal_id = $1 AND user_id = $2 AND status = 'pending'
+       WHERE internal_id = $1 AND (user_id = $2 OR $3::BOOLEAN = TRUE) AND status = 'pending'
        RETURNING id, r2_key, thumb_key`,
-      [cleanId, req.user.id]
+      [cleanId, req.user.id, actorIsAdmin]
     );
     if (updRes.rows.length > 0) {
       const row = updRes.rows[0];
@@ -1616,7 +1636,6 @@ router.post("/upload-sessions/:internalId/abort", authenticateToken, async (req,
    POST /api/creator/upload
 ======================================================= */
 router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLimiter, upload.single("video"), async (req, res) => {
-  const userId = req.user.id;
   const videoFile = req.file;
   const { caption, category, is_premium } = req.body;
 
@@ -1625,6 +1644,7 @@ router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLi
   }
 
   try {
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
     // 1. Fetch user
     const userRes = await pool.query(
       `SELECT id, username, display_name, is_creator, role, is_verified, is_managed, subscription_price,
@@ -1642,8 +1662,8 @@ router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLi
     const creator = userRes.rows[0];
 
     // Enforce account status, cooldown & 24h upload quota
-    await checkCreatorUploadQuota(userId, creator);
-    await checkUploadSessionBudget(userId, creator, { kind: "post", requestedBytes: Number(videoFile.size || 0) });
+    await checkCreatorUploadQuota(userId, creator, pool, { actorIsAdmin: isAdminActing });
+    await checkUploadSessionBudget(userId, creator, { kind: "post", requestedBytes: Number(videoFile.size || 0), actorIsAdmin: isAdminActing });
 
     // Validate video file extension & minimum size
     const ext = path.extname(videoFile.originalname || "").toLowerCase().replace(".", "");
@@ -1771,7 +1791,7 @@ router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLi
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(721001, $1::int)", [Number(creator.id)]);
-      await checkCreatorUploadQuota(userId, creator, client);
+      await checkCreatorUploadQuota(userId, creator, client, { actorIsAdmin: isAdminActing });
 
       const insertRes = await client.query(
         `INSERT INTO videos (
@@ -1890,10 +1910,10 @@ router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLi
    POST /api/creator/presigned-url
 ======================================================= */
 router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPresignLimiter, async (req, res) => {
-  const userId = req.user.id;
   const { filename, filetype, category, is_premium, fileSize, thumbSize } = req.body || {};
 
   try {
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
     // 1. Fetch user
     const userRes = await pool.query(
       `SELECT id, username, display_name, is_creator, role, is_verified, is_managed, subscription_price,
@@ -1931,10 +1951,11 @@ router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPre
     }
 
     // Enforce account status, cooldown, 24h post quota, pending concurrency cap & 24h storage budget
-    await checkCreatorUploadQuota(userId, creator);
+    await checkCreatorUploadQuota(userId, creator, pool, { actorIsAdmin: isAdminActing });
     await checkUploadSessionBudget(userId, creator, {
       kind: "post",
-      requestedBytes: signedFileSize || 50 * 1024 * 1024
+      requestedBytes: signedFileSize || 50 * 1024 * 1024,
+      actorIsAdmin: isAdminActing
     });
 
     // Validate video file extension & MIME
@@ -2000,7 +2021,6 @@ router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPre
    POST /api/creator/complete-upload
 ======================================================= */
 router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadCompleteLimiter, async (req, res) => {
-  const userId = req.user.id;
   const { internalId, category, is_premium, caption, r2Key, thumbKey } = req.body || {};
 
   if (!internalId || !r2Key) {
@@ -2021,6 +2041,7 @@ router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadC
 
   let sessionRow = null;
   try {
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
     const userRes = await pool.query(
       `SELECT id, username, display_name, avatar_url, is_creator, role, is_verified, is_managed, subscription_price,
               COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status,
@@ -2047,7 +2068,7 @@ router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadC
       return res.status(403).json({ error: "Upload session not found or expired. Please start a fresh upload." });
     }
     sessionRow = sessRes.rows[0];
-    if (Number(sessionRow.user_id) !== Number(creator.id) && creator.role !== "admin") {
+    if (Number(sessionRow.user_id) !== Number(creator.id) && !isAdminActing && creator.role !== "admin") {
       return res.status(403).json({ error: "Upload session does not belong to your account." });
     }
     if (sessionRow.kind !== "post" || sessionRow.r2_key !== cleanR2Key) {
@@ -2065,7 +2086,7 @@ router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadC
     }
 
     // Enforce account status, cooldown & 24h upload quota
-    await checkCreatorUploadQuota(userId, creator);
+    await checkCreatorUploadQuota(userId, creator, pool, { actorIsAdmin: isAdminActing });
 
     // 2. Verify that r2Key extension is allowed
     const r2Ext = path.extname(cleanR2Key).toLowerCase().replace(".", "");
@@ -2176,7 +2197,7 @@ router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadC
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(721001, $1::int)", [Number(creator.id)]);
-      await checkCreatorUploadQuota(userId, creator, client);
+      await checkCreatorUploadQuota(userId, creator, client, { actorIsAdmin: isAdminActing });
 
       const claimRes = await client.query(
         `UPDATE media_upload_sessions
@@ -2489,7 +2510,8 @@ async function queryCreatorTabVideos({
 ======================================================= */
 router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, uploadPresignLimiter, async (req, res) => {
   try {
-    const creator = await resolveStoryCreatorAndQuota(req.user.id);
+    const { effectiveUserId, isAdminActing } = await resolveEffectiveTargetUser(req);
+    const creator = await resolveStoryCreatorAndQuota(effectiveUserId, pool, { actorIsAdmin: isAdminActing });
     const { filename, filetype, media_type, fileSize, thumbSize } = req.body || {};
 
     const cleanMime = String(filetype || "").toLowerCase().trim();
@@ -2526,9 +2548,10 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
       }
     }
 
-    await checkUploadSessionBudget(req.user.id, creator, {
+    await checkUploadSessionBudget(effectiveUserId, creator, {
       kind: "story",
-      requestedBytes: signedFileSize || (inferredType === "image" ? 5 * 1024 * 1024 : 25 * 1024 * 1024)
+      requestedBytes: signedFileSize || (inferredType === "image" ? 5 * 1024 * 1024 : 25 * 1024 * 1024),
+      actorIsAdmin: isAdminActing
     });
 
     if (inferredType === "image") {
@@ -2592,7 +2615,8 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
 
 router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteLimiter, async (req, res) => {
   try {
-    const creator = await resolveStoryCreatorAndQuota(req.user.id);
+    const { effectiveUserId, isAdminActing } = await resolveEffectiveTargetUser(req);
+    const creator = await resolveStoryCreatorAndQuota(effectiveUserId, pool, { actorIsAdmin: isAdminActing });
     const {
       internalId,
       r2Key,
@@ -2635,7 +2659,7 @@ router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteL
       return res.status(403).json({ error: "Story upload session not found or expired. Please share again." });
     }
     const sessionRow = sessRes.rows[0];
-    if (Number(sessionRow.user_id) !== Number(creator.id) && creator.role !== "admin") {
+    if (Number(sessionRow.user_id) !== Number(creator.id) && !isAdminActing && creator.role !== "admin") {
       return res.status(403).json({ error: "Story upload session does not belong to your account." });
     }
     if (sessionRow.kind !== "story" || sessionRow.r2_key !== cleanR2Key) {
@@ -2738,7 +2762,7 @@ router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteL
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(721002, $1::int)", [Number(creator.id)]);
-      await resolveStoryCreatorAndQuota(req.user.id, client);
+      await resolveStoryCreatorAndQuota(effectiveUserId, client, { actorIsAdmin: isAdminActing });
 
       const claimRes = await client.query(
         `UPDATE media_upload_sessions
@@ -2874,9 +2898,10 @@ router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteL
 
 router.get("/stories/manage", authenticateToken, async (req, res) => {
   try {
+    const { effectiveUserId } = await resolveEffectiveTargetUser(req);
     const userRes = await pool.query(
       `SELECT id, username, display_name, avatar_url, role FROM app_users WHERE id = $1`,
-      [req.user.id]
+      [effectiveUserId]
     );
     if (userRes.rows.length === 0) return res.status(401).json({ error: "User not found" });
     const me = userRes.rows[0];
@@ -2947,7 +2972,7 @@ router.get("/stories/manage", authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error("[MANAGE STORIES ERROR]", err);
-    return res.status(500).json({ error: "Failed to load your stories and highlights" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to load your stories and highlights" });
   }
 });
 
@@ -3061,8 +3086,14 @@ router.get("/:username", optionalAuth, async (req, res) => {
     // 1. Search in app_users (use indexed numeric match only when param is numeric)
     const isNumericTarget = /^-?\d+$/.test(String(username).trim());
     let creatorQuery = await pool.query(
-      `SELECT id, username, avatar_url, role, is_premium, settings,
-              is_creator, is_managed, COALESCE(is_userbot, FALSE) AS is_userbot, telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
+      `SELECT id, username, email, avatar_url, role, is_premium, settings,
+              is_creator, COALESCE(is_managed, FALSE) AS is_managed,
+              COALESCE(is_userbot, FALSE) AS is_userbot,
+              COALESCE(is_banned, FALSE) AS is_banned, ban_reason,
+              COALESCE(stars_balance, 0)::int AS stars_balance,
+              COALESCE(earned_stars, 0)::int AS earned_stars,
+              (password_hash IS NOT NULL) AS has_password,
+              telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
               subscription_price, social_links, is_verified, location, website, created_at,
               COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status
        FROM app_users 
@@ -3523,13 +3554,31 @@ router.get("/:username", optionalAuth, async (req, res) => {
       }];
     }
 
+    const canViewAdminPrivateFields = Boolean(isOwner || reqUserRole === "admin");
+    const canAdminManage = Boolean(
+      reqUserRole === "admin" &&
+      !isOwner &&
+      (Boolean(creator.is_managed) || Boolean(creator.is_userbot))
+    );
+    const safeCreatorPayload = { ...creator };
+    if (!canViewAdminPrivateFields) {
+      delete safeCreatorPayload.email;
+      delete safeCreatorPayload.is_banned;
+      delete safeCreatorPayload.ban_reason;
+      delete safeCreatorPayload.stars_balance;
+      delete safeCreatorPayload.earned_stars;
+      delete safeCreatorPayload.has_password;
+    }
+
     res.json({
       creator: {
-        ...creator,
+        ...safeCreatorPayload,
         subscription_price: creatorSubPrice,
+        allow_tips: rawSettings.allow_tips !== false,
         is_private_profile: isPrivateProfile,
         hide_follow_list: hideFollowList,
         can_view_follow_list: canViewFollowList,
+        can_admin_manage: canAdminManage,
         has_active_story: activeStories.length > 0,
         has_viewed_story: hasViewedStory,
         active_story: activeStory,
@@ -4124,7 +4173,12 @@ router.post("/:username/highlights", authenticateOwnerOrApiKey, highlightMutateL
       }
       isAdminUser = currentUser.role === "admin";
       isOwner = isAdminUser || currentUser.username.toLowerCase() === username.toLowerCase();
-      userId = currentUser.id;
+      if (isAdminUser && currentUser.username.toLowerCase() !== username.toLowerCase()) {
+        const targetRes = await pool.query(`SELECT id FROM app_users WHERE LOWER(username) = LOWER($1) LIMIT 1`, [username]);
+        userId = targetRes.rows[0]?.id || currentUser.id;
+      } else {
+        userId = currentUser.id;
+      }
     }
 
     if (!isOwner) {

@@ -9,7 +9,7 @@ import {
  * Tracks debounced username format and server availability state.
  * Status values: "unchanged" | "checking" | "available" | "taken" | "invalid"
  */
-export default function useUsernameAvailability(rawUsername, currentUsername = "", enabled = true) {
+export default function useUsernameAvailability(rawUsername, currentUsername = "", enabled = true, excludeUserId = null) {
   const [state, setState] = useState({ status: "unchanged", error: null });
 
   useEffect(() => {
@@ -39,7 +39,7 @@ export default function useUsernameAvailability(rawUsername, currentUsername = "
 
     const timer = setTimeout(async () => {
       try {
-        const data = await checkUsernameAvailability(clean, controller.signal);
+        const data = await checkUsernameAvailability(clean, controller.signal, excludeUserId);
         if (controller.signal.aborted) return;
         if (data.available) {
           setState({ status: "available", error: null });
@@ -62,7 +62,7 @@ export default function useUsernameAvailability(rawUsername, currentUsername = "
       clearTimeout(timer);
       controller.abort();
     };
-  }, [rawUsername, currentUsername, enabled]);
+  }, [rawUsername, currentUsername, enabled, excludeUserId]);
 
   return state;
 }

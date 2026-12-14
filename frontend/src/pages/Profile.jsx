@@ -553,10 +553,16 @@ export default function Profile({
     }
   }, [user?.username, user?.is_creator, fetchLimit]);
 
-  // 🟢 Live Avatar Sync: Immediately update creator's cached tab videos when avatar is updated
+  // 🟢 Live Avatar Sync: Immediately update creator's cached tab videos when own avatar is updated
   useEffect(() => {
     const handleAvatarUpdate = (e) => {
-      const newUrl = e.detail?.avatarUrl;
+      const detail = e.detail || {};
+      const evUserId = detail.userId ?? detail.user?.id;
+      const evUsername = String(detail.username || detail.user?.username || "").replace(/^@/, "").toLowerCase();
+      const myUsername = String(user?.username || "").replace(/^@/, "").toLowerCase();
+      if (evUserId && user?.id && Number(evUserId) !== Number(user.id)) return;
+      if (!evUserId && evUsername && myUsername && evUsername !== myUsername) return;
+      const newUrl = detail.avatarUrl || detail.user?.avatar_url;
       if (newUrl) {
         setCreatorPosts(prev => prev.map(v => ({ ...v, avatar_url: newUrl })));
         setCreatorPremiumPosts(prev => prev.map(v => ({ ...v, avatar_url: newUrl })));
@@ -564,7 +570,7 @@ export default function Profile({
     };
     window.addEventListener("userAvatarUpdated", handleAvatarUpdate);
     return () => window.removeEventListener("userAvatarUpdated", handleAvatarUpdate);
-  }, []);
+  }, [user?.id, user?.username]);
 
   useEffect(() => {
     const handleRepostSync = (e) => {

@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { 
   ArrowLeft, Heart, Lock, Grid3X3, Repeat2,
   MapPin, Globe, Sparkles, Send, Play, Loader2,
-  Film, Link2, Check, ChevronDown, Plus, UserPlus, X, Gift, MoreHorizontal
+  Film, Link2, Check, ChevronDown, Plus, UserPlus, X, Gift, MoreHorizontal, Settings
 } from "lucide-react";
 import { FaTelegram, FaWhatsapp, FaXTwitter } from "react-icons/fa6";
 import { AtelierShareGlyph } from "./AtelierIdentity";
@@ -42,6 +42,7 @@ import {
   getCachedCreator, 
   setCachedCreator, 
   updateCachedCreator, 
+  clearCreatorCache,
   saveCreatorScroll, 
   getCreatorScroll, 
   getGlobalFollow, 
@@ -49,6 +50,11 @@ import {
 } from "../utils/creatorProfileCache";
 import { trackEvent } from "../utils/behaviorTracker";
 import { navigateSpa } from "../utils/viewer";
+
+const SettingsView = lazy(() => import("./SettingsView"));
+const EditProfileModal = lazy(() => import("./EditProfileModal"));
+const CreatorStudioModal = lazy(() => import("./CreatorStudioModal"));
+const CreatorUploadModal = lazy(() => import("./CreatorUploadModal"));
 
 const navigateFromCreatorDesktop = (detail, fallbackUrl, onFallbackClose) => {
   if (typeof window !== "undefined" && window.__nhmSpaTabHandlerActive) {
@@ -184,7 +190,39 @@ export default function CreatorProfileModal({
   const [showScrolledHeader, setShowScrolledHeader] = useState(() => getCreatorScroll(normalizedTarget) > 105);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
   const [showStoryComposer, setShowStoryComposer] = useState(false);
-  const isAnyModalOpen = Boolean(showTipModal || showSubscribeModal || optionsVideo || reportedVideo || followListTab || showAvatarPreview || showStoryComposer);
+
+  // Admin Profile Management Settings & Sub-Modals (for Managed Creators & Userbots)
+  const [showAdminSettings, setShowAdminSettings] = useState(false);
+  const [adminSettingsZIndex, setAdminSettingsZIndex] = useState(() => getNextOverlayZIndex());
+  const [adminSubModalZIndex, setAdminSubModalZIndex] = useState(() => getNextOverlayZIndex());
+  const [showAdminEditModal, setShowAdminEditModal] = useState(false);
+  const [showAdminStudioModal, setShowAdminStudioModal] = useState(false);
+  const [showAdminUploadModal, setShowAdminUploadModal] = useState(false);
+  const [adminUploadDefaultCategory, setAdminUploadDefaultCategory] = useState("community");
+  const adminSettingsPresence = useMotionPresence(showAdminSettings, MOTION_DURATIONS.pop);
+  const handleCloseAdminSettings = useModalHistory(
+    showAdminSettings,
+    () => setShowAdminSettings(false),
+    "creatorAdminSettings"
+  );
+  const activeCreatorIdRef = useRef(initialCache?.creatorData?.id || null);
+  useEffect(() => {
+    if (creatorData?.id) activeCreatorIdRef.current = creatorData.id;
+  }, [creatorData?.id]);
+
+  const isAnyModalOpen = Boolean(
+    showTipModal ||
+    showSubscribeModal ||
+    optionsVideo ||
+    reportedVideo ||
+    followListTab ||
+    showAvatarPreview ||
+    showStoryComposer ||
+    showAdminSettings ||
+    showAdminEditModal ||
+    showAdminStudioModal ||
+    showAdminUploadModal
+  );
   const isMediaPaused = Boolean(isAnyModalOpen || isCoveredByOverlay);
   const [tabVideos, setTabVideos] = useState(() => initialCache?.tabVideos || {
     posts: initialCache?.videos || [],
@@ -717,6 +755,17 @@ export default function CreatorProfileModal({
     setActiveGroup(null);
 
     const cached = getCachedCreator(targetKey);
+    const isSameAccountRename = Boolean(
+      cached?.creatorData?.id &&
+      activeCreatorIdRef.current &&
+      Number(cached.creatorData.id) === Number(activeCreatorIdRef.current)
+    );
+    if (!isSameAccountRename) {
+      setShowAdminSettings(false);
+      setShowAdminEditModal(false);
+      setShowAdminStudioModal(false);
+      setShowAdminUploadModal(false);
+    }
     if (cached && cached.creatorData) {
       const cachedPostsFallback = (cached.tabVideos?.posts && cached.tabVideos.posts.length > 0)
         ? cached.tabVideos.posts
@@ -877,13 +926,42 @@ export default function CreatorProfileModal({
       }));
     };
 
+    const handleCreatorPostCreated = (event) => {
+      const newVideo = event?.detail?.video;
+      if (!newVideo?.message_id) return;
+      if (!activeCreatorIdRef.current || Number(newVideo.uploader_id) !== Number(activeCreatorIdRef.current)) return;
+      const isVip = String(newVideo.category || "").toLowerCase().trim() === "premium" || Boolean(newVideo.is_premium);
+      setVideos((prev) => (prev.some((v) => String(v.message_id) === String(newVideo.message_id)) ? prev : [newVideo, ...prev]));
+      setTabVideos((prev) => ({
+        ...prev,
+        posts: (prev.posts || []).some((v) => String(v.message_id) === String(newVideo.message_id))
+          ? prev.posts
+          : [newVideo, ...(prev.posts || [])],
+        reels: (prev.reels || []).some((v) => String(v.message_id) === String(newVideo.message_id))
+          ? prev.reels
+          : [newVideo, ...(prev.reels || [])],
+        premium: isVip && !(prev.premium || []).some((v) => String(v.message_id) === String(newVideo.message_id))
+          ? [newVideo, ...(prev.premium || [])]
+          : (prev.premium || [])
+      }));
+      setCreatorData((prev) => prev ? {
+        ...prev,
+        stats: {
+          ...(prev.stats || {}),
+          posts: Number(prev.stats?.posts || 0) + 1
+        }
+      } : prev);
+    };
+
     window.addEventListener("videoDeleted", handleVideoDeleted);
     window.addEventListener("videoUpdated", handleVideoUpdated);
     window.addEventListener("videoRepostChanged", handleRepostSync);
+    window.addEventListener("creatorPostCreated", handleCreatorPostCreated);
     return () => {
       window.removeEventListener("videoDeleted", handleVideoDeleted);
       window.removeEventListener("videoUpdated", handleVideoUpdated);
       window.removeEventListener("videoRepostChanged", handleRepostSync);
+      window.removeEventListener("creatorPostCreated", handleCreatorPostCreated);
     };
   }, []);
 
@@ -1170,6 +1248,119 @@ export default function CreatorProfileModal({
       (currentUser.id && creatorData?.id && String(currentUser.id) === String(creatorData.id))
     ))
   );
+  const canAdminManage = Boolean(
+    currentUser?.role === "admin" &&
+    !isOwner &&
+    creatorData?.id &&
+    (creatorData?.can_admin_manage || creatorData?.is_managed || creatorData?.is_userbot)
+  );
+
+  const handleOpenAdminSettings = useCallback(() => {
+    if (!canAdminManage) return;
+    setAdminSettingsZIndex(getNextOverlayZIndex());
+    setShowAdminSettings(true);
+    // Ensure admin-private fields (email, is_banned, stars_balance, has_password) are hydrated if loaded from an older cache
+    if (creatorData && creatorData.is_banned === undefined && creatorData.email === undefined) {
+      fetchCreator(normalizedTarget, true);
+    }
+  }, [canAdminManage, creatorData, fetchCreator, normalizedTarget]);
+
+  const handleAdminUserUpdated = useCallback((updatedPatch) => {
+    if (!updatedPatch) return;
+    setCreatorData((prev) => {
+      if (!prev) return prev;
+      const mergedSettings = updatedPatch.settings
+        ? { ...(prev.settings || {}), ...updatedPatch.settings }
+        : prev.settings;
+      const nextCreator = {
+        ...prev,
+        ...updatedPatch,
+        settings: mergedSettings,
+        allow_tips: mergedSettings ? mergedSettings.allow_tips !== false : (prev.allow_tips !== false),
+        is_private_profile: mergedSettings ? Boolean(mergedSettings.private_profile) : prev.is_private_profile,
+        hide_follow_list: mergedSettings ? Boolean(mergedSettings.hide_follow_list || mergedSettings.private_profile) : prev.hide_follow_list,
+        stats: prev.stats,
+        highlights: prev.highlights,
+        active_stories: prev.active_stories,
+        active_story: prev.active_story
+      };
+      nextCreator.can_admin_manage = Boolean(
+        currentUser?.role === "admin" &&
+        !nextCreator.is_owner &&
+        (nextCreator.is_managed || nextCreator.is_userbot)
+      );
+
+      const nextKey = String(nextCreator.username || normalizedTarget).toLowerCase().replace(/^@/, "").trim();
+      const existingCached = getCachedCreator(normalizedTarget) || {};
+      setCachedCreator(nextKey, {
+        ...existingCached,
+        creatorData: nextCreator,
+        videos: tabVideos.posts || existingCached.videos || [],
+        tabVideos,
+        tabPages,
+        tabHasMore,
+        loadedTabs,
+        highlights,
+        isSubscribed,
+        isFollowing,
+        subscribersCount,
+        followersCount,
+        followingCount
+      });
+      return nextCreator;
+    });
+
+    if (
+      updatedPatch.avatar_url !== undefined ||
+      updatedPatch.display_name !== undefined ||
+      updatedPatch.username !== undefined ||
+      updatedPatch.is_verified !== undefined ||
+      updatedPatch.subscription_price !== undefined
+    ) {
+      const syncItem = (v) => {
+        if (v.reposted_by) return v;
+        return {
+          ...v,
+          ...(updatedPatch.avatar_url !== undefined ? { avatar_url: updatedPatch.avatar_url } : {}),
+          ...(updatedPatch.display_name !== undefined ? { uploader_name: updatedPatch.display_name, display_name: updatedPatch.display_name } : {}),
+          ...(updatedPatch.username !== undefined ? { uploader_handle: updatedPatch.username } : {}),
+          ...(updatedPatch.is_verified !== undefined ? { is_verified: Boolean(updatedPatch.is_verified) } : {}),
+          ...(updatedPatch.subscription_price !== undefined ? { subscription_price: Number(updatedPatch.subscription_price || 0) } : {})
+        };
+      };
+      setVideos((prev) => prev.map(syncItem));
+      setTabVideos((prev) => ({
+        ...prev,
+        posts: (prev.posts || []).map(syncItem),
+        reels: (prev.reels || []).map(syncItem),
+        premium: (prev.premium || []).map(syncItem)
+      }));
+    }
+  }, [
+    currentUser?.role,
+    normalizedTarget,
+    tabVideos,
+    tabPages,
+    tabHasMore,
+    loadedTabs,
+    highlights,
+    isSubscribed,
+    isFollowing,
+    subscribersCount,
+    followersCount,
+    followingCount
+  ]);
+
+  const handleAdminAccountDeleted = useCallback(() => {
+    setShowAdminEditModal(false);
+    setShowAdminStudioModal(false);
+    setShowAdminUploadModal(false);
+    clearCreatorCache();
+    handleCloseAdminSettings();
+    setTimeout(() => {
+      onClose?.();
+    }, 120);
+  }, [handleCloseAdminSettings, onClose]);
   const rawAvatarUrl = (isOwner && currentUser?.avatar_url)
     ? currentUser.avatar_url
     : (cleanUname === "naijaxxx"
@@ -1447,6 +1638,18 @@ export default function CreatorProfileModal({
                         @{cleanUname}
                       </span>
                       {creatorData?.is_verified && <TwitterVerifiedBadge size={14} style={{ flexShrink: 0 }} />}
+                      {canAdminManage && creatorData?.is_banned && (
+                        <span style={{
+                          fontSize: "10px",
+                          fontWeight: "700",
+                          padding: "2px 7px",
+                          borderRadius: "9999px",
+                          backgroundColor: "rgba(244, 63, 94, 0.16)",
+                          color: "#fda4af"
+                        }}>
+                          Suspended
+                        </span>
+                      )}
                     </div>
 
                     {/* Line 3: 3-Column Stats (Stops around half subscribe button, does NOT go below Avatar) */}
@@ -1657,6 +1860,18 @@ export default function CreatorProfileModal({
                         @{cleanUname}
                       </span>
                       {creatorData?.is_verified && <TwitterVerifiedBadge size={15} style={{ flexShrink: 0 }} />}
+                      {canAdminManage && creatorData?.is_banned && (
+                        <span style={{
+                          fontSize: "11px",
+                          fontWeight: "700",
+                          padding: "2px 8px",
+                          borderRadius: "9999px",
+                          backgroundColor: "rgba(244, 63, 94, 0.16)",
+                          color: "#fda4af"
+                        }}>
+                          Suspended
+                        </span>
+                      )}
                     </div>
 
                     {/* Line 3: Followers, following, likes count (TikTok style with labels below) */}
@@ -1873,8 +2088,9 @@ export default function CreatorProfileModal({
             <StoryHighlightsTray
               highlights={highlights}
               creator={creatorData}
-              isOwner={Boolean(creatorData?.is_owner)}
-              canCreateHighlights={Boolean(creatorData?.is_owner)}
+              isOwner={Boolean(creatorData?.is_owner || canAdminManage)}
+              canCreateHighlights={Boolean(creatorData?.is_owner || canAdminManage)}
+              targetUserId={canAdminManage ? creatorData?.id : null}
               onPostStory={() => setShowStoryComposer(true)}
               onHighlightCreated={(newHl) => {
                 setHighlights((prev) => [newHl, ...prev.filter(h => h.id !== newHl.id && !h.is_auto)]);
@@ -1895,7 +2111,8 @@ export default function CreatorProfileModal({
               <StoryComposerModal
                 isOpen={showStoryComposer}
                 onClose={() => setShowStoryComposer(false)}
-                user={currentUser || creatorData}
+                user={canAdminManage ? creatorData : (currentUser || creatorData)}
+                targetUserId={canAdminManage ? creatorData?.id : null}
               />
             )}
 
@@ -2300,6 +2517,17 @@ export default function CreatorProfileModal({
                   <button onClick={handleShare} style={desktopHeaderIconBtnStyle} title="Share Profile">
                     <AtelierShareGlyph size={20} color="#d4d4d8" />
                   </button>
+                  {!loading && !error && canAdminManage && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAdminSettings}
+                      style={desktopHeaderIconBtnStyle}
+                      title="Manage account settings"
+                      aria-label="Manage account settings"
+                    >
+                      <Settings size={20} strokeWidth={1.85} color="#f3f4f6" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2436,6 +2664,17 @@ export default function CreatorProfileModal({
               <button onClick={handleShare} style={navBtnStyle} title="Share Profile">
                 <AtelierShareGlyph size={24} color="#d4d4d8" />
               </button>
+              {!loading && !error && canAdminManage && (
+                <button
+                  type="button"
+                  onClick={handleOpenAdminSettings}
+                  style={navBtnStyle}
+                  title="Manage account settings"
+                  aria-label="Manage account settings"
+                >
+                  <Settings size={22} strokeWidth={1.75} color="#f3f4f6" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -2548,6 +2787,95 @@ export default function CreatorProfileModal({
             if (followingDelta) setFollowingCount(prev => Math.max(0, prev + followingDelta));
           }}
         />
+      )}
+
+      {/* 🛡️ ADMIN SETTINGS & MANAGEMENT MODALS FOR MANAGED CREATORS & USERBOTS */}
+      {adminSettingsPresence.mounted && creatorData?.id && (
+        <Suspense fallback={null}>
+          <SettingsView
+            user={creatorData}
+            creatorStats={{
+              ...(creatorData?.stats || {}),
+              followers: followersCount,
+              following: followingCount,
+              subscribers: subscribersCount
+            }}
+            adminManageMode={true}
+            targetUserId={creatorData.id}
+            zIndex={adminSettingsZIndex}
+            isActive={!adminSettingsPresence.isExiting}
+            isExiting={adminSettingsPresence.isExiting}
+            onBack={handleCloseAdminSettings}
+            onOpenEditProfile={() => {
+              setAdminSubModalZIndex(getNextOverlayZIndex());
+              setShowAdminEditModal(true);
+            }}
+            onOpenCreatorStudio={() => {
+              setAdminSubModalZIndex(getNextOverlayZIndex());
+              setShowAdminStudioModal(true);
+            }}
+            onOpenUpload={() => {
+              setAdminUploadDefaultCategory(activeTab === "premium" && isMonetizedCreator ? "premium" : "community");
+              setAdminSubModalZIndex(getNextOverlayZIndex());
+              setShowAdminUploadModal(true);
+            }}
+            onOpenPostStory={() => setShowStoryComposer(true)}
+            onShareProfile={handleShare}
+            onUpdateUser={handleAdminUserUpdated}
+            onAccountDeleted={handleAdminAccountDeleted}
+          />
+        </Suspense>
+      )}
+
+      {showAdminEditModal && creatorData?.id && (
+        <Suspense fallback={null}>
+          <EditProfileModal
+            user={creatorData}
+            adminManageMode={true}
+            targetUserId={creatorData.id}
+            zIndex={adminSubModalZIndex}
+            onClose={() => setShowAdminEditModal(false)}
+            onUpdateSuccess={(updatedUser, shouldClose = true) => {
+              handleAdminUserUpdated(updatedUser);
+              if (shouldClose) setShowAdminEditModal(false);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {showAdminStudioModal && creatorData?.id && (
+        <Suspense fallback={null}>
+          <CreatorStudioModal
+            isOpen={showAdminStudioModal}
+            onClose={() => setShowAdminStudioModal(false)}
+            user={creatorData}
+            adminManageMode={true}
+            targetUserId={creatorData.id}
+            zIndex={adminSubModalZIndex}
+            onReturnToProfile={() => {
+              setShowAdminStudioModal(false);
+              setTimeout(() => handleCloseAdminSettings(), 100);
+            }}
+            onUpdateUser={handleAdminUserUpdated}
+          />
+        </Suspense>
+      )}
+
+      {showAdminUploadModal && creatorData?.id && (
+        <Suspense fallback={null}>
+          <CreatorUploadModal
+            isOpen={showAdminUploadModal}
+            onClose={() => setShowAdminUploadModal(false)}
+            defaultCategory={adminUploadDefaultCategory}
+            user={creatorData}
+            targetUserId={creatorData.id}
+            zIndex={adminSubModalZIndex}
+            onUpdateUser={handleAdminUserUpdated}
+            onSuccess={() => {
+              fetchCreator(normalizedTarget, true);
+            }}
+          />
+        </Suspense>
       )}
 
       <style>{`

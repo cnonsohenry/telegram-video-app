@@ -1222,6 +1222,25 @@ export default function App() {
       }
     };
 
+    const handleCreatorUsernameUpdated = (e) => {
+      const oldU = String(e?.detail?.oldUsername || "").replace(/^@/, "").trim().toLowerCase();
+      const newU = String(e?.detail?.newUsername || "").replace(/^@/, "").trim();
+      if (!newU) return;
+      const currentViewing = String(viewingCreatorRef.current || "").replace(/^@/, "").trim().toLowerCase();
+      if (!currentViewing || (oldU && currentViewing !== oldU)) return;
+      viewingCreatorRef.current = newU;
+      lastOpenCreatorTargetRef.current = newU.toLowerCase();
+      setViewingCreator(newU);
+      const st = window.history.state || {};
+      if (st.creatorProfile) {
+        window.history.replaceState(
+          { ...st, creatorProfile: newU },
+          document.title,
+          `/?creator=${encodeURIComponent(newU)}`
+        );
+      }
+    };
+
     const handleOpenFeedbackSheet = (e) => {
       const d = e?.detail || {};
       setFeedbackSheetState({
@@ -1248,6 +1267,7 @@ export default function App() {
     window.addEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
     window.addEventListener("openSharedVideo", handleOpenSharedVideoEvent);
     window.addEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
+    window.addEventListener("creatorUsernameUpdated", handleCreatorUsernameUpdated);
     return () => {
       window.__nhmSpaTabHandlerActive = false;
       window.removeEventListener("navigateToTab", handleNavigateTabEvent);
@@ -1266,6 +1286,7 @@ export default function App() {
       window.removeEventListener("openStarStore", handleOpenStarStoreEvent);
       window.removeEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
       window.removeEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
+      window.removeEventListener("creatorUsernameUpdated", handleCreatorUsernameUpdated);
     };
   }, [handleTabSwitch, handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
 

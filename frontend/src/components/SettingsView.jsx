@@ -28,7 +28,19 @@ import {
   Sparkles,
   Clock,
   Star,
-  AlertCircle
+  AlertCircle,
+  Bot,
+  SlidersHorizontal,
+  RefreshCw,
+  Ban,
+  CheckCircle2,
+  FileText,
+  Camera,
+  Activity,
+  MessageSquare,
+  Users,
+  Send,
+  Loader2
 } from "lucide-react";
 import LegalFooter from "./LegalFooter";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
@@ -56,25 +68,53 @@ export default function SettingsView({
   onOpenFanView,
   onOpenBecomeCreator,
   onOpenUpload,
+  onOpenPostStory = null,
   onShareProfile,
   onUpdateUser,
+  onAccountDeleted = null,
+  adminManageMode = false,
+  targetUserId = null,
+  zIndex = null,
   isActive = true,
   isExiting = false
 }) {
+  const isAdminTargetMode = Boolean(adminManageMode && targetUserId);
+  const baseZ = zIndex || 99999;
+  const isCanonicalNaijaxxx = String(user?.id || targetUserId) === "458" || String(user?.username || "").toLowerCase() === "naijaxxx";
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [activeSubView, setActiveSubView] = useState(null); // 'account' | 'privacy' | 'notifications' | 'media' | 'subscriptions' | 'about'
+  const [showBanSheet, setShowBanSheet] = useState(false);
+  const [banReasonInput, setBanReasonInput] = useState("");
+  const [adminActionLoading, setAdminActionLoading] = useState("");
+  const [activeSubView, setActiveSubView] = useState(null); // 'account' | 'privacy' | 'notifications' | 'media' | 'subscriptions' | 'about' | 'admin_controls' | 'admin_notes' | 'userbot_activity'
   const [subViewDir, setSubViewDir] = useState("initial");
   const prevSubViewRef = useRef(null);
   const [accountModalType, setAccountModalType] = useState(null); // null | 'username' | 'password'
   const handleCloseAccountModal = useModalHistory(
     Boolean(accountModalType && isActive),
     () => setAccountModalType(null),
-    "settingsAccountEdit"
+    isAdminTargetMode ? "adminSettingsAccountEdit" : "settingsAccountEdit"
   );
   const [showSearchModal, setShowSearchModal] = useState(false);
   const searchPresence = useMotionPresence(Boolean(showSearchModal && isActive), MOTION_DURATIONS.pop);
   const [searchQuery, setSearchQuery] = useState("");
   const [isDesktop, setIsDesktop] = useState(window.innerWidth > 1024);
+
+  // Admin controls form state
+  const [adminPriceInput, setAdminPriceInput] = useState(String(user?.subscription_price || 0));
+  const [adminSourceChannel, setAdminSourceChannel] = useState(user?.source_channel || "");
+  const [adminTelegramId, setAdminTelegramId] = useState(user?.telegram_user_id ? String(user.telegram_user_id) : "");
+
+  // Admin CRM notes state
+  const [crmNotes, setCrmNotes] = useState([]);
+  const [crmNotesLoading, setCrmNotesLoading] = useState(false);
+  const [newNoteText, setNewNoteText] = useState("");
+  const [newNoteTag, setNewNoteTag] = useState("general");
+  const [savingNote, setSavingNote] = useState(false);
+
+  // Admin Userbot activity dossier state
+  const [botActivityTab, setBotActivityTab] = useState("videos"); // 'videos' | 'comments' | 'following'
+  const [botActivityData, setBotActivityData] = useState({ videos: [], comments: [], following: [] });
+  const [botActivityLoading, setBotActivityLoading] = useState(false);
 
   const searchInputRef = useRef(null);
   const panelRef = useRef(null);
@@ -93,14 +133,19 @@ export default function SettingsView({
 
   // Back Button integration for modals & sub-views in Settings
   const handleCloseLogoutConfirm = useModalHistory(
-    Boolean(showLogoutConfirm && isActive),
+    Boolean(showLogoutConfirm && isActive && !isAdminTargetMode),
     () => setShowLogoutConfirm(false),
     "logoutConfirm"
+  );
+  const handleCloseBanSheet = useModalHistory(
+    Boolean(showBanSheet && isActive && isAdminTargetMode),
+    () => setShowBanSheet(false),
+    "adminSettingsBanSheet"
   );
   const handleCloseSubView = useModalHistory(
     Boolean(activeSubView && isActive),
     () => setActiveSubView(null),
-    "settingsModal"
+    isAdminTargetMode ? "adminSettingsSub" : "settingsModal"
   );
   const handleCloseSearchModal = useModalHistory(
     Boolean(showSearchModal && isActive),
@@ -108,12 +153,12 @@ export default function SettingsView({
       setShowSearchModal(false);
       setSearchQuery("");
     },
-    "settingsSearch"
+    isAdminTargetMode ? "adminSettingsSearch" : "settingsSearch"
   );
 
   useSwipeBack({
     ref: panelRef,
-    enabled: !isDesktop && Boolean(isActive) && !isExiting && !showSearchModal && !showLogoutConfirm && !accountModalType,
+    enabled: !isDesktop && Boolean(isActive) && !isExiting && !showSearchModal && !showLogoutConfirm && !showBanSheet && !accountModalType,
     keepOffscreenOnCommit: !activeSubView,
     onBack: () => {
       if (activeSubView) handleCloseSubView();
@@ -147,6 +192,77 @@ export default function SettingsView({
   const [notifLikes, setNotifLikes] = useState(user?.settings?.notif_likes !== false);
   const [notifDrops, setNotifDrops] = useState(user?.settings?.notif_drops !== false);
 
+  // Keep toggles & admin form fields in sync when target user data updates
+  useEffect(() => {
+    setPrivateProfile(Boolean(user?.settings?.private_profile));
+    setHideFollowList(Boolean(user?.settings?.hide_follow_list));
+    setShowLikes(user?.settings?.show_likes !== false);
+    setAllowTips(user?.settings?.allow_tips !== false);
+    setNotifSubs(user?.settings?.notif_subs !== false);
+    setNotifLikes(user?.settings?.notif_likes !== false);
+    setNotifDrops(user?.settings?.notif_drops !== false);
+  }, [user?.id, user?.settings]);
+
+  useEffect(() => {
+    setAdminPriceInput(String(user?.subscription_price || 0));
+    setAdminSourceChannel(isCanonicalNaijaxxx ? "-1004344719694" : (user?.source_channel || ""));
+    setAdminTelegramId(user?.telegram_user_id ? String(user.telegram_user_id) : "");
+  }, [user?.id, user?.subscription_price, user?.source_channel, user?.telegram_user_id, isCanonicalNaijaxxx]);
+
+  // Load CRM notes when entering admin_notes subview
+  useEffect(() => {
+    if (!isAdminTargetMode || activeSubView !== "admin_notes") return;
+    let cancelled = false;
+    const loadNotes = async () => {
+      setCrmNotesLoading(true);
+      try {
+        const token = localStorage.getItem("token");
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creators/${encodeURIComponent(targetUserId)}/notes`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok) {
+          setCrmNotes(Array.isArray(data.notes) ? data.notes : []);
+        }
+      } catch {
+        if (!cancelled) showToast("Could not load admin notes", "error");
+      } finally {
+        if (!cancelled) setCrmNotesLoading(false);
+      }
+    };
+    loadNotes();
+    return () => { cancelled = true; };
+  }, [isAdminTargetMode, activeSubView, targetUserId]);
+
+  // Load Userbot activity dossier when entering userbot_activity subview
+  useEffect(() => {
+    if (!isAdminTargetMode || activeSubView !== "userbot_activity") return;
+    let cancelled = false;
+    const loadActivity = async () => {
+      setBotActivityLoading(true);
+      try {
+        const token = localStorage.getItem("token");
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/userbots/${encodeURIComponent(targetUserId)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok) {
+          setBotActivityData({
+            videos: data.videos || [],
+            comments: data.comments || [],
+            following: data.following || []
+          });
+        }
+      } catch {
+        if (!cancelled) showToast("Could not load userbot activity", "error");
+      } finally {
+        if (!cancelled) setBotActivityLoading(false);
+      }
+    };
+    loadActivity();
+    return () => { cancelled = true; };
+  }, [isAdminTargetMode, activeSubView, targetUserId]);
+
   // Cache storage state
   const [cacheSize, setCacheSize] = useState("18.4 MB");
   const [isClearingCache, setIsClearingCache] = useState(false);
@@ -176,16 +292,228 @@ export default function SettingsView({
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ settings: newSettings })
+        body: JSON.stringify({
+          ...(isAdminTargetMode ? { target_user_id: targetUserId } : {}),
+          settings: newSettings
+        })
       });
       if (res.ok) {
         const data = await res.json();
         if (data.settings && onUpdateUser && user) {
           onUpdateUser({ ...user, settings: data.settings });
         }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error || "Failed to save setting", "error");
       }
     } catch (err) {
       console.error("Settings sync failed", err);
+    }
+  };
+
+  // ==================== ADMIN MANAGEMENT ACTIONS ====================
+  const handleAdminCreatorPatch = async (patchPayload, successMsg, loadingKey = "patch") => {
+    if (!isAdminTargetMode || adminActionLoading) return false;
+    setAdminActionLoading(loadingKey);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creator/${encodeURIComponent(targetUserId)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(patchPayload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update account");
+      }
+      if (data.creator && onUpdateUser) {
+        onUpdateUser({ ...(user || {}), ...data.creator });
+      }
+      showToast(successMsg || "Account updated", "success");
+      return true;
+    } catch (err) {
+      showToast(err.message || "Update failed", "error");
+      return false;
+    } finally {
+      setAdminActionLoading("");
+    }
+  };
+
+  const handleAdminSyncTelegram = async () => {
+    if (!isAdminTargetMode || adminActionLoading) return;
+    setAdminActionLoading("sync_tg");
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creator/${encodeURIComponent(targetUserId)}/sync-telegram`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          source_channel: isCanonicalNaijaxxx ? "-1004344719694" : (adminSourceChannel.trim() || undefined)
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Telegram sync failed");
+      }
+      if (data.creator && onUpdateUser) {
+        onUpdateUser({ ...(user || {}), ...data.creator });
+      }
+      showToast(data.notice || "Profile synced from Telegram!", "success");
+    } catch (err) {
+      showToast(err.message || "Telegram sync failed", "error");
+    } finally {
+      setAdminActionLoading("");
+    }
+  };
+
+  const handleAdminToggleBan = async (nextBanned) => {
+    if (!isAdminTargetMode || adminActionLoading) return;
+    setAdminActionLoading("ban");
+    try {
+      const token = localStorage.getItem("token");
+      const reason = nextBanned ? (banReasonInput.trim() || "Suspended by admin") : "";
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/user/${encodeURIComponent(targetUserId)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          is_banned: Boolean(nextBanned),
+          ban_reason: reason
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update account status");
+      }
+      if (onUpdateUser) {
+        onUpdateUser({
+          ...(user || {}),
+          ...(data.user || {}),
+          is_banned: Boolean(nextBanned),
+          ban_reason: reason
+        });
+      }
+      showToast(
+        nextBanned ? `@${user?.username || "account"} suspended` : `@${user?.username || "account"} restored`,
+        nextBanned ? "info" : "success"
+      );
+      handleCloseBanSheet();
+    } catch (err) {
+      showToast(err.message || "Failed to update account status", "error");
+    } finally {
+      setAdminActionLoading("");
+    }
+  };
+
+  const handleAdminDeleteAccount = async () => {
+    if (!isAdminTargetMode || adminActionLoading) return;
+    const confirmed = await showConfirm({
+      title: `Delete @${user?.username || "account"}?`,
+      message: "This permanently removes this account and its interactions. Uploaded videos are detached rather than wiped. This action cannot be undone.",
+      confirmText: "Delete account",
+      cancelText: "Cancel",
+      destructive: true
+    });
+    if (!confirmed) return;
+
+    setAdminActionLoading("delete");
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/user/${encodeURIComponent(targetUserId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to delete account");
+      }
+      showToast(`Deleted @${user?.username || "account"}`, "success");
+      onAccountDeleted?.(targetUserId);
+    } catch (err) {
+      showToast(err.message || "Failed to delete account", "error");
+    } finally {
+      setAdminActionLoading("");
+    }
+  };
+
+  const handleAddCrmNote = async (e) => {
+    e?.preventDefault?.();
+    const text = newNoteText.trim();
+    if (!text || savingNote || !isAdminTargetMode) return;
+    setSavingNote(true);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creators/${encodeURIComponent(targetUserId)}/notes`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ note_text: text, tag: newNoteTag })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to add note");
+      }
+      if (data.note) {
+        setCrmNotes((prev) => [data.note, ...prev]);
+      }
+      setNewNoteText("");
+      showToast("Note added", "success");
+    } catch (err) {
+      showToast(err.message || "Failed to add note", "error");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteCrmNote = async (noteId) => {
+    if (!noteId || !isAdminTargetMode) return;
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creators/notes/${encodeURIComponent(noteId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error("Failed to delete note");
+      setCrmNotes((prev) => prev.filter((n) => n.id !== noteId));
+      showToast("Note deleted", "info");
+    } catch (err) {
+      showToast(err.message || "Failed to delete note", "error");
+    }
+  };
+
+  const handleDeleteBotComment = async (commentId) => {
+    if (!commentId || !isAdminTargetMode) return;
+    const ok = await showConfirm({
+      title: "Delete comment?",
+      message: "Remove this userbot comment permanently?",
+      confirmText: "Delete",
+      destructive: true
+    });
+    if (!ok) return;
+    try {
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/engagement/comments/${encodeURIComponent(commentId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error("Failed to delete comment");
+      setBotActivityData((prev) => ({
+        ...prev,
+        comments: (prev.comments || []).filter((c) => c.id !== commentId)
+      }));
+      showToast("Comment removed", "info");
+    } catch (err) {
+      showToast(err.message || "Failed to remove comment", "error");
     }
   };
 
@@ -310,7 +638,7 @@ export default function SettingsView({
   };
 
   const openSubViewFromSearch = (targetView) => {
-    handleCloseSearchModal.transition("settingsModal");
+    handleCloseSearchModal.transition(isAdminTargetMode ? "adminSettingsSub" : "settingsModal");
     setShowSearchModal(false);
     setSearchQuery("");
     setActiveSubView(targetView);
@@ -331,6 +659,162 @@ export default function SettingsView({
   const subscriptionsList = user?.subscriptions || [];
 
   const searchableSettings = useMemo(() => {
+    const acctModalKey = isAdminTargetMode ? "adminSettingsAccountEdit" : "settingsAccountEdit";
+    if (isAdminTargetMode) {
+      const adminItems = [
+        {
+          id: "admin_controls",
+          title: "Account controls & Telegram sync",
+          subtitle: "Verified badge, Creator & Managed status, VIP pricing, Telegram sync",
+          keywords: "admin controls verified badge creator managed telegram channel sync pricing vip",
+          icon: SlidersHorizontal,
+          suggested: true,
+          action: () => openSubViewFromSearch("admin_controls")
+        },
+        {
+          id: "edit_profile",
+          title: "Edit profile",
+          subtitle: `Display name, bio, photo, links & cover for @${user?.username || "account"}`,
+          keywords: "edit profile avatar photo bio display name username cover links",
+          icon: Edit3,
+          suggested: true,
+          action: () => runDirectActionFromSearch(onOpenEditProfile, "editProfile")
+        },
+        ...(user?.is_creator || user?.is_managed
+          ? [{
+              id: "studio",
+              title: "Creator Studio",
+              subtitle: `Insights, subscribers, gifts, stories & pricing · ${creatorStats?.subscribers || 0} fans`,
+              keywords: "creator studio analytics insights earnings price monetization subscription stories highlights",
+              icon: TrendingUp,
+              suggested: true,
+              action: () => runDirectActionFromSearch(onOpenCreatorStudio, "creatorStudio")
+            }]
+          : []),
+        {
+          id: "upload",
+          title: "Upload video or reel",
+          subtitle: `Publish a feed post or reel as @${user?.username || "account"}`,
+          keywords: "upload post video reel publish create",
+          icon: Plus,
+          suggested: true,
+          action: () => runDirectActionFromSearch(onOpenUpload, "creatorUpload")
+        },
+        ...(onOpenPostStory
+          ? [{
+              id: "post_story",
+              title: "Post 24h Story",
+              subtitle: `Share a 24h story or highlight as @${user?.username || "account"}`,
+              keywords: "post story 24h highlight camera reel",
+              icon: Camera,
+              suggested: true,
+              action: () => runDirectActionFromSearch(onOpenPostStory, "storyComposer")
+            }]
+          : []),
+        {
+          id: "account",
+          title: "Account details",
+          subtitle: "Username, password reset, email, Telegram ID & source channel",
+          keywords: "account details username password reset email telegram id source channel",
+          icon: User,
+          suggested: true,
+          action: () => openSubViewFromSearch("account")
+        },
+        {
+          id: "change_username",
+          title: "Change username",
+          subtitle: `@${user?.username || "account"} · Rename handle and profile URL`,
+          keywords: "change username edit rename handle profile url @",
+          icon: Edit3,
+          suggested: false,
+          action: () => runDirectActionFromSearch(() => setAccountModalType("username"), acctModalKey)
+        },
+        {
+          id: "change_password",
+          title: "Set or reset password",
+          subtitle: "Update account login password directly (Admin)",
+          keywords: "change set reset update password security login auth credentials",
+          icon: Lock,
+          suggested: false,
+          action: () => runDirectActionFromSearch(() => setAccountModalType("password"), acctModalKey)
+        },
+        {
+          id: "admin_notes",
+          title: "Creator CRM notes",
+          subtitle: "Internal admin notes, tags & operational context",
+          keywords: "crm notes internal admin tags remarks",
+          icon: FileText,
+          suggested: false,
+          action: () => openSubViewFromSearch("admin_notes")
+        },
+        ...(user?.is_userbot
+          ? [{
+              id: "userbot_activity",
+              title: "Userbot activity log",
+              subtitle: "Inspect recent posts, AI comments & follows",
+              keywords: "userbot bot activity posts comments following fleet log",
+              icon: Activity,
+              suggested: true,
+              action: () => openSubViewFromSearch("userbot_activity")
+            }]
+          : []),
+        {
+          id: "privacy",
+          title: "Account privacy",
+          subtitle: `Private profile, follow lists, liked videos & fan tips · ${privateProfile ? "Private" : "Public"}`,
+          keywords: "privacy private account public followers following hidden likes tips",
+          icon: Lock,
+          suggested: false,
+          action: () => openSubViewFromSearch("privacy")
+        },
+        {
+          id: "notifications",
+          title: "Notifications",
+          subtitle: "Subscribers, likes, comments & drops preferences",
+          keywords: "notifications alerts bells subscribers tips likes comments drops",
+          icon: Bell,
+          suggested: false,
+          action: () => openSubViewFromSearch("notifications")
+        },
+        {
+          id: "share_profile",
+          title: "Share profile",
+          subtitle: "Copy or share profile link",
+          keywords: "share link copy url profile",
+          icon: AtelierShareGlyph,
+          suggested: false,
+          action: () => runDirectActionFromSearch(handleShareClick)
+        },
+        {
+          id: "suspend_account",
+          title: user?.is_banned ? "Restore suspended account" : "Suspend account",
+          subtitle: user?.is_banned ? "Unsuspend and restore public visibility" : "Temporarily ban from feeds and interactions",
+          keywords: "suspend ban unban restore moderate status",
+          icon: Ban,
+          danger: !user?.is_banned,
+          suggested: false,
+          action: () => {
+            handleCloseSearchModal.transition("adminSettingsBanSheet");
+            setShowSearchModal(false);
+            setSearchQuery("");
+            setBanReasonInput(user?.ban_reason || "");
+            setShowBanSheet(true);
+          }
+        },
+        {
+          id: "delete_account",
+          title: "Delete account",
+          subtitle: `Permanently delete @${user?.username || "account"}`,
+          keywords: "delete remove purge account danger",
+          icon: Trash2,
+          danger: true,
+          suggested: false,
+          action: () => runDirectActionFromSearch(handleAdminDeleteAccount)
+        }
+      ];
+      return adminItems;
+    }
+
     const items = [
       {
         id: "privacy",
@@ -357,7 +841,7 @@ export default function SettingsView({
         keywords: "change username edit rename handle profile url @",
         icon: Edit3,
         suggested: false,
-        action: () => runDirectActionFromSearch(() => setAccountModalType("username"), "settingsAccountEdit")
+        action: () => runDirectActionFromSearch(() => setAccountModalType("username"), acctModalKey)
       },
       {
         id: "change_password",
@@ -369,7 +853,7 @@ export default function SettingsView({
         keywords: "change set update password security login auth credentials",
         icon: Lock,
         suggested: false,
-        action: () => runDirectActionFromSearch(() => setAccountModalType("password"), "settingsAccountEdit")
+        action: () => runDirectActionFromSearch(() => setAccountModalType("password"), acctModalKey)
       },
       {
         id: "notifications",
@@ -570,14 +1054,20 @@ export default function SettingsView({
     ];
     return items;
   }, [
+    isAdminTargetMode,
     privateProfile,
     subscriptionsList.length,
     user?.is_creator,
+    user?.is_managed,
+    user?.is_userbot,
+    user?.is_banned,
+    user?.ban_reason,
     user?.kyc_status,
     user?.username,
     user?.has_password,
     creatorStats?.subscribers,
-    cacheSize
+    cacheSize,
+    onOpenPostStory
   ]);
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
@@ -597,7 +1087,10 @@ export default function SettingsView({
     notifications: "Notifications",
     media: "Playback and media",
     subscriptions: "VIP passes and payments",
-    about: "About and guidelines"
+    about: "About and guidelines",
+    admin_controls: "Account controls & sync",
+    admin_notes: "Creator CRM notes",
+    userbot_activity: "Userbot activity"
   };
 
   return createPortal(
@@ -605,6 +1098,7 @@ export default function SettingsView({
       ref={panelRef}
       style={{
         ...containerStyle,
+        zIndex: baseZ,
         pointerEvents: isExiting ? "none" : "auto",
         boxShadow: "-12px 0 32px rgba(0, 0, 0, 0.48)",
         animation: isExiting
@@ -622,7 +1116,11 @@ export default function SettingsView({
           <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
         </button>
         <h2 style={headerTitleStyle}>
-          {activeSubView ? subViewTitles[activeSubView] : "Settings and activity"}
+          {activeSubView
+            ? subViewTitles[activeSubView]
+            : isAdminTargetMode
+              ? "Manage account settings"
+              : "Settings and activity"}
         </h2>
       </div>
 
@@ -647,14 +1145,59 @@ export default function SettingsView({
                 >
                   <Search size={18} strokeWidth={2.4} color="#a1a1aa" />
                   <span style={{ fontSize: "15px", fontWeight: "500", color: "#a1a1aa" }}>
-                    Search
+                    {isAdminTargetMode ? `Search @${user?.username || "account"} settings` : "Search"}
                   </span>
                 </button>
               </div>
 
-              {/* Section: Your account */}
+              {/* Admin Context Banner */}
+              {isAdminTargetMode && (
+                <div style={{
+                  margin: "0 16px 12px 16px",
+                  padding: "12px 14px",
+                  borderRadius: "18px",
+                  backgroundColor: "#14161b",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px"
+                }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                      <ShieldCheck size={15} color="#f3f4f6" />
+                      <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#f4f4f5" }}>
+                        Admin Profile Control
+                      </span>
+                      {user?.is_managed && (
+                        <span style={{ fontSize: "10.5px", fontWeight: "700", padding: "2px 8px", borderRadius: "9999px", backgroundColor: "#1f2430", color: "#e4e4e7" }}>
+                          Managed Creator
+                        </span>
+                      )}
+                      {user?.is_userbot && (
+                        <span style={{ fontSize: "10.5px", fontWeight: "700", padding: "2px 8px", borderRadius: "9999px", backgroundColor: "rgba(56, 189, 248, 0.14)", color: "#7dd3fc" }}>
+                          Userbot
+                        </span>
+                      )}
+                    </div>
+                    <span style={{
+                      fontSize: "10.5px",
+                      fontWeight: "700",
+                      padding: "2px 8px",
+                      borderRadius: "9999px",
+                      backgroundColor: user?.is_banned ? "rgba(244, 63, 94, 0.16)" : "rgba(16, 185, 129, 0.14)",
+                      color: user?.is_banned ? "#fda4af" : "#34d399"
+                    }}>
+                      {user?.is_banned ? "Suspended" : "Active"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "12px", color: "#9ca3af", lineHeight: "1.4" }}>
+                    Managing @{user?.username || "account"} (ID #{user?.id || targetUserId}). Changes apply only to this account.
+                  </div>
+                </div>
+              )}
+
+              {/* Section: Account */}
               <div style={sectionHeaderRowStyle}>
-                <span style={sectionTitleStyle}>Your account</span>
+                <span style={sectionTitleStyle}>{isAdminTargetMode ? "Account" : "Your account"}</span>
               </div>
 
               <div
@@ -700,20 +1243,30 @@ export default function SettingsView({
                     )}
                   </div>
                   <div style={{ fontSize: "13px", color: "#a1a1aa", marginTop: "2px", fontWeight: "500" }}>
-                    @{user?.username || "user"} · Username, password & verification
+                    @{user?.username || "user"} · Username, password & details
                   </div>
                 </div>
                 <ChevronRight size={21} strokeWidth={2.2} color="#71717a" />
               </div>
 
-              <SettingsMenuRow
-                icon={Star}
-                iconColor="#f3f4f6"
-                label="Stars Balance"
-                value={`${formatStars(user?.stars_balance || 0)} Stars (${starsToUsd(user?.stars_balance || 0)})`}
-                valueColor="#e5e7eb"
-                onClick={() => openStarStoreModal()}
-              />
+              {isAdminTargetMode ? (
+                <div style={{ ...settingsRowStyle, cursor: "default" }}>
+                  <Star size={23} strokeWidth={1.75} color="#f3f4f6" />
+                  <span style={rowLabelStyle}>Stars & Earned Vault</span>
+                  <span className="nhm-tabular" style={{ ...rowValueStyle, color: "#e5e7eb", marginRight: 0 }}>
+                    {formatStars(user?.earned_stars || user?.stars_balance || 0)} ⭐ ({starsToUsd(user?.earned_stars || user?.stars_balance || 0)})
+                  </span>
+                </div>
+              ) : (
+                <SettingsMenuRow
+                  icon={Star}
+                  iconColor="#f3f4f6"
+                  label="Stars Balance"
+                  value={`${formatStars(user?.stars_balance || 0)} Stars (${starsToUsd(user?.stars_balance || 0)})`}
+                  valueColor="#e5e7eb"
+                  onClick={() => openStarStoreModal()}
+                />
+              )}
 
               <div style={sectionSpacerStyle} />
 
@@ -732,13 +1285,35 @@ export default function SettingsView({
                 label="Upload video or reel"
                 onClick={onOpenUpload}
               />
-              <SettingsMenuRow
-                icon={Eye}
-                label="View public profile"
-                onClick={onOpenFanView}
-              />
+              {isAdminTargetMode && onOpenPostStory && (
+                <SettingsMenuRow
+                  icon={Camera}
+                  label="Post 24h Story"
+                  onClick={onOpenPostStory}
+                />
+              )}
+              {!isAdminTargetMode && (
+                <SettingsMenuRow
+                  icon={Eye}
+                  label="View public profile"
+                  onClick={onOpenFanView}
+                />
+              )}
 
-              {user?.is_creator ? (
+              {isAdminTargetMode ? (
+                (user?.is_creator || user?.is_managed) && (
+                  <SettingsMenuRow
+                    icon={TrendingUp}
+                    label="Creator Studio"
+                    value={`${creatorStats?.subscribers || 0} fans · ${
+                      Number(user?.subscription_price) > 0
+                        ? `${Number(user.subscription_price).toLocaleString()} Stars/mo`
+                        : "Free"
+                    }`}
+                    onClick={onOpenCreatorStudio}
+                  />
+                )
+              ) : user?.is_creator ? (
                 <SettingsMenuRow
                   icon={TrendingUp}
                   label="Creator Studio"
@@ -780,11 +1355,46 @@ export default function SettingsView({
                 onClick={handleShareClick}
               />
 
+              {isAdminTargetMode && (
+                <>
+                  <div style={sectionSpacerStyle} />
+
+                  {/* Section: Admin management */}
+                  <div style={sectionHeaderRowStyle}>
+                    <span style={sectionTitleStyle}>Admin management</span>
+                  </div>
+
+                  <SettingsMenuRow
+                    icon={SlidersHorizontal}
+                    label="Account controls & Telegram sync"
+                    value={user?.is_verified ? "Verified" : "Unverified"}
+                    valueColor={user?.is_verified ? "#34d399" : "#9ca3af"}
+                    onClick={() => setActiveSubView("admin_controls")}
+                  />
+
+                  <SettingsMenuRow
+                    icon={FileText}
+                    label="Creator CRM notes"
+                    value={crmNotes.length > 0 ? `${crmNotes.length} notes` : "Manage"}
+                    onClick={() => setActiveSubView("admin_notes")}
+                  />
+
+                  {user?.is_userbot && (
+                    <SettingsMenuRow
+                      icon={Bot}
+                      label="Userbot activity log"
+                      value="Posts & comments"
+                      onClick={() => setActiveSubView("userbot_activity")}
+                    />
+                  )}
+                </>
+              )}
+
               <div style={sectionSpacerStyle} />
 
-              {/* Section: How you use the app */}
+              {/* Section: App & Notifications */}
               <div style={sectionHeaderRowStyle}>
-                <span style={sectionTitleStyle}>How you use the app</span>
+                <span style={sectionTitleStyle}>{isAdminTargetMode ? "Account preferences" : "How you use the app"}</span>
               </div>
 
               <SettingsMenuRow
@@ -792,41 +1402,46 @@ export default function SettingsView({
                 label="Notifications"
                 onClick={() => setActiveSubView("notifications")}
               />
-              <SettingsMenuRow
-                icon={Sparkles}
-                label="Feed interests & personalization"
-                value={
-                  Array.isArray(user?.settings?.preferred_categories) && user.settings.preferred_categories.length > 0
-                    ? `${user.settings.preferred_categories.length} topics`
-                    : "Customize"
-                }
-                onClick={() => {
-                  onBack?.();
-                  setTimeout(() => window.dispatchEvent(new CustomEvent("openInterestOnboarding")), 80);
-                }}
-              />
-              <SettingsMenuRow
-                icon={Smartphone}
-                label="Playback and media"
-                value={dataSaver ? "Data saver" : autoplayVideos ? "Autoplay on" : "Paused"}
-                onClick={() => setActiveSubView("media")}
-              />
-              <SettingsMenuRow
-                icon={CreditCard}
-                label="VIP passes and payments"
-                value={
-                  subscriptionsList.length > 0
-                    ? `${subscriptionsList.length} active`
-                    : "None"
-                }
-                onClick={() => setActiveSubView("subscriptions")}
-              />
+
+              {!isAdminTargetMode && (
+                <>
+                  <SettingsMenuRow
+                    icon={Sparkles}
+                    label="Feed interests & personalization"
+                    value={
+                      Array.isArray(user?.settings?.preferred_categories) && user.settings.preferred_categories.length > 0
+                        ? `${user.settings.preferred_categories.length} topics`
+                        : "Customize"
+                    }
+                    onClick={() => {
+                      onBack?.();
+                      setTimeout(() => window.dispatchEvent(new CustomEvent("openInterestOnboarding")), 80);
+                    }}
+                  />
+                  <SettingsMenuRow
+                    icon={Smartphone}
+                    label="Playback and media"
+                    value={dataSaver ? "Data saver" : autoplayVideos ? "Autoplay on" : "Paused"}
+                    onClick={() => setActiveSubView("media")}
+                  />
+                  <SettingsMenuRow
+                    icon={CreditCard}
+                    label="VIP passes and payments"
+                    value={
+                      subscriptionsList.length > 0
+                        ? `${subscriptionsList.length} active`
+                        : "None"
+                    }
+                    onClick={() => setActiveSubView("subscriptions")}
+                  />
+                </>
+              )}
 
               <div style={sectionSpacerStyle} />
 
-              {/* Section: Who can see your content */}
+              {/* Section: Who can see content */}
               <div style={sectionHeaderRowStyle}>
-                <span style={sectionTitleStyle}>Who can see your content</span>
+                <span style={sectionTitleStyle}>{isAdminTargetMode ? "Visibility & tips" : "Who can see your content"}</span>
               </div>
 
               <SettingsMenuRow
@@ -836,56 +1451,101 @@ export default function SettingsView({
                 onClick={() => setActiveSubView("privacy")}
               />
 
-              <div style={sectionSpacerStyle} />
+              {!isAdminTargetMode ? (
+                <>
+                  <div style={sectionSpacerStyle} />
 
-              {/* Section: More info and support */}
-              <div style={sectionHeaderRowStyle}>
-                <span style={sectionTitleStyle}>More info and support</span>
-              </div>
+                  {/* Section: More info and support */}
+                  <div style={sectionHeaderRowStyle}>
+                    <span style={sectionTitleStyle}>More info and support</span>
+                  </div>
 
-              <SettingsMenuRow
-                icon={AlertCircle}
-                label="Report a problem"
-                value="Send feedback"
-                onClick={() => openFeedbackSheet({ category: "other" })}
-              />
+                  <SettingsMenuRow
+                    icon={AlertCircle}
+                    label="Report a problem"
+                    value="Send feedback"
+                    onClick={() => openFeedbackSheet({ category: "other" })}
+                  />
 
-              <a
-                href="https://t.me/+z-toLOLI2eVjMmYx"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...settingsRowStyle, textDecoration: "none" }}
-              >
-                <HelpCircle size={22} strokeWidth={2.25} color="#f4f4f5" />
-                <span style={rowLabelStyle}>Telegram community</span>
-                <ExternalLink size={17} strokeWidth={2.2} color="#71717a" />
-              </a>
+                  <a
+                    href="https://t.me/+z-toLOLI2eVjMmYx"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ ...settingsRowStyle, textDecoration: "none" }}
+                  >
+                    <HelpCircle size={22} strokeWidth={2.25} color="#f4f4f5" />
+                    <span style={rowLabelStyle}>Telegram community</span>
+                    <ExternalLink size={17} strokeWidth={2.2} color="#71717a" />
+                  </a>
 
-              <SettingsMenuRow
-                icon={Info}
-                label="About and guidelines"
-                value="v2.4.0"
-                onClick={() => setActiveSubView("about")}
-              />
+                  <SettingsMenuRow
+                    icon={Info}
+                    label="About and guidelines"
+                    value="v2.4.0"
+                    onClick={() => setActiveSubView("about")}
+                  />
 
-              <div style={sectionSpacerStyle} />
+                  <div style={sectionSpacerStyle} />
 
-              {/* Section: Login */}
-              <div style={sectionHeaderRowStyle}>
-                <span style={sectionTitleStyle}>Login</span>
-              </div>
+                  {/* Section: Login */}
+                  <div style={sectionHeaderRowStyle}>
+                    <span style={sectionTitleStyle}>Login</span>
+                  </div>
 
-              <div
-                style={settingsRowStyle}
-                onClick={() => setShowLogoutConfirm(true)}
-                role="button"
-                tabIndex={0}
-              >
-                <LogOut size={22} strokeWidth={2.25} color="#f43f5e" />
-                <span style={{ ...rowLabelStyle, color: "#f43f5e", fontWeight: "700" }}>
-                  Log out @{user?.username || "account"}
-                </span>
-              </div>
+                  <div
+                    style={settingsRowStyle}
+                    onClick={() => setShowLogoutConfirm(true)}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <LogOut size={22} strokeWidth={2.25} color="#f43f5e" />
+                    <span style={{ ...rowLabelStyle, color: "#f43f5e", fontWeight: "700" }}>
+                      Log out @{user?.username || "account"}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={sectionSpacerStyle} />
+
+                  {/* Section: Moderation & Danger Zone */}
+                  <div style={sectionHeaderRowStyle}>
+                    <span style={sectionTitleStyle}>Moderation</span>
+                  </div>
+
+                  <div
+                    style={settingsRowStyle}
+                    onClick={() => {
+                      setBanReasonInput(user?.ban_reason || "");
+                      setShowBanSheet(true);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    {user?.is_banned ? (
+                      <CheckCircle2 size={22} strokeWidth={2.1} color="#34d399" />
+                    ) : (
+                      <Ban size={22} strokeWidth={2.1} color="#fbbf24" />
+                    )}
+                    <span style={{ ...rowLabelStyle, color: user?.is_banned ? "#34d399" : "#fbbf24", fontWeight: "600" }}>
+                      {user?.is_banned ? `Restore @${user?.username || "account"}` : `Suspend @${user?.username || "account"}`}
+                    </span>
+                    <ChevronRight size={20} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
+                  </div>
+
+                  <div
+                    style={settingsRowStyle}
+                    onClick={handleAdminDeleteAccount}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <Trash2 size={22} strokeWidth={2.1} color="#f43f5e" />
+                    <span style={{ ...rowLabelStyle, color: "#f43f5e", fontWeight: "700" }}>
+                      {adminActionLoading === "delete" ? "Deleting account..." : `Delete @${user?.username || "account"}`}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             /* ==================== INSTAGRAM PUSH SUB-VIEWS ==================== */
@@ -995,7 +1655,7 @@ export default function SettingsView({
                         )}
                       </div>
                     </div>
-                    {!user?.email_verified ? (
+                    {!user?.email_verified && !isAdminTargetMode ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -1033,11 +1693,17 @@ export default function SettingsView({
                   <DetailRow
                     label="Account Type"
                     value={
-                      user?.is_creator
-                        ? "Creator"
-                        : user?.is_premium
-                        ? "VIP Passholder"
-                        : "Member"
+                      user?.is_userbot && user?.is_managed
+                        ? "Managed Creator & Userbot"
+                        : user?.is_userbot
+                          ? "Autonomous Userbot"
+                          : user?.is_managed
+                            ? "Managed Creator"
+                            : user?.is_creator
+                              ? "Creator"
+                              : user?.is_premium
+                                ? "VIP Passholder"
+                                : "Member"
                     }
                   />
                   <DetailRow
@@ -1047,9 +1713,23 @@ export default function SettingsView({
                       handleCopyText(String(user?.id || user?.telegram_user_id || ""), "User ID")
                     }
                   />
+                  {isAdminTargetMode && user?.telegram_user_id && (
+                    <DetailRow
+                      label="Telegram User ID"
+                      value={String(user.telegram_user_id)}
+                      onCopy={() => handleCopyText(String(user.telegram_user_id), "Telegram ID")}
+                    />
+                  )}
+                  {isAdminTargetMode && user?.source_channel && (
+                    <DetailRow
+                      label="Telegram Source Channel"
+                      value={String(user.source_channel)}
+                      onCopy={() => handleCopyText(String(user.source_channel), "Source channel")}
+                    />
+                  )}
                   <DetailRow
                     label="Authentication"
-                    value="Telegram & Email OAuth"
+                    value={isAdminTargetMode ? "Managed / Automated Account" : "Telegram & Email OAuth"}
                     rightIcon={<CheckCircle size={17} strokeWidth={1.75} color="#d1d5db" />}
                   />
                 </div>
@@ -1292,6 +1972,501 @@ export default function SettingsView({
                   <LegalFooter />
                 </div>
               )}
+
+              {activeSubView === "admin_controls" && isAdminTargetMode && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <SubToggleRow
+                    icon={ShieldCheck}
+                    title="Verified badge"
+                    subtitle="Show verified checkmark and mark KYC verified"
+                    active={Boolean(user?.is_verified)}
+                    onClick={() =>
+                      handleAdminCreatorPatch(
+                        { is_verified: !user?.is_verified },
+                        !user?.is_verified ? "Verified badge granted" : "Verified badge removed",
+                        "verified"
+                      )
+                    }
+                  />
+                  <SubToggleRow
+                    icon={TrendingUp}
+                    title="Creator account"
+                    subtitle="Enable creator tabs, monetization, and VIP archive"
+                    active={Boolean(user?.is_creator)}
+                    onClick={() =>
+                      handleAdminCreatorPatch(
+                        { is_creator: !user?.is_creator },
+                        !user?.is_creator ? "Creator mode enabled" : "Creator mode disabled",
+                        "creator"
+                      )
+                    }
+                  />
+                  <SubToggleRow
+                    icon={Sparkles}
+                    title="Managed creator flag"
+                    subtitle="Route >90s clips to VIP and enable automated managed pipelines"
+                    active={Boolean(user?.is_managed)}
+                    onClick={async () => {
+                      const nextManaged = !user?.is_managed;
+                      if (!nextManaged && !user?.is_userbot) {
+                        const ok = await showConfirm({
+                          title: "Disable Managed Creator flag?",
+                          message: "Turning off Managed Creator on a non-userbot account removes it from managed pipelines and profile Settings access.",
+                          confirmText: "Disable",
+                          destructive: true
+                        });
+                        if (!ok) return;
+                      }
+                      await handleAdminCreatorPatch(
+                        { is_managed: nextManaged },
+                        nextManaged ? "Managed creator flag enabled" : "Managed creator flag disabled",
+                        "managed"
+                      );
+                    }}
+                  />
+
+                  {/* Monthly VIP Pricing Card */}
+                  <div style={{ padding: "0 16px" }}>
+                    <div style={{ ...detailCardStyle, flexDirection: "column", alignItems: "stretch", gap: "12px" }}>
+                      <div>
+                        <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f4f4f5" }}>
+                          Monthly VIP Subscription Rate
+                        </div>
+                        <div style={{ fontSize: "12.5px", color: "#9ca3af", marginTop: "2px" }}>
+                          Set 0 for Free, or 500–10,000 Stars/month (100 Stars = $1).
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {[0, 1000, 1500, 2000, 3000, 5000].map((preset) => {
+                          const selected = Number(adminPriceInput) === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setAdminPriceInput(String(preset))}
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: "9999px",
+                                border: "none",
+                                backgroundColor: selected ? "#f3f4f6" : "#1b1e26",
+                                color: selected ? "#0a0b0d" : "#e4e4e7",
+                                fontSize: "12px",
+                                fontWeight: "700",
+                                cursor: "pointer"
+                              }}
+                            >
+                              {preset === 0 ? "Free" : `${preset.toLocaleString()} ⭐`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          step={100}
+                          value={adminPriceInput}
+                          onChange={(e) => setAdminPriceInput(e.target.value)}
+                          placeholder="0 or 500-10000"
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            height: "42px",
+                            borderRadius: "12px",
+                            border: "none",
+                            backgroundColor: "#16181e",
+                            color: "#f4f4f5",
+                            padding: "0 14px",
+                            fontSize: "14px",
+                            fontWeight: "600",
+                            outline: "none"
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={adminActionLoading === "price"}
+                          onClick={() =>
+                            handleAdminCreatorPatch(
+                              { subscription_price: Number(adminPriceInput) || 0 },
+                              "VIP subscription rate updated",
+                              "price"
+                            )
+                          }
+                          style={{
+                            height: "42px",
+                            padding: "0 18px",
+                            borderRadius: "9999px",
+                            border: "none",
+                            backgroundColor: "#f3f4f6",
+                            color: "#0a0b0d",
+                            fontSize: "13px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            opacity: adminActionLoading === "price" ? 0.6 : 1
+                          }}
+                        >
+                          {adminActionLoading === "price" ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Telegram Source & Sync Card */}
+                  <div style={{ padding: "0 16px" }}>
+                    <div style={{ ...detailCardStyle, flexDirection: "column", alignItems: "stretch", gap: "12px" }}>
+                      <div>
+                        <div style={{ fontSize: "14.5px", fontWeight: "700", color: "#f4f4f5" }}>
+                          Telegram Source & Sync
+                        </div>
+                        <div style={{ fontSize: "12.5px", color: "#9ca3af", marginTop: "2px" }}>
+                          Link a Telegram channel or ID and refresh avatar & bio on demand.
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <label style={{ fontSize: "11px", fontWeight: "600", color: "#8e929c", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                          Source channel {isCanonicalNaijaxxx ? "(Canonical locked)" : ""}
+                        </label>
+                        <input
+                          type="text"
+                          value={adminSourceChannel}
+                          disabled={isCanonicalNaijaxxx}
+                          onChange={(e) => setAdminSourceChannel(e.target.value)}
+                          placeholder="@channel_handle or -100xxxxxxxxxx"
+                          style={{
+                            height: "42px",
+                            borderRadius: "12px",
+                            border: "none",
+                            backgroundColor: "#16181e",
+                            color: isCanonicalNaijaxxx ? "#71717a" : "#f4f4f5",
+                            padding: "0 14px",
+                            fontSize: "14px",
+                            outline: "none"
+                          }}
+                        />
+
+                        <label style={{ fontSize: "11px", fontWeight: "600", color: "#8e929c", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: "4px" }}>
+                          Telegram user ID
+                        </label>
+                        <input
+                          type="text"
+                          value={adminTelegramId}
+                          onChange={(e) => setAdminTelegramId(e.target.value.replace(/[^0-9-]/g, ""))}
+                          placeholder="Numeric Telegram ID (optional)"
+                          style={{
+                            height: "42px",
+                            borderRadius: "12px",
+                            border: "none",
+                            backgroundColor: "#16181e",
+                            color: "#f4f4f5",
+                            padding: "0 14px",
+                            fontSize: "14px",
+                            outline: "none"
+                          }}
+                        />
+                      </div>
+
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          disabled={Boolean(adminActionLoading)}
+                          onClick={() =>
+                            handleAdminCreatorPatch(
+                              {
+                                source_channel: isCanonicalNaijaxxx ? "-1004344719694" : (adminSourceChannel.trim() || null),
+                                telegram_user_id: adminTelegramId.trim() ? Number(adminTelegramId.trim()) : null
+                              },
+                              "Telegram configuration saved",
+                              "tg_save"
+                            )
+                          }
+                          style={{
+                            flex: 1,
+                            minWidth: "130px",
+                            height: "42px",
+                            borderRadius: "9999px",
+                            border: "none",
+                            backgroundColor: "#1b1e26",
+                            color: "#f4f4f5",
+                            fontSize: "13px",
+                            fontWeight: "600",
+                            cursor: "pointer"
+                          }}
+                        >
+                          {adminActionLoading === "tg_save" ? "Saving..." : "Save Telegram ID"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(adminActionLoading)}
+                          onClick={handleAdminSyncTelegram}
+                          style={{
+                            flex: 1.2,
+                            minWidth: "150px",
+                            height: "42px",
+                            borderRadius: "9999px",
+                            border: "none",
+                            backgroundColor: "#f3f4f6",
+                            color: "#0a0b0d",
+                            fontSize: "13px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "6px"
+                          }}
+                        >
+                          <RefreshCw size={14} className={adminActionLoading === "sync_tg" ? "animate-spin" : ""} />
+                          <span>{adminActionLoading === "sync_tg" ? "Syncing..." : "Sync from Telegram"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeSubView === "admin_notes" && isAdminTargetMode && (
+                <div style={{ padding: "8px 16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <form
+                    onSubmit={handleAddCrmNote}
+                    style={{ ...detailCardStyle, flexDirection: "column", alignItems: "stretch", gap: "10px" }}
+                  >
+                    <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
+                      Add internal note for @{user?.username}
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                      {["general", "vip", "outreach", "payout", "warning"].map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setNewNoteTag(t)}
+                          style={{
+                            padding: "5px 11px",
+                            borderRadius: "9999px",
+                            border: "none",
+                            backgroundColor: newNoteTag === t ? "#f3f4f6" : "#1b1e26",
+                            color: newNoteTag === t ? "#0a0b0d" : "#a1a1aa",
+                            fontSize: "11.5px",
+                            fontWeight: "700",
+                            textTransform: "uppercase",
+                            cursor: "pointer"
+                          }}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={newNoteText}
+                      onChange={(e) => setNewNoteText(e.target.value)}
+                      placeholder="Write a private admin note..."
+                      style={{
+                        width: "100%",
+                        boxSizing: "border-box",
+                        borderRadius: "14px",
+                        border: "none",
+                        backgroundColor: "#16181e",
+                        color: "#f4f4f5",
+                        padding: "11px 14px",
+                        fontSize: "14px",
+                        outline: "none",
+                        resize: "none",
+                        lineHeight: "1.45"
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingNote || !newNoteText.trim()}
+                      style={{
+                        height: "42px",
+                        borderRadius: "9999px",
+                        border: "none",
+                        backgroundColor: "#f3f4f6",
+                        color: "#0a0b0d",
+                        fontSize: "13.5px",
+                        fontWeight: "700",
+                        cursor: savingNote || !newNoteText.trim() ? "not-allowed" : "pointer",
+                        opacity: savingNote || !newNoteText.trim() ? 0.5 : 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "6px"
+                      }}
+                    >
+                      <Send size={14} />
+                      <span>{savingNote ? "Saving..." : "Save note"}</span>
+                    </button>
+                  </form>
+
+                  {crmNotesLoading ? (
+                    <div style={{ display: "flex", justifyContent: "center", padding: "32px 0" }}>
+                      <Loader2 size={24} className="animate-spin" color="#9ca3af" />
+                    </div>
+                  ) : crmNotes.length === 0 ? (
+                    <div style={{ ...detailCardStyle, justifyContent: "center", padding: "28px 16px", color: "#9ca3af", fontSize: "13.5px" }}>
+                      No admin notes recorded yet.
+                    </div>
+                  ) : (
+                    crmNotes.map((note) => (
+                      <div key={note.id} style={{ ...detailCardStyle, flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <span style={{
+                              fontSize: "10.5px",
+                              fontWeight: "700",
+                              textTransform: "uppercase",
+                              padding: "2px 8px",
+                              borderRadius: "9999px",
+                              backgroundColor: "#1b1e26",
+                              color: "#e4e4e7"
+                            }}>
+                              {note.tag || "general"}
+                            </span>
+                            <span style={{ fontSize: "12px", color: "#9ca3af" }}>
+                              @{note.admin_username || "Admin"} · {note.created_at ? new Date(note.created_at).toLocaleDateString() : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCrmNote(note.id)}
+                            style={{ background: "none", border: "none", cursor: "pointer", padding: "6px", color: "#f43f5e" }}
+                            title="Delete note"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                        <div style={{ fontSize: "14px", color: "#e4e4e7", lineHeight: "1.45", whiteSpace: "pre-wrap" }}>
+                          {note.note_text}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {activeSubView === "userbot_activity" && isAdminTargetMode && (
+                <div style={{ padding: "8px 16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  <div style={{ display: "flex", gap: "6px", backgroundColor: "#111215", padding: "4px", borderRadius: "9999px" }}>
+                    {[
+                      { id: "videos", label: `Posts (${botActivityData.videos.length})` },
+                      { id: "comments", label: `Comments (${botActivityData.comments.length})` },
+                      { id: "following", label: `Following (${botActivityData.following.length})` }
+                    ].map((tabItem) => (
+                      <button
+                        key={tabItem.id}
+                        type="button"
+                        onClick={() => setBotActivityTab(tabItem.id)}
+                        style={{
+                          flex: 1,
+                          height: "36px",
+                          borderRadius: "9999px",
+                          border: "none",
+                          backgroundColor: botActivityTab === tabItem.id ? "#f3f4f6" : "transparent",
+                          color: botActivityTab === tabItem.id ? "#0a0b0d" : "#9ca3af",
+                          fontSize: "12.5px",
+                          fontWeight: "700",
+                          cursor: "pointer"
+                        }}
+                      >
+                        {tabItem.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {botActivityLoading ? (
+                    <div style={{ display: "flex", justifyContent: "center", padding: "36px 0" }}>
+                      <Loader2 size={24} className="animate-spin" color="#9ca3af" />
+                    </div>
+                  ) : botActivityTab === "videos" ? (
+                    botActivityData.videos.length === 0 ? (
+                      <div style={{ ...detailCardStyle, justifyContent: "center", padding: "28px 16px", color: "#9ca3af", fontSize: "13.5px" }}>
+                        No community posts from this userbot yet.
+                      </div>
+                    ) : (
+                      botActivityData.videos.map((v) => (
+                        <div key={v.id || v.message_id} style={{ ...detailCardStyle, gap: "12px" }}>
+                          <img
+                            src={v.thumbnail_url || "/assets/default-avatar.png"}
+                            alt=""
+                            style={{ width: "48px", height: "64px", borderRadius: "10px", objectFit: "cover", backgroundColor: "#16181e", flexShrink: 0 }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {v.caption || "Untitled post"}
+                            </div>
+                            <div style={{ fontSize: "12px", color: "#9ca3af", marginTop: "4px" }}>
+                              {Number(v.views || 0).toLocaleString()} views · {Number(v.likes_count || 0)} likes · {Number(v.comments_count || 0)} comments
+                            </div>
+                            <div style={{ fontSize: "11px", color: "#71717a", marginTop: "2px" }}>
+                              {v.category || "community"} · {v.created_at ? new Date(v.created_at).toLocaleDateString() : ""}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )
+                  ) : botActivityTab === "comments" ? (
+                    botActivityData.comments.length === 0 ? (
+                      <div style={{ ...detailCardStyle, justifyContent: "center", padding: "28px 16px", color: "#9ca3af", fontSize: "13.5px" }}>
+                        No comments posted by this userbot yet.
+                      </div>
+                    ) : (
+                      botActivityData.comments.map((c) => (
+                        <div key={c.id} style={{ ...detailCardStyle, alignItems: "flex-start", gap: "10px" }}>
+                          <MessageSquare size={16} color="#9ca3af" style={{ marginTop: "3px", flexShrink: 0 }} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: "13.5px", color: "#f4f4f5", lineHeight: "1.4" }}>
+                              {c.content}
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "#9ca3af", marginTop: "4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              On: {c.video_caption || `Video #${c.message_id}`}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBotComment(c.id)}
+                            style={{ background: "none", border: "none", cursor: "pointer", padding: "6px", color: "#f43f5e", flexShrink: 0 }}
+                            title="Delete comment"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      ))
+                    )
+                  ) : botActivityData.following.length === 0 ? (
+                    <div style={{ ...detailCardStyle, justifyContent: "center", padding: "28px 16px", color: "#9ca3af", fontSize: "13.5px" }}>
+                      This userbot is not following any accounts yet.
+                    </div>
+                  ) : (
+                    botActivityData.following.map((f) => (
+                      <div key={f.id} style={detailCardStyle}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5" }}>
+                            {f.target_display_name || f.target_username || "Account"}
+                          </div>
+                          <div style={{ fontSize: "12px", color: "#9ca3af", marginTop: "2px" }}>
+                            @{f.target_username || "user"} {f.target_is_userbot ? "· Bot" : f.target_is_creator ? "· Creator" : ""}
+                          </div>
+                        </div>
+                        {f.target_username && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleCloseSubView();
+                              onBack?.();
+                              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: { username: f.target_username } }));
+                            }}
+                            style={viewChannelBtn}
+                          >
+                            View
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1302,6 +2477,7 @@ export default function SettingsView({
         <div
           style={{
             ...searchModalBackdropStyle,
+            zIndex: baseZ + 2,
             backgroundColor: isDesktop ? "rgba(0, 0, 0, 0.36)" : "transparent",
             backdropFilter: "none",
             WebkitBackdropFilter: "none",
@@ -1499,8 +2675,8 @@ export default function SettingsView({
       )}
 
       {/* LOGOUT BOTTOM SHEET */}
-      {showLogoutConfirm && (
-        <div style={modalOverlayStyle} onClick={handleCloseLogoutConfirm}>
+      {showLogoutConfirm && !isAdminTargetMode && (
+        <div style={{ ...modalOverlayStyle, zIndex: baseZ + 3 }} onClick={handleCloseLogoutConfirm}>
           <div style={logoutSheetStyle} onClick={(e) => e.stopPropagation()}>
             <div style={dragHandleWrapper}>
               <div style={dragHandlePill} />
@@ -1533,10 +2709,82 @@ export default function SettingsView({
         </div>
       )}
 
+      {/* ADMIN SUSPEND / RESTORE ACCOUNT BOTTOM SHEET */}
+      {showBanSheet && isAdminTargetMode && (
+        <div style={{ ...modalOverlayStyle, zIndex: baseZ + 3 }} onClick={handleCloseBanSheet}>
+          <div style={logoutSheetStyle} onClick={(e) => e.stopPropagation()}>
+            <div style={dragHandleWrapper}>
+              <div style={dragHandlePill} />
+            </div>
+            <h3 style={logoutSheetTitle}>
+              {user?.is_banned
+                ? `Restore @${user?.username || "account"}?`
+                : `Suspend @${user?.username || "account"}?`}
+            </h3>
+            <p style={logoutSheetSub}>
+              {user?.is_banned
+                ? `Current suspension reason: "${user?.ban_reason || "Suspended by admin"}". Restoring makes this profile and its posts visible again.`
+                : "Suspended accounts are hidden from public feeds and cannot post or interact until restored."}
+            </p>
+            {!user?.is_banned && (
+              <div style={{ marginBottom: "16px", textAlign: "left" }}>
+                <input
+                  type="text"
+                  value={banReasonInput}
+                  onChange={(e) => setBanReasonInput(e.target.value)}
+                  placeholder="Suspension reason (optional)"
+                  maxLength={160}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    height: "44px",
+                    borderRadius: "14px",
+                    border: "none",
+                    backgroundColor: "#16181e",
+                    color: "#f4f4f5",
+                    padding: "0 14px",
+                    fontSize: "14px",
+                    outline: "none"
+                  }}
+                />
+              </div>
+            )}
+            <div style={logoutSheetActionCol}>
+              <button
+                type="button"
+                disabled={adminActionLoading === "ban"}
+                style={{
+                  ...logoutSheetConfirmBtn,
+                  backgroundColor: user?.is_banned ? "#10b981" : "#e11d48",
+                  opacity: adminActionLoading === "ban" ? 0.6 : 1
+                }}
+                onClick={() => handleAdminToggleBan(!user?.is_banned)}
+              >
+                {adminActionLoading === "ban"
+                  ? "Updating..."
+                  : user?.is_banned
+                    ? "Restore account"
+                    : "Suspend account"}
+              </button>
+              <button
+                type="button"
+                style={logoutSheetCancelBtn}
+                onClick={handleCloseBanSheet}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <AccountSecurityModals
         mode={accountModalType}
         user={user}
         isDesktop={isDesktop}
+        targetUserId={isAdminTargetMode ? targetUserId : null}
+        adminManageMode={isAdminTargetMode}
+        zIndex={baseZ + 4}
         onClose={handleCloseAccountModal}
         onUpdateUser={onUpdateUser}
       />

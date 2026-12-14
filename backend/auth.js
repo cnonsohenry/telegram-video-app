@@ -65,6 +65,7 @@ export const otpVerifyLimiter = rateLimit({
 export const accountUpdateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 15,
+  skip: (req) => req.user?.role === "admin",
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many account update attempts. Please wait 15 minutes." }
@@ -126,6 +127,80 @@ export const requireEmailVerified = async (req, res, next) => {
   }
 };
 
+/**
+ * Resolves the effective target account for self-or-admin-managed operations.
+ * - If no target_user_id is provided (or it equals req.user.id), operates on req.user.id.
+ * - If a different target_user_id is provided, strictly verifies in PostgreSQL that:
+ *   1. The authenticated caller has role === 'admin'
+ *   2. The target user exists AND is a Managed Creator (is_managed = TRUE) or Userbot (is_userbot = TRUE)
+ */
+export async function resolveEffectiveTargetUser(req, dbClient = pool) {
+  const rawTarget =
+    req.body?.target_user_id ??
+    req.query?.target_user_id ??
+    req.headers?.["x-manage-user-id"];
+
+  const actorId = Number(req.user?.id);
+  if (!actorId || Number.isNaN(actorId)) {
+    const err = new Error("Authentication required.");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  if (rawTarget === undefined || rawTarget === null || String(rawTarget).trim() === "") {
+    return { effectiveUserId: actorId, isAdminActing: false, actorUser: null, targetUser: null };
+  }
+
+  const targetId = Number(rawTarget);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    const err = new Error("Invalid target user ID.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (targetId === actorId) {
+    return { effectiveUserId: actorId, isAdminActing: false, actorUser: null, targetUser: null };
+  }
+
+  const [actorRes, targetRes] = await Promise.all([
+    dbClient.query("SELECT id, username, role FROM app_users WHERE id = $1 LIMIT 1", [actorId]),
+    dbClient.query(
+      `SELECT id, username, role,
+              COALESCE(is_managed, FALSE) AS is_managed,
+              COALESCE(is_userbot, FALSE) AS is_userbot,
+              COALESCE(is_creator, FALSE) AS is_creator
+       FROM app_users WHERE id = $1 LIMIT 1`,
+      [targetId]
+    )
+  ]);
+
+  if (actorRes.rows.length === 0 || actorRes.rows[0].role !== "admin") {
+    const err = new Error("Admin access required to manage another account.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (targetRes.rows.length === 0) {
+    const err = new Error("Target account not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const targetUser = targetRes.rows[0];
+  if (!targetUser.is_managed && !targetUser.is_userbot) {
+    const err = new Error("Profile settings access is restricted to managed creators and userbots.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return {
+    effectiveUserId: targetUser.id,
+    isAdminActing: true,
+    actorUser: actorRes.rows[0],
+    targetUser
+  };
+}
+
 /* =====================
    VALIDATION SCHEMAS
 ===================== */
@@ -143,7 +218,10 @@ const RESERVED_USERNAMES = new Set([
 ]);
 
 const APP_USER_PUBLIC_SELECT = `id, email, username, avatar_url, role, settings, is_premium,
-  is_creator, display_name, creator_bio, banner_url, creator_category,
+  is_creator, COALESCE(is_managed, FALSE) as is_managed,
+  COALESCE(is_userbot, FALSE) as is_userbot, source_channel,
+  COALESCE(is_banned, FALSE) as is_banned, ban_reason,
+  display_name, creator_bio, banner_url, creator_category,
   subscription_price, social_links, is_verified, location, website,
   COALESCE(stars_balance, 0)::int as stars_balance,
   COALESCE(earned_stars, 0)::int as earned_stars,
@@ -248,6 +326,7 @@ const loginSchema = z.object({
 });
 
 const settingsSchema = z.object({
+  target_user_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]).optional().nullable(),
   settings: z.object({
     theme: z.enum(["red", "orange", "dark", "light"]).optional(),
     private_profile: z.boolean().optional(),
@@ -768,17 +847,17 @@ router.post("/verify-email-code", authenticateToken, otpVerifyLimiter, async (re
   }
 });
 
-// 🟢 7. UPDATE SETTINGS (Theme & Privacy Sync)
+// 🟢 7. UPDATE SETTINGS (Theme & Privacy Sync — supports Admin managing Managed Creators & Userbots)
 router.patch("/settings", authenticateToken, async (req, res) => {
   const parsed = settingsSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error?.issues?.[0]?.message || "Invalid settings payload" });
   }
 
-  const { settings } = parsed.data; 
-  const userId = req.user.id;
+  const { settings } = parsed.data;
 
   try {
+    const { effectiveUserId, isAdminActing } = await resolveEffectiveTargetUser(req);
     const query = `
       UPDATE app_users 
       SET settings = COALESCE(settings, '{}'::jsonb) || $1 
@@ -786,23 +865,27 @@ router.patch("/settings", authenticateToken, async (req, res) => {
       RETURNING settings;
     `;
 
-    const result = await pool.query(query, [JSON.stringify(settings), userId]);
+    const result = await pool.query(query, [JSON.stringify(settings), effectiveUserId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
     recordServerBehaviorEvent(pool, {
       req,
-      userId,
+      userId: effectiveUserId,
       eventType: "setting_change",
       targetType: "settings",
       targetId: Object.keys(settings || {}).join(",") || "preferences",
-      metadata: { keys: Object.keys(settings || {}) }
+      metadata: { keys: Object.keys(settings || {}), ...(isAdminActing ? { managed_by_admin_id: req.user.id } : {}) }
     });
     res.json({ success: true, settings: result.rows[0].settings });
   } catch (err) {
     console.error("[SETTINGS ERROR]", err);
-    res.status(500).json({ error: "Failed to sync settings" });
+    res.status(err.statusCode || 500).json({ error: err.message || "Failed to sync settings" });
   }
 });
 
 const passwordUpdateSchema = z.object({
+  target_user_id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]).optional().nullable(),
   current_password: z.string().max(128).optional().nullable(),
   new_password: z.string()
     .min(6, { message: "New password must be at least 6 characters." })
@@ -811,7 +894,7 @@ const passwordUpdateSchema = z.object({
 
 // 🟢 8. CHECK USERNAME AVAILABILITY
 router.get("/check-username", async (req, res) => {
-  const { username } = req.query;
+  const { username, exclude_id, target_user_id } = req.query;
   let excludeId = null;
   let isAdmin = false;
 
@@ -821,7 +904,13 @@ router.get("/check-username", async (req, res) => {
     try {
       const decoded = jwt.verify(token, JWT_SECRET);
       if (decoded?.id) excludeId = Number(decoded.id);
-      if (decoded?.role === "admin") isAdmin = true;
+      if (decoded?.role === "admin") {
+        isAdmin = true;
+        const requestedExclude = Number(exclude_id || target_user_id);
+        if (Number.isInteger(requestedExclude) && requestedExclude > 0) {
+          excludeId = requestedExclude;
+        }
+      }
     } catch {
       // Ignore expired/invalid optional token on public username lookup
     }
@@ -856,13 +945,13 @@ router.get("/check-username", async (req, res) => {
   }
 });
 
-// 🟢 9. CHANGE USERNAME (Authenticated, Transactional & Cache-Synced)
+// 🟢 9. CHANGE USERNAME (Authenticated, Transactional & Cache-Synced — supports Admin managing Managed Creators & Userbots)
 router.patch("/username", authenticateToken, accountUpdateLimiter, async (req, res) => {
   const rawUsername = req.body?.username;
-  const userId = req.user.id;
   const client = await pool.connect();
 
   try {
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req, client);
     await client.query("BEGIN");
 
     const currentRes = await client.query(
@@ -882,7 +971,7 @@ router.patch("/username", authenticateToken, accountUpdateLimiter, async (req, r
     const validation = validateUsernameValue(
       rawUsername,
       currentUser.username,
-      currentUser.role === "admin"
+      isAdminActing || currentUser.role === "admin"
     );
 
     if (!validation.valid) {
@@ -985,13 +1074,13 @@ router.patch("/username", authenticateToken, accountUpdateLimiter, async (req, r
       return res.status(409).json({ error: "Username is already taken. Please choose another." });
     }
     console.error("[USERNAME UPDATE ERROR]", err);
-    return res.status(500).json({ error: "Failed to update username" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to update username" });
   } finally {
     client.release();
   }
 });
 
-// 🟢 10. CHANGE OR SET PASSWORD (Authenticated)
+// 🟢 10. CHANGE OR SET PASSWORD (Authenticated — supports Admin managing Managed Creators & Userbots)
 router.patch("/password", authenticateToken, accountUpdateLimiter, async (req, res) => {
   const parsed = passwordUpdateSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -999,9 +1088,9 @@ router.patch("/password", authenticateToken, accountUpdateLimiter, async (req, r
   }
 
   const { current_password, new_password } = parsed.data;
-  const userId = req.user.id;
 
   try {
+    const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
     const userRes = await pool.query(
       "SELECT id, password_hash FROM app_users WHERE id = $1",
       [userId]
@@ -1013,7 +1102,7 @@ router.patch("/password", authenticateToken, accountUpdateLimiter, async (req, r
     const existingUser = userRes.rows[0];
     const hadPassword = Boolean(existingUser.password_hash);
 
-    if (hadPassword) {
+    if (hadPassword && !isAdminActing) {
       if (!current_password) {
         return res.status(400).json({ error: "Current password is required." });
       }
@@ -1037,13 +1126,15 @@ router.patch("/password", authenticateToken, accountUpdateLimiter, async (req, r
     return res.json({
       success: true,
       has_password: true,
-      message: hadPassword
-        ? "Password updated successfully!"
-        : "Password set successfully! You can now also sign in with email and password."
+      message: isAdminActing
+        ? "Account password updated successfully!"
+        : hadPassword
+          ? "Password updated successfully!"
+          : "Password set successfully! You can now also sign in with email and password."
     });
   } catch (err) {
     console.error("[PASSWORD UPDATE ERROR]", err);
-    return res.status(500).json({ error: "Failed to update password" });
+    return res.status(err.statusCode || 500).json({ error: err.message || "Failed to update password" });
   }
 });
 

@@ -31,7 +31,15 @@ const BANNER_PRESETS = [
   { label: "Cyber Velvet", url: "https://images.unsplash.com/photo-1518770660439-4636190af475?w=1200&q=80" }
 ];
 
-export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpenCreatorSetup }) {
+export default function EditProfileModal({
+  user,
+  onClose,
+  onUpdateSuccess,
+  onOpenCreatorSetup,
+  targetUserId = null,
+  adminManageMode = false,
+  zIndex = null
+}) {
   const handleSafeClose = useModalHistory(true, onClose, "editProfile");
   const [subView, setSubView] = useState(null); // null | "links" | "cover"
   const handleCloseSubView = useModalHistory(
@@ -66,8 +74,10 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
 
+  const isAdminTargetMode = Boolean(adminManageMode || targetUserId);
   const isVerifiedCreator = Boolean(
     user?.role === "admin" ||
+    (isAdminTargetMode && (user?.is_creator || user?.is_managed)) ||
     (user?.is_creator && (user?.is_managed || (user?.kyc_status === "verified" && user?.is_verified)))
   );
 
@@ -78,7 +88,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   const cleanUsername = normalizeUsernameInput(username);
   const originalUsername = normalizeUsernameInput(user?.username || "");
   const isUsernameChanged = cleanUsername !== originalUsername;
-  const usernameCheck = useUsernameAvailability(username, user?.username || "", !subView);
+  const usernameCheck = useUsernameAvailability(username, user?.username || "", !subView, targetUserId);
 
   const handleImageUpload = async (file, folder, field) => {
     if (!file) return;
@@ -89,6 +99,9 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
       const formData = new FormData();
       formData.append("image", file);
       formData.append("folder", folder);
+      if (targetUserId) {
+        formData.append("target_user_id", String(targetUserId));
+      }
 
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/creator/upload-image`, {
         method: "POST",
@@ -155,17 +168,21 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
 
       let updatedUsernameUser = null;
       if (isUsernameChanged) {
-        const unameData = await updateAccountUsername(cleanUsername);
+        const unameData = await updateAccountUsername(cleanUsername, { targetUserId });
         if (unameData?.user) {
           updatedUsernameUser = unameData.user;
-          syncAfterUsernameChange(updatedUsernameUser);
-          onUpdateSuccess?.({ ...(user || {}), ...updatedUsernameUser });
+          syncAfterUsernameChange(updatedUsernameUser, {
+            skipSelfRefresh: isAdminTargetMode,
+            oldUsername: isAdminTargetMode ? user?.username : null
+          });
+          onUpdateSuccess?.({ ...(user || {}), ...updatedUsernameUser }, false);
         }
       }
 
       const finalBanner = customBanner.trim() ? customBanner.trim() : bannerUrl;
 
       const payload = {
+        ...(targetUserId ? { target_user_id: targetUserId } : {}),
         display_name: displayName.trim(),
         creator_bio: bio.trim(),
         creator_category: category.trim(),
@@ -201,7 +218,10 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`
           },
-          body: JSON.stringify({ hide_follow_list: hideFollowList })
+          body: JSON.stringify({
+            ...(targetUserId ? { target_user_id: targetUserId } : {}),
+            settings: { hide_follow_list: hideFollowList }
+          })
         });
         if (sRes.ok) {
           const sData = await sRes.json();
@@ -210,6 +230,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
       } catch (_) {}
 
       const mergedUser = {
+        ...(user || {}),
         ...(updatedUsernameUser || {}),
         ...data.user,
         ...(updatedUsernameUser?.username ? { username: updatedUsernameUser.username } : {}),
@@ -217,7 +238,10 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
       };
 
       if (updatedUsernameUser) {
-        syncAfterUsernameChange(mergedUser);
+        syncAfterUsernameChange(mergedUser, {
+          skipSelfRefresh: isAdminTargetMode,
+          oldUsername: isAdminTargetMode ? user?.username : null
+        });
       }
 
       if (onUpdateSuccess) {
@@ -260,7 +284,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
   };
 
   return createPortal(
-    <div style={fullscreenContainerStyle}>
+    <div style={{ ...fullscreenContainerStyle, ...(zIndex ? { zIndex } : {}) }}>
       {/* TOP NAVIGATION BAR */}
       <div style={topNavStyle}>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
@@ -273,7 +297,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
             <ArrowLeft size={26} strokeWidth={2.5} color="#f4f4f5" />
           </button>
           <h2 style={topNavTitleStyle}>
-            {subView ? subTitles[subView] : "Edit profile"}
+            {subView ? subTitles[subView] : (isAdminTargetMode ? `Edit @${user?.username || "profile"}` : "Edit profile")}
           </h2>
         </div>
 
@@ -509,7 +533,7 @@ export default function EditProfileModal({ user, onClose, onUpdateSuccess, onOpe
                   <ChevronRight size={20} strokeWidth={1.75} color="var(--atelier-muted, #8a877f)" />
                 </div>
 
-                {!isVerifiedCreator && onOpenCreatorSetup && (
+                {!isAdminTargetMode && !isVerifiedCreator && onOpenCreatorSetup && (
                   <div
                     style={navRowStyle}
                     onClick={() => onOpenCreatorSetup()}

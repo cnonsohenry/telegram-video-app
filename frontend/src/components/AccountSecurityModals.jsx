@@ -51,7 +51,10 @@ export default function AccountSecurityModals({
   user,
   isDesktop,
   onClose,
-  onUpdateUser
+  onUpdateUser,
+  targetUserId = null,
+  adminManageMode = false,
+  zIndex = null
 }) {
   const [usernameInput, setUsernameInput] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -83,12 +86,15 @@ export default function AccountSecurityModals({
   const usernameCheck = useUsernameAvailability(
     usernameInput,
     user?.username || "",
-    mode === "username"
+    mode === "username",
+    targetUserId
   );
 
   if (!mode) return null;
 
+  const isAdminTargetMode = Boolean(adminManageMode || targetUserId);
   const hasPassword = user?.has_password !== false;
+  const requiresCurrentPassword = hasPassword && !isAdminTargetMode;
   const normalizedUsername = normalizeUsernameInput(usernameInput);
   const originalUsername = normalizeUsernameInput(user?.username || "");
   const isUsernameChanged = normalizedUsername !== originalUsername;
@@ -106,9 +112,13 @@ export default function AccountSecurityModals({
     setSubmitting(true);
     setErrorMsg("");
     try {
-      const data = await updateAccountUsername(normalizedUsername);
+      const prevUsername = user?.username || "";
+      const data = await updateAccountUsername(normalizedUsername, { targetUserId });
       if (data?.user) {
-        syncAfterUsernameChange(data.user);
+        syncAfterUsernameChange(data.user, {
+          skipSelfRefresh: isAdminTargetMode,
+          oldUsername: isAdminTargetMode ? prevUsername : null
+        });
         onUpdateUser?.(data.user);
       }
       showToast(data?.message || "Username updated!", "success");
@@ -124,7 +134,7 @@ export default function AccountSecurityModals({
     e.preventDefault();
     setErrorMsg("");
 
-    if (hasPassword && !currentPassword) {
+    if (requiresCurrentPassword && !currentPassword) {
       setErrorMsg("Please enter your current password.");
       return;
     }
@@ -140,16 +150,20 @@ export default function AccountSecurityModals({
       setErrorMsg("New passwords do not match.");
       return;
     }
-    if (hasPassword && currentPassword === newPassword) {
+    if (requiresCurrentPassword && currentPassword === newPassword) {
       setErrorMsg("New password must be different from your current password.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const data = await updateAccountPassword({ currentPassword, newPassword });
+      const data = await updateAccountPassword({
+        currentPassword: requiresCurrentPassword ? currentPassword : "",
+        newPassword,
+        targetUserId
+      });
       onUpdateUser?.({ ...(user || {}), has_password: true });
-      if (typeof window !== "undefined") {
+      if (!isAdminTargetMode && typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("refreshUser"));
       }
       showToast(data?.message || "Password updated!", "success");
@@ -165,6 +179,7 @@ export default function AccountSecurityModals({
     <div
       style={{
         ...backdropStyle,
+        ...(zIndex ? { zIndex } : {}),
         alignItems: isDesktop ? "center" : "flex-start",
         padding: isDesktop
           ? "24px 16px"
@@ -204,10 +219,14 @@ export default function AccountSecurityModals({
               </h3>
               <div style={{ fontSize: "12.5px", color: "#a1a1aa", marginTop: "2px" }}>
                 {mode === "username"
-                  ? "Choose how others mention and find your profile"
-                  : hasPassword
-                    ? "Use a strong password of at least 6 characters"
-                    : "Add a password so you can sign in with email too"}
+                  ? isAdminTargetMode
+                    ? `Rename @${user?.username || "account"}'s handle and profile URL`
+                    : "Choose how others mention and find your profile"
+                  : isAdminTargetMode
+                    ? `Set or reset login password for @${user?.username || "account"}`
+                    : hasPassword
+                      ? "Use a strong password of at least 6 characters"
+                      : "Add a password so you can sign in with email too"}
               </div>
             </div>
           </div>
@@ -282,13 +301,17 @@ export default function AccountSecurityModals({
           </form>
         ) : (
           <form onSubmit={handleSubmitPassword} style={formStyle}>
-            {!hasPassword && (
+            {isAdminTargetMode ? (
+              <div style={infoBannerStyle}>
+                Admin reset: enter a new password for @{user?.username || "account"} directly (no current password required).
+              </div>
+            ) : !hasPassword && (
               <div style={infoBannerStyle}>
                 You currently sign in with Google. Setting a password also lets you sign in with your email.
               </div>
             )}
 
-            {hasPassword && (
+            {requiresCurrentPassword && (
               <PasswordInputField
                 label="Current password"
                 value={currentPassword}
@@ -309,7 +332,7 @@ export default function AccountSecurityModals({
               onToggleVisible={() => setShowNew((v) => !v)}
               placeholder="At least 6 characters"
               autoComplete="new-password"
-              autoFocus={!hasPassword}
+              autoFocus={!requiresCurrentPassword}
             />
 
             <PasswordInputField

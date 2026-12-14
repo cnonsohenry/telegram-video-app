@@ -13,6 +13,7 @@ export default function StoryHighlightsTray({
   creator,
   isOwner = false,
   canCreateHighlights = isOwner,
+  targetUserId = null,
   onPostStory = null,
   onHighlightCreated,
   onHighlightUpdated,
@@ -501,6 +502,7 @@ export default function StoryHighlightsTray({
           }}
           username={creator?.username}
           user={creator}
+          targetUserId={targetUserId}
           editingHighlight={editingHighlight}
           onPostStory={onPostStory}
           onHighlightCreated={(newHl) => {

@@ -39,7 +39,8 @@ export default function StoryComposerModal({
   onClose,
   user,
   onSuccess,
-  initialHighlightId = null
+  initialHighlightId = null,
+  targetUserId = null
 }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "storyComposer");
   const [modalZIndex, setModalZIndex] = useState(1000240);
@@ -102,7 +103,9 @@ export default function StoryComposerModal({
     return () => clearInterval(t);
   }, [cooldownSec > 0]);
 
+  const isAdminTargetMode = Boolean(targetUserId);
   const isCreatorAllowed = Boolean(
+    isAdminTargetMode ||
     user?.role === "admin" ||
     user?.is_managed ||
     user?.is_creator ||
@@ -137,7 +140,10 @@ export default function StoryComposerModal({
           .catch(() => {});
       }
       if (token) {
-        fetch(`${APP_CONFIG.apiUrl}/api/creator/upload-quota`, {
+        const quotaUrl = targetUserId
+          ? `${APP_CONFIG.apiUrl}/api/creator/upload-quota?target_user_id=${encodeURIComponent(targetUserId)}`
+          : `${APP_CONFIG.apiUrl}/api/creator/upload-quota`;
+        fetch(quotaUrl, {
           headers: { Authorization: `Bearer ${token}` }
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -166,7 +172,7 @@ export default function StoryComposerModal({
       setErrorMessage("");
       setPickerMediaType(null);
     }
-  }, [isOpen, initialHighlightId, user?.username, isCreatorAllowed]);
+  }, [isOpen, initialHighlightId, user?.username, isCreatorAllowed, targetUserId]);
 
   useEffect(() => {
     return () => {
@@ -301,7 +307,7 @@ export default function StoryComposerModal({
       return;
     }
 
-    if (user && !user.email_verified && user.role !== "admin") {
+    if (!isAdminTargetMode && user && !user.email_verified && user.role !== "admin") {
       promptEmailVerification({ reason: "story", email: user.email || "" });
       return;
     }
@@ -327,6 +333,7 @@ export default function StoryComposerModal({
         selectedHighlightId,
         newHighlightTitle: newHighlightTitle.trim(),
         user,
+        targetUserId,
         onSuccess
       });
 
@@ -357,7 +364,7 @@ export default function StoryComposerModal({
 
   if (!isOpen) return null;
 
-  const emailUnverified = Boolean(user && !user.email_verified && user.role !== "admin");
+  const emailUnverified = Boolean(!isAdminTargetMode && user && !user.email_verified && user.role !== "admin");
   const quotaRemaining = quotaInfo?.story ? Number(quotaInfo.story.remaining) : null;
   const quotaExhausted = quotaRemaining !== null && quotaRemaining <= 0;
   const canPublish = Boolean(
@@ -411,6 +418,24 @@ export default function StoryComposerModal({
         {!isDesktop && (
           <div style={{ display: "flex", justifyContent: "center", paddingTop: "10px", paddingBottom: "2px" }}>
             <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.16)" }} />
+          </div>
+        )}
+
+        {isAdminTargetMode && user?.username && (
+          <div style={{
+            padding: "8px 16px",
+            backgroundColor: "#14161b",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
+            fontSize: "12px",
+            fontWeight: "600",
+            color: "#d4d4d8",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "6px"
+          }}>
+            <ShieldCheck size={14} color="#a1a1aa" />
+            <span>Admin story · Posting as @{user.username}</span>
           </div>
         )}
 

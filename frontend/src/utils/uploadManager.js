@@ -217,6 +217,7 @@ export async function startPostUpload({
   isVip = false,
   duration = 0,
   user = null,
+  targetUserId = null,
   onSuccess = null,
   existingJobId = null,
 }) {
@@ -226,7 +227,7 @@ export async function startPostUpload({
     err.isUserValidation = true;
     throw err;
   }
-  if (user && !user.email_verified && user.role !== "admin") {
+  if (!targetUserId && user && !user.email_verified && user.role !== "admin") {
     promptEmailVerification({ reason: "upload", email: user.email || "" });
     const err = new Error("Please verify your email address before uploading.");
     err.isUserValidation = true;
@@ -259,6 +260,7 @@ export async function startPostUpload({
       ...(resolvedThumbBlob?.size ? { thumbSize: resolvedThumbBlob.size } : {}),
       category: isVip ? "premium" : "community",
       is_premium: isVip,
+      ...(targetUserId ? { target_user_id: targetUserId } : {}),
     }),
   });
 
@@ -326,6 +328,7 @@ export async function startPostUpload({
       isVip,
       duration,
       user,
+      targetUserId,
       onSuccess,
     },
   });
@@ -405,6 +408,7 @@ export async function startPostUpload({
           caption: caption.trim(),
           r2Key,
           thumbKey,
+          ...(targetUserId ? { target_user_id: targetUserId } : {}),
         }),
       });
 
@@ -433,7 +437,7 @@ export async function startPostUpload({
 
       window.dispatchEvent(
         new CustomEvent("creatorPostCreated", {
-          detail: { video: completeData.video, isVip: Boolean(isVip) },
+          detail: { video: completeData.video, isVip: Boolean(isVip), targetUserId: targetUserId || null },
         })
       );
       if (typeof onSuccess === "function") {
@@ -496,6 +500,7 @@ export async function startStoryUpload({
   selectedHighlightId = null,
   newHighlightTitle = "",
   user = null,
+  targetUserId = null,
   onSuccess = null,
   existingJobId = null,
 }) {
@@ -505,7 +510,7 @@ export async function startStoryUpload({
     err.isUserValidation = true;
     throw err;
   }
-  if (user && !user.email_verified && user.role !== "admin") {
+  if (!targetUserId && user && !user.email_verified && user.role !== "admin") {
     promptEmailVerification({ reason: "story", email: user.email || "" });
     const err = new Error("Please verify your email address before sharing a Story.");
     err.isUserValidation = true;
@@ -537,6 +542,7 @@ export async function startStoryUpload({
       fileSize: file.size,
       ...(resolvedThumbBlob?.size ? { thumbSize: resolvedThumbBlob.size } : {}),
       media_type: mediaType,
+      ...(targetUserId ? { target_user_id: targetUserId } : {}),
     }),
   });
 
@@ -604,6 +610,7 @@ export async function startStoryUpload({
       selectedHighlightId,
       newHighlightTitle,
       user,
+      targetUserId,
       onSuccess,
     },
   });
@@ -678,6 +685,7 @@ export async function startStoryUpload({
           caption: caption.trim(),
           ...(pinMode === "existing" && selectedHighlightId ? { highlight_id: selectedHighlightId } : {}),
           ...(pinMode === "new" && newHighlightTitle.trim() ? { new_highlight_title: newHighlightTitle.trim() } : {}),
+          ...(targetUserId ? { target_user_id: targetUserId } : {}),
         }),
       });
 
