@@ -95,10 +95,15 @@ export default function App() {
       return tabParam.toLowerCase();
     }
     if (params.get("admin") === "true") return "admin";
-    if (window.location.pathname === "/login") return "profile";
+    const cleanPath = window.location.pathname.toLowerCase().replace(/\/+$/, "");
+    if (cleanPath === "/login") return "profile";
+    if (cleanPath === "/explore") return "explore";
     if (params.get("cat")) return "home";
 
-    // 🎲 Randomly display between Home and Explore on root visit
+    // Deterministic root tab for search crawlers; 50/50 split for human visitors
+    if (/bot|googlebot|crawler|spider|robot|crawling|lighthouse/i.test(navigator.userAgent || "")) {
+      return "home";
+    }
     return Math.random() < 0.5 ? "home" : "explore";
   });
 
@@ -955,17 +960,19 @@ export default function App() {
     const activeHistoryCreator = typeof currentState.creatorProfile === "string"
       ? currentState.creatorProfile.toLowerCase()
       : "";
+    const cleanCreatorHandle = String(username || "").trim().replace(/^@+/, "");
+    const creatorUrl = cleanCreatorHandle ? `/@${encodeURIComponent(cleanCreatorHandle)}` : "/";
     if (activeHistoryCreator && activeHistoryCreator === normalizedUname) {
       window.history.replaceState(
         nextState,
         document.title,
-        `/?creator=${encodeURIComponent(username)}`
+        creatorUrl
       );
     } else {
       window.history.pushState(
         nextState,
         document.title,
-        `/?creator=${encodeURIComponent(username)}`
+        creatorUrl
       );
     }
   }, [getNextZIndex]);

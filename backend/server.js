@@ -20,8 +20,6 @@ const execPromise = util.promisify(exec);
 import path from "path";
 import { fileURLToPath } from "url";
 
-// Import Prerender
-import prerender from "prerender-node";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"; 
 import {
@@ -76,7 +74,7 @@ import {
 } from "./controllers/crypto.js";
 import { z } from "zod"; 
 import cron from "node-cron";
-import { getPrivacyHtml, getTermsHtml, getAboutHtml } from "./legalTemplates.js";
+import { BOT_UA_REGEX, buildNotFoundHtml, registerSeoAndSitemapRoutes } from "./seoSsr.js";
 
 // 🟢 FIX: Catch unhandled promises and exceptions to stop PM2 crash loops
 process.on('uncaughtException', (err) => {
@@ -165,15 +163,49 @@ export const mediaFallbackLimiter = rateLimit({
    🟢 SEO MIDDLEWARE: CANONICALIZATION & DE-INDEXING
 ======================================================= */
 app.use((req, res, next) => {
-  // 1. Prevent Google from indexing Legal/Admin query parameters
-  if (req.query.legal || req.path.includes('/legal') || req.path.includes('/admin')) {
+  // 0. Canonicalize www.naijahomemade.com -> https://naijahomemade.com (301) for non-API GET/HEAD requests
+  const hostHeader = String(req.headers.host || '').toLowerCase().split(':')[0];
+  if (
+    hostHeader === 'www.naijahomemade.com' &&
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    !req.path.startsWith('/api/')
+  ) {
+    return res.redirect(301, `https://naijahomemade.com${req.originalUrl}`);
+  }
+
+  // 1. Prevent Google from indexing raw JSON APIs, Admin/Auth/Utility pages, and noisy query params
+  const lowerPath = req.path.toLowerCase();
+  const isPublicMediaApi =
+    lowerPath === '/api/avatar' ||
+    lowerPath === '/api/avatar.jpg' ||
+    lowerPath === '/api/thumbnail' ||
+    lowerPath === '/api/thumb' ||
+    lowerPath.startsWith('/api/og-thumb/');
+
+  if (
+    (lowerPath.startsWith('/api/') && !isPublicMediaApi) ||
+    lowerPath.startsWith('/admin') ||
+    lowerPath === '/login' ||
+    lowerPath.startsWith('/status') ||
+    lowerPath.includes('/legal') ||
+    req.query.legal !== undefined ||
+    req.query.token !== undefined ||
+    req.query.search !== undefined ||
+    req.query.q !== undefined ||
+    req.query._r !== undefined ||
+    req.query.admin !== undefined ||
+    (req.query.tab && String(req.query.tab).toLowerCase() === 'profile')
+  ) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   }
 
   // 2. Force Canonical URLs: 301 Redirect /?v=123 to /v/123
   // This consolidates all ranking power to a single clean URL structure
   if (req.query.v && req.path === '/') {
-    return res.redirect(301, `/v/${req.query.v}`);
+    const cleanV = String(req.query.v).trim();
+    if (cleanV) {
+      return res.redirect(301, `/v/${encodeURIComponent(cleanV)}`);
+    }
   }
 
   next();
@@ -1414,7 +1446,8 @@ app.get("/api/video", async (req, res) => {
       return res.json({ ok: true });
     }
 
-    const shouldCountView = req.query.noview !== "1";
+    const shouldCountView =
+      req.query.noview !== "1" && !BOT_UA_REGEX.test(req.headers["user-agent"] || "");
     let dbRes;
     if (shouldCountView) {
       dbRes = await pool.query(
@@ -1905,11 +1938,20 @@ const INDEX_PATH = path.join(__dirname, '../frontend/dist', 'index.html');
 let templateCache = { html: null, mtimeMs: 0 };
 
 function getTemplate() {
-  const stat = fs.statSync(INDEX_PATH);
-  if (!templateCache.html || stat.mtimeMs !== templateCache.mtimeMs) {
-    templateCache = { html: fs.readFileSync(INDEX_PATH, 'utf8'), mtimeMs: stat.mtimeMs };
+  try {
+    const stat = fs.statSync(INDEX_PATH);
+    if (!templateCache.html || stat.mtimeMs !== templateCache.mtimeMs) {
+      templateCache = { html: fs.readFileSync(INDEX_PATH, 'utf8'), mtimeMs: stat.mtimeMs };
+    }
+    return templateCache.html;
+  } catch (err) {
+    // During deploy file swaps, keep serving the last known-good template instead of throwing 5xx
+    if (templateCache.html) {
+      console.warn('[TEMPLATE] Using cached index.html after transient read error:', err.message);
+      return templateCache.html;
+    }
+    throw err;
   }
-  return templateCache.html;
 }
 
 function escapeHtml(str = '') {
@@ -1995,115 +2037,23 @@ function buildSeoTags({ pageTitle, description, thumbUrl, canonicalUrl, appName,
 }
 
 /* =====================
-   Share Link & SEO Injector
+   HELPER: Universal Content Safety Filter
+   Strictly hides deleted, flagged, high-flag, or banned-creator videos across all feeds
 ===================== */
-app.get('/v/:message_id', async (req, res) => {
-  try {
-    const { message_id } = req.params;
-    const frontendUrl = process.env.FRONTEND_URL || 'https://naijahomemade.com';
-    const appName = process.env.APP_NAME || 'NaijaHomemade';
+const VIDEO_SAFE_SQL = `(v.status = 'ready' OR v.status IS NULL) AND (v.status != 'flagged' AND v.status != 'deleted') AND (v.flags_count < 5 OR v.flags_count IS NULL) AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id) AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)`;
 
-    const result = await pool.query(`
-      SELECT v.*, u.username as uploader_name
-      FROM videos v
-      LEFT JOIN users u ON v.uploader_id = u.user_id
-      WHERE (v.message_id = $1 OR v.id::text = $1)
-        AND (v.status = 'ready' OR v.status IS NULL)
-        AND (v.status != 'flagged' AND v.status != 'deleted')
-        AND (v.flags_count < 5 OR v.flags_count IS NULL)
-      LIMIT 1
-    `, [message_id]);
-
-    if (!result.rows.length) return res.redirect(302, '/');
-
-    const video = result.rows[0];
-    const isPremium = video.category === 'premium';
-    const robots = isPremium
-      ? 'noindex, follow'
-      : 'index, follow, max-image-preview:large, max-video-preview:-1';
-
-    const thumbUrl = getSeoThumbnailUrl(video, frontendUrl);
-
-    const safeCategory = video.category
-      ? video.category.charAt(0).toUpperCase() + video.category.slice(1)
-      : 'Video';
-
-    const pageTitle = video.caption
-      ? `${video.caption} | Trending Naija ${safeCategory}`
-      : `Nigerian Homemade ${safeCategory} — Watch Now`;
-
-    let seoDescription = video.seo_description || null;
-    if (!seoDescription) {
-      try {
-        const expandRes = await axios.post(
-          `${process.env.PYTHON_SERVICE_URL}/api/expand-caption`,
-          { caption: video.caption || '', category: video.category },
-          { timeout: 5000 }
-        );
-        if (expandRes.data.status === 'success') {
-          seoDescription = expandRes.data.description;
-          await pool.query(`UPDATE videos SET seo_description = $1 WHERE message_id = $2`, [seoDescription, message_id]);
-        }
-      } catch (e) {
-        console.error('expand-caption failed:', e.message);
-      }
-    }
-
-    const finalDescription = seoDescription
-      || `Watch exclusive Nigerian homemade ${safeCategory} videos on ${appName}.`;
-
-    const canonicalUrl = `${frontendUrl}/v/${message_id}`;
-    const embedUrl = `${frontendUrl}/embed/${message_id}`;
-
-    const schema = {
-      '@context': 'https://schema.org',
-      '@type': 'VideoObject',
-      name: pageTitle,
-      description: finalDescription,
-      thumbnailUrl: [thumbUrl],
-      uploadDate: new Date(video.created_at || Date.now()).toISOString(),
-      embedUrl: embedUrl,
-      isFamilyFriendly: "false",
-      interactionStatistic: [
-        {
-          '@type': 'InteractionCounter',
-          interactionType: { '@type': 'https://schema.org/WatchAction' },
-          userInteractionCount: Number(video.views || 0)
-        },
-        {
-          '@type': 'InteractionCounter',
-          interactionType: { '@type': 'https://schema.org/LikeAction' },
-          userInteractionCount: Number(video.likes_count || 0)
-        }
-      ],
-      author: { '@type': 'Person', name: video.uploader_name || 'Member' }
-    };
-
-    const seoTags = buildSeoTags({
-      pageTitle,
-      description: finalDescription,
-      thumbUrl,
-      canonicalUrl,
-      appName,
-      schema,
-      videoUrl: embedUrl,
-      isVideo: true,
-      robots
-    });
-
-    let html = getTemplate();
-
-    if (!/<\/head>/i.test(html)) {
-      throw new Error('SEO injector: no </head> tag in build template');
-    }
-
-    html = stripDefaultSeoTags(html).replace('</head>', seoTags);
-
-    res.send(html);
-  } catch (err) {
-    console.error('Share Link Error:', err.message);
-    res.redirect('/');
-  }
+/* =====================
+   SEO SSR Routes & Sitemap Index (/v/:id, /@:username, /robots.txt, /sitemap.xml, /sitemaps/*)
+===================== */
+const seoRoutes = registerSeoAndSitemapRoutes({
+  app,
+  VIDEO_SAFE_SQL,
+  getTemplate,
+  stripDefaultSeoTags,
+  buildSeoTags,
+  getSeoThumbnailUrl,
+  escapeHtml,
+  escapeXml,
 });
 
 /* =====================
@@ -2113,26 +2063,31 @@ app.get('/v/:message_id', async (req, res) => {
 app.get('/embed/:message_id', async (req, res) => {
   try {
     const { message_id } = req.params;
-    const frontendUrl = process.env.FRONTEND_URL || 'https://naijahomemade.com';
+    const frontendUrl = (process.env.FRONTEND_URL || 'https://naijahomemade.com').replace(/\/+$/, '');
     const publicDomain = process.env.R2_PUBLIC_DOMAIN || 'https://bucket.naijahomemade.com';
     const apiBaseUrl = process.env.API_BASE_URL || 'https://naijahomemade.com';
 
     const result = await pool.query(
-      `SELECT chat_id, message_id, file_id, cloudflare_id, category, caption, views, uploader_id 
-       FROM videos 
-       WHERE message_id = $1 LIMIT 1`,
+      `SELECT v.id, v.chat_id, v.message_id, v.file_id, v.cloudflare_id, v.category, v.caption, v.views, v.uploader_id
+       FROM videos v
+       WHERE v.message_id = $1
+         AND ${VIDEO_SAFE_SQL}
+       LIMIT 1`,
       [message_id]
     );
 
     if (!result.rows.length) {
-      return res.status(404).send('<!DOCTYPE html><html><body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;">Video not found</body></html>');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return res.status(404).send('<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="robots" content="noindex, nofollow"><title>Video Not Found</title></head><body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">Video not found</body></html>');
     }
 
     const video = result.rows[0];
+    const watchUrl = `${frontendUrl}/v/${encodeURIComponent(video.message_id)}`;
 
-    // Premium videos cannot be embedded without active subscription
-    if (video.category === 'premium') {
-      return res.redirect(302, `/v/${encodeURIComponent(message_id)}`);
+    // Premium videos cannot be embedded — return 404 (not 302 redirect or 403) so Google does not flag redirect/forbidden errors
+    if (String(video.category || '').toLowerCase() === 'premium') {
+      res.setHeader('X-Robots-Tag', 'noindex, follow');
+      return res.status(404).send(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="robots" content="noindex, follow"><link rel="canonical" href="${escapeHtml(watchUrl)}" /><title>Subscriber Exclusive</title></head><body style="background:#09090b;color:#e4e4e7;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;padding:24px;"><p>This video is exclusive to subscribers.</p><a href="${escapeHtml(watchUrl)}" style="color:#f43f5e;font-weight:600;">View on NaijaHomemade</a></body></html>`);
     }
 
     let videoUrl = '';
@@ -2151,10 +2106,11 @@ app.get('/embed/:message_id', async (req, res) => {
       videoUrl = `${apiBaseUrl}/api/video?chat_id=${encodeURIComponent(video.chat_id)}&message_id=${encodeURIComponent(video.message_id)}&noview=1`;
     }
 
-    const thumbUrl = getDirectThumbnailUrl(video, apiBaseUrl);
+    // Use same-origin /og-thumb JPEG instead of R2 bucket direct URL (which returns 403 without Referer)
+    const thumbUrl = getSeoThumbnailUrl(video, frontendUrl);
 
     const title = escapeHtml(video.caption || 'NaijaHomemade Video');
-    const watchUrl = `${frontendUrl}/v/${encodeURIComponent(message_id)}`;
+    const description = escapeHtml(`Watch ${video.caption || 'this Nigerian homemade video'} on NaijaHomemade.`);
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -2162,6 +2118,8 @@ app.get('/embed/:message_id', async (req, res) => {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>${title}</title>
+  <meta name="description" content="${description}">
+  <link rel="canonical" href="${escapeHtml(watchUrl)}" />
   <style>
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%;
@@ -2192,7 +2150,7 @@ app.get('/embed/:message_id', async (req, res) => {
 </head>
 <body>
   <div class="player-container">
-    <a href="${watchUrl}" target="_blank" rel="noopener" class="watermark">
+    <a href="${escapeHtml(watchUrl)}" target="_blank" rel="noopener" class="watermark">
       Naija<span>homemade</span>
     </a>
     <video id="player" controls playsinline poster="${escapeHtml(thumbUrl)}" preload="metadata"></video>
@@ -2219,12 +2177,6 @@ app.get('/embed/:message_id', async (req, res) => {
     res.status(500).send('Video player error');
   }
 });
-
-/* =====================
-   HELPER: Universal Content Safety Filter
-   Strictly hides deleted, flagged, high-flag, or banned-creator videos across all feeds
-===================== */
-const VIDEO_SAFE_SQL = `(v.status = 'ready' OR v.status IS NULL) AND (v.status != 'flagged' AND v.status != 'deleted') AND (v.flags_count < 5 OR v.flags_count IS NULL) AND NOT EXISTS (SELECT 1 FROM app_users b1 WHERE b1.is_banned = TRUE AND b1.id::bigint = v.uploader_id) AND NOT EXISTS (SELECT 1 FROM app_users b2 WHERE b2.is_banned = TRUE AND b2.telegram_user_id = v.uploader_id)`;
 
 /* =====================
    HELPER: Community Content Filter
@@ -4530,13 +4482,22 @@ const handleOgThumbRequest = async (req, res) => {
       return res.status(404).end();
     }
 
-    const dbRes = await pool.query(
+    let dbRes = await pool.query(
       `SELECT id, chat_id, message_id, file_id, thumb_file_id, cloudflare_id
        FROM videos
-       WHERE message_id = $1 OR id::text = $1
+       WHERE message_id = $1
        LIMIT 1`,
       [cleanId]
     );
+    if (!dbRes.rows.length && /^\d+$/.test(cleanId)) {
+      dbRes = await pool.query(
+        `SELECT id, chat_id, message_id, file_id, thumb_file_id, cloudflare_id
+         FROM videos
+         WHERE id = $1::bigint
+         LIMIT 1`,
+        [cleanId]
+      );
+    }
 
     if (dbRes.rows.length > 0) {
       const img = await fetchThumbnailBytes(dbRes.rows[0]);
@@ -5095,281 +5056,12 @@ app.get("/avatars/:filename", async (req, res) => {
   }
 });
 
-/* =====================
-   ROBOTS.TXT
-===================== */
-app.get('/robots.txt', (req, res) => {
-  res.type('text/plain');
-  res.send(`User-agent: *
-Allow: /
-Allow: /v/
-Allow: /explore
-Disallow: /api/
-Disallow: /status
-Disallow: /admin
-Disallow: /login
-Disallow: /*?token=*
-Disallow: /*?legal=*
-
-Sitemap: https://naijahomemade.com/sitemap.xml
-`);
-});
-
 /* =======================================================
-   DYNAMIC SITEMAP.XML (GOOGLE VIDEO SITEMAP SPECIFICATION)
+   ⚡ NATIVE SSR FOR ROOT, EXPLORE, CATEGORIES & LEGAL PAGES
+   Serves unique metadata, canonical tags, JSON-LD, and semantic HTML
+   for both visitors and crawlers in <15ms (replaces slow codedloud prerender).
 ======================================================= */
-let sitemapCache = { xml: null, expires: 0 };
-
-app.get('/sitemap.xml', async (req, res) => {
-  try {
-    if (sitemapCache.xml && Date.now() < sitemapCache.expires) {
-      res.header('Content-Type', 'application/xml');
-      res.header('Cache-Control', 'public, max-age=3600');
-      return res.send(sitemapCache.xml);
-    }
-
-    const result = await pool.query(`
-      SELECT message_id, chat_id, cloudflare_id, caption, category, views, created_at, seo_description
-      FROM videos 
-      WHERE (status = 'ready' OR status IS NULL)
-        AND (category IS NULL OR category != 'premium')
-      ORDER BY created_at DESC 
-      LIMIT 5000
-    `);
-
-    const baseUrl = process.env.FRONTEND_URL || 'https://naijahomemade.com';
-    const apiBaseUrl = process.env.API_BASE_URL || 'https://naijahomemade.com';
-    const publicDomain = process.env.R2_PUBLIC_DOMAIN || 'https://bucket.naijahomemade.com';
-
-    let xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
-    xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">\n`;
-
-    // Static & Category landing pages (Free public sections only)
-    const staticPages = [
-      { loc: `${baseUrl}/`, changefreq: 'hourly', priority: '1.0' },
-      { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9' },
-      { loc: `${baseUrl}/?cat=hotties`, changefreq: 'daily', priority: '0.9' },
-      { loc: `${baseUrl}/?cat=knacks`, changefreq: 'daily', priority: '0.9' },
-      { loc: `${baseUrl}/?cat=baddies`, changefreq: 'daily', priority: '0.9' },
-      { loc: `${baseUrl}/?cat=trends`, changefreq: 'daily', priority: '0.9' }
-    ];
-
-    staticPages.forEach(p => {
-      xml += `  <url>\n`;
-      xml += `    <loc>${p.loc}</loc>\n`;
-      xml += `    <changefreq>${p.changefreq}</changefreq>\n`;
-      xml += `    <priority>${p.priority}</priority>\n`;
-      xml += `  </url>\n`;
-    });
-
-    result.rows.forEach(video => {
-      const thumbUrl = getSeoThumbnailUrl(video, baseUrl);
-
-      const safeCategory = video.category
-        ? video.category.charAt(0).toUpperCase() + video.category.slice(1)
-        : 'Video';
-
-      const title = (video.caption
-        ? `${video.caption} | Trending Naija ${safeCategory}`
-        : `Nigerian Homemade ${safeCategory} Video`).slice(0, 100);
-
-      const desc = (video.seo_description || video.caption
-        ? `${video.caption} - Watch exclusive Nigerian homemade ${safeCategory} videos.`
-        : `Watch exclusive Nigerian homemade ${safeCategory} videos on NaijaHomemade.`).slice(0, 2048);
-
-      const pubDate = new Date(video.created_at || Date.now()).toISOString();
-      const viewCount = Math.max(0, parseInt(video.views, 10) || 0);
-
-      let contentLocXml = '';
-      if (video.cloudflare_id && video.cloudflare_id !== 'none') {
-        let contentUrl = '';
-        if (video.cloudflare_id.startsWith('r2:')) {
-          const r2Key = video.cloudflare_id.replace('r2:', '');
-          contentUrl = `${publicDomain}/${r2Key}`;
-        } else {
-          const cleanId = video.cloudflare_id.split('?')[0];
-          contentUrl = `https://videodelivery.net/${cleanId}/manifest/video.m3u8`;
-        }
-        if (contentUrl) {
-          contentLocXml = `      <video:content_loc>${escapeXml(contentUrl)}</video:content_loc>\n`;
-        }
-      }
-
-      xml += `  <url>\n`;
-      xml += `    <loc>${baseUrl}/v/${video.message_id}</loc>\n`;
-      xml += `    <lastmod>${pubDate}</lastmod>\n`;
-      xml += `    <changefreq>never</changefreq>\n`;
-      xml += `    <priority>0.8</priority>\n`;
-      xml += `    <video:video>\n`;
-      xml += `      <video:thumbnail_loc>${escapeXml(thumbUrl)}</video:thumbnail_loc>\n`;
-      xml += `      <video:title>${escapeXml(title)}</video:title>\n`;
-      xml += `      <video:description>${escapeXml(desc)}</video:description>\n`;
-      if (contentLocXml) {
-        xml += contentLocXml;
-      }
-      xml += `      <video:player_loc allow_embed="yes" autoplay="ap=1">${baseUrl}/embed/${video.message_id}</video:player_loc>\n`;
-      xml += `      <video:view_count>${viewCount}</video:view_count>\n`;
-      xml += `      <video:publication_date>${pubDate}</video:publication_date>\n`;
-      xml += `      <video:family_friendly>no</video:family_friendly>\n`;
-      xml += `      <video:category>${escapeXml(safeCategory)}</video:category>\n`;
-      xml += `    </video:video>\n`;
-      xml += `  </url>\n`;
-    });
-
-    xml += `</urlset>`;
-
-    sitemapCache = {
-      xml,
-      expires: Date.now() + 3600 * 1000 // 1 hour TTL
-    };
-
-    res.header('Content-Type', 'application/xml');
-    res.header('Cache-Control', 'public, max-age=3600');
-    res.send(xml);
-  } catch (err) {
-    console.error('Sitemap error:', err);
-    res.status(500).end();
-  }
-});
-
-/* =======================================================
-   ⚡ FAST SERVER-SIDE BOT SEO INJECTOR (ROOT & CATEGORIES)
-   Intercepts search crawlers and social link scrapers in <15ms
-   without 15-second headless Chromium rendering lag.
-======================================================= */
-const BOT_UA_REGEX = /googlebot|bingbot|yandex|baiduspider|twitterbot|facebookexternalhit|rogerbot|linkedinbot|embedly|quora link preview|showyoubot|outbrain|pinterest\/0\.|pinterestbot|slackbot|vkshare|w3c_validator|whatsapp|telegrambot|applebot|exobot|discordbot/i;
-
-app.use((req, res, next) => {
-  const ua = req.headers['user-agent'] || '';
-  const isBot = BOT_UA_REGEX.test(ua) || req.query._escaped_fragment_ !== undefined;
-
-  if (!isBot) return next();
-
-  // Intercept root, /explore, and public legal policy paths
-  const legalPaths = ['/privacy', '/privacy-policy', '/terms', '/terms-of-service', '/tos', '/dmca', '/2257', '/about', '/contact', '/cookies'];
-  if (req.path !== '/' && req.path !== '/explore' && !legalPaths.includes(req.path)) {
-    return next();
-  }
-
-  try {
-    const frontendUrl = process.env.FRONTEND_URL || 'https://naijahomemade.com';
-    const appName = process.env.APP_NAME || 'NaijaHomemade';
-    let pageTitle = 'Naija Homemade Videos - NaijaPorn & Trending Nigerian Creators | Naijahomemade';
-    let description = 'Watch Best Naija Homemade porn videos for free on Naijahomemade.com. Discover high quality Most Relevant Naija XXX movies, leaks, and verified creator clips.';
-    let canonicalUrl = `${frontendUrl}/`;
-    let robots = 'index, follow, max-image-preview:large, max-video-preview:-1';
-
-    if (req.path === '/privacy' || req.path === '/privacy-policy') {
-      pageTitle = 'Privacy Policy - NaijaHomemade';
-      description = 'Official Privacy Notice and data protection policies for NaijaHomemade.';
-      canonicalUrl = `${frontendUrl}/privacy`;
-    } else if (req.path === '/terms' || req.path === '/terms-of-service' || req.path === '/tos') {
-      pageTitle = 'Terms of Service - NaijaHomemade';
-      description = 'Official Terms of Service and user agreement for NaijaHomemade.';
-      canonicalUrl = `${frontendUrl}/terms`;
-    } else if (req.path === '/about') {
-      pageTitle = 'About Us - NaijaHomemade';
-      description = 'Learn about NaijaHomemade, the premier African video creator platform and streaming community.';
-      canonicalUrl = `${frontendUrl}/about`;
-    } else if (req.path === '/explore') {
-      pageTitle = 'Explore Trending Nigerian Homemade Videos & Creators | NaijaHomemade';
-      description = 'Discover and stream trending Nigerian creators, verified models, and exclusive homemade videos on NaijaHomemade.';
-      canonicalUrl = `${frontendUrl}/explore`;
-    } else {
-      const cat = req.query.cat ? String(req.query.cat).toLowerCase() : '';
-      if (cat === 'hotties') {
-        pageTitle = 'Trending Naija Hotties Videos | NaijaHomemade';
-        description = 'Watch trending Nigerian hotties videos, spicy amateur clips, and exclusive creators on NaijaHomemade.';
-        canonicalUrl = `${frontendUrl}/?cat=hotties`;
-      } else if (cat === 'knacks') {
-        pageTitle = 'Naija Knacks Videos - Explicit Nigerian Homemade Clips | NaijaHomemade';
-        description = 'Stream the best Naija knacks, adult Nigerian homemade videos, and explicit creator uploads on NaijaHomemade.';
-        canonicalUrl = `${frontendUrl}/?cat=knacks`;
-      } else if (cat === 'baddies') {
-        pageTitle = 'Exclusive Naija Baddies Videos | NaijaHomemade';
-        description = 'Watch verified Naija baddies, trending hot models, and exclusive adult content on NaijaHomemade.';
-        canonicalUrl = `${frontendUrl}/?cat=baddies`;
-      } else if (cat === 'trends') {
-        pageTitle = 'Latest Naija Trends & Viral Videos | NaijaHomemade';
-        description = 'Catch up on the latest viral Nigerian trends, homemade leaks, and trending adult creator clips on NaijaHomemade.';
-        canonicalUrl = `${frontendUrl}/?cat=trends`;
-      } else if (cat === 'premium') {
-        pageTitle = 'VIP Premium Nigerian Creators & Videos | NaijaHomemade';
-        description = 'Access VIP premium content from top verified Nigerian homemade creators and exclusive series on NaijaHomemade.';
-        canonicalUrl = `${frontendUrl}/?cat=premium`;
-        robots = 'noindex, follow';
-      }
-    }
-
-    const schema = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        {
-          '@type': 'WebSite',
-          '@id': `${frontendUrl}/#website`,
-          url: frontendUrl,
-          name: appName,
-          description: 'Watch Best Naija Homemade porn videos for free on Naijahomemade.com.',
-          potentialAction: {
-            '@type': 'SearchAction',
-            target: `${frontendUrl}/?search={search_term_string}`,
-            'query-input': 'required name=search_term_string'
-          }
-        },
-        {
-          '@type': 'Organization',
-          '@id': `${frontendUrl}/#organization`,
-          name: appName,
-          url: frontendUrl,
-          logo: `${frontendUrl}/logo-512.png?v=3`
-        }
-      ]
-    };
-
-    const seoTags = buildSeoTags({
-      pageTitle,
-      description,
-      thumbUrl: `${frontendUrl}/logo-512.png?v=3`,
-      canonicalUrl,
-      appName,
-      schema,
-      isVideo: false,
-      robots
-    });
-
-    let html = getTemplate();
-    if (/<\/head>/i.test(html)) {
-      html = stripDefaultSeoTags(html).replace('</head>', seoTags);
-      if (req.path === '/privacy' || req.path === '/privacy-policy') {
-        html = html.replace('<div id="root"></div>', `<div id="root">${getPrivacyHtml()}</div>`);
-      } else if (req.path === '/terms' || req.path === '/terms-of-service' || req.path === '/tos') {
-        html = html.replace('<div id="root"></div>', `<div id="root">${getTermsHtml()}</div>`);
-      } else if (req.path === '/about') {
-        html = html.replace('<div id="root"></div>', `<div id="root">${getAboutHtml()}</div>`);
-      }
-      return res.send(html);
-    }
-  } catch (err) {
-    console.error('Fast Bot SEO error:', err.message);
-  }
-
-  next();
-});
-
-/* =======================================================
-   🤖 PRERENDER MIDDLEWARE (SELF-HOSTED FALLBACK)
-======================================================= */
-// 1. Point it to your new local engine
-prerender.set('prerenderServiceUrl', 'https://codedloud.com/');
-
-// 2. Add the bots you want to trigger the renderer
-prerender.crawlerUserAgents.push('ExoBot');
-prerender.crawlerUserAgents.push('exobot');
-prerender.crawlerUserAgents.push('TelegramBot');
-prerender.crawlerUserAgents.push('Twitterbot');
-
-// 3. Use the middleware
-app.use(prerender);
+app.use(seoRoutes.handleLandingAndLegalSsr);
 
 /* =======================================================
    SERVE THE COMPILED FRONTEND
@@ -5386,35 +5078,46 @@ app.use(express.static(path.join(__dirname, '../frontend/dist'), {
   }
 }));
 
-// 🟢 SSR for Google OAuth verification, Trust & Safety reviewers, and legal crawlers
-app.get(['/privacy', '/privacy-policy', '/terms', '/terms-of-service', '/tos', '/about'], (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  try {
-    let html = getTemplate();
-    if (req.path === '/privacy' || req.path === '/privacy-policy') {
-      html = html.replace('<div id="root"></div>', `<div id="root">${getPrivacyHtml()}</div>`);
-    } else if (req.path === '/terms' || req.path === '/terms-of-service' || req.path === '/tos') {
-      html = html.replace('<div id="root"></div>', `<div id="root">${getTermsHtml()}</div>`);
-    } else if (req.path === '/about') {
-      html = html.replace('<div id="root"></div>', `<div id="root">${getAboutHtml()}</div>`);
-    }
-    res.setHeader('Content-Type', 'text/html; charset=UTF-8');
-    return res.send(html);
-  } catch (err) {
-    res.sendFile(path.join(__dirname, '../frontend/dist', 'index.html'));
-  }
-});
-
-// 🟢 301 Permanent Redirect for crawler/bot .php requests (e.g. /venor.php) to preserve Google Search SEO
+// Return 410 Gone for crawler/bot .php vulnerability probes (instead of 301 redirect to /)
 app.get(/\.php$/i, (req, res) => {
-  return res.redirect(301, '/');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.status(410).send(
+    buildNotFoundHtml({
+      statusCode: 410,
+      title: 'Resource Gone',
+      message: 'This resource does not exist on NaijaHomemade.',
+      escapeHtml,
+    })
+  );
 });
 
+// Serve SPA shell only for recognized client-side utility routes; return true 404 for unknown paths (fixes Soft 404s)
 app.get('*', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.sendFile(path.join(__dirname, '../frontend/dist', 'index.html'));
+  const cleanPath = req.path.toLowerCase().replace(/\/+$/, '') || '/';
+  const isRecognizedSpaUtility =
+    cleanPath === '/login' ||
+    cleanPath === '/admin' ||
+    cleanPath.startsWith('/admin/');
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  if (isRecognizedSpaUtility) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return res.sendFile(path.join(__dirname, '../frontend/dist', 'index.html'));
+  }
+
+  res.setHeader('X-Robots-Tag', 'noindex, follow');
+  return res.status(404).send(
+    buildNotFoundHtml({
+      statusCode: 404,
+      title: 'Page Not Found',
+      message: 'The page you requested could not be found.',
+      escapeHtml,
+    })
+  );
 });
 
 /* =======================================================

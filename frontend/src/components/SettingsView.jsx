@@ -621,7 +621,8 @@ export default function SettingsView({
     if (onShareProfile) {
       onShareProfile();
     } else {
-      const shareUrl = `${window.location.origin}/?creator=${user?.username || ""}`;
+      const cleanHandle = String(user?.username || "").trim().replace(/^@+/, "");
+      const shareUrl = cleanHandle ? `${window.location.origin}/@${encodeURIComponent(cleanHandle)}` : window.location.origin;
       openShareSheet({
         url: shareUrl,
         title: `${user?.display_name || user?.username || APP_CONFIG.appNamePrefix} on ${APP_CONFIG.appNamePrefix}`,

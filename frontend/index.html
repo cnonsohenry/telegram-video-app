@@ -407,7 +407,7 @@
   </head>
   
   <body class="no-scroll">
-    <div id="age-gate">
+    <div id="age-gate" data-nosnippet>
       <div class="age-gate-content">
         <div class="age-gate-logo-wrap">
           <div class="age-gate-wordmark">
@@ -421,7 +421,7 @@
           </svg>
           <span>18+ Adult Gallery</span>
         </div>
-        <h1 class="age-gate-title">18+ Age Verification</h1>
+        <p class="age-gate-title">18+ Age Verification</p>
         <div class="age-gate-rule"></div>
         
         <p class="age-gate-summary">
@@ -463,9 +463,17 @@
 
     <script>
       (function () {
-        function showReloadFallback(reason) {
+        var isBotUa = /bot|googlebot|crawler|spider|robot|crawling|lighthouse/i.test(navigator.userAgent || '');
+
+        function hasAppMounted() {
           var root = document.getElementById('root');
-          if (root && root.children.length === 0) {
+          return Boolean(window.__appMounted) || Boolean(root && root.children.length > 0 && !root.querySelector('[data-ssr="1"]'));
+        }
+
+        function showReloadFallback(reason) {
+          if (isBotUa) return;
+          var root = document.getElementById('root');
+          if (root && !hasAppMounted()) {
             root.innerHTML =
               '<div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#0a0b0d;color:#f3f4f6;font-family:\'Inter\',\'Plus Jakarta Sans\',sans-serif;">' +
               '<p style="font-family:\'Space Grotesk\',\'Inter\',sans-serif;font-size:21px;font-weight:700;margin:0 0 8px 0;color:#f3f4f6;">New Update Available</p>' +
@@ -476,7 +484,7 @@
         }
 
         function recoverStaleHtml(reason, failedSrc) {
-          if (window.__appMounted) return;
+          if (isBotUa || hasAppMounted()) return;
           try {
             var now = Date.now();
             var last = parseInt(sessionStorage.getItem('nh_boot_recover') || '0', 10);
@@ -520,8 +528,7 @@
         }, true);
 
         setTimeout(function () {
-          var root = document.getElementById('root');
-          if (!window.__appMounted && root && root.children.length === 0) {
+          if (!isBotUa && !hasAppMounted()) {
             recoverStaleHtml('timeout');
           }
         }, 6500);

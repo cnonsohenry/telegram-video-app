@@ -1224,7 +1224,8 @@ export default function CreatorProfileModal({
   };
 
   const handleShare = () => {
-    const shareUrl = `${window.location.origin}/?creator=${creatorUsername}`;
+    const cleanHandle = String(creatorData?.username || creatorUsername || "").trim().replace(/^@+/, "");
+    const shareUrl = `${window.location.origin}/@${encodeURIComponent(cleanHandle)}`;
     openShareSheet({
       url: shareUrl,
       title: `${creatorData?.display_name || creatorUsername} on ${APP_CONFIG.appNamePrefix}`,
@@ -2915,8 +2916,9 @@ export default function CreatorProfileModal({
   const avatarLightboxNode = showAvatarPreview ? (() => {
     const profileHandle = creatorData?.username || creatorUsername;
     const profileDisplay = creatorData?.display_name || profileHandle;
+    const cleanProfileHandle = String(profileHandle || "").trim().replace(/^@+/, "");
     const shareTargets = buildExternalShareTargets({
-      url: `${window.location.origin}/?creator=${encodeURIComponent(profileHandle)}`,
+      url: `${window.location.origin}/@${encodeURIComponent(cleanProfileHandle)}`,
       title: `${profileDisplay} on ${APP_CONFIG.appNamePrefix}`,
       text: `Check out @${profileHandle} on ${APP_CONFIG.appNamePrefix}`
     });
