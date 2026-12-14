@@ -4590,6 +4590,10 @@ router.post("/engine-tasks/source-config/update", authenticateToken, isAdmin, (r
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/source-config/update", data: req.body })
 );
 
+router.post("/engine-tasks/x-cookies/update", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/x-cookies/update", data: req.body })
+);
+
 router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })
 );

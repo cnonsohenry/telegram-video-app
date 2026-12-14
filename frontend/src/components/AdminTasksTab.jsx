@@ -170,6 +170,7 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
   // Modals / Drawers
   const [selectedTaskName, setSelectedTaskName] = useState(null);
   const [logModalTask, setLogModalTask] = useState(null); // string | "__ALL__" | null
+  const [xCookieModalFile, setXCookieModalFile] = useState(null); // string | null
 
   // Logs View State
   const [logsList, setLogsList] = useState([]);
@@ -476,6 +477,10 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
   });
 
   const svcActive = service?.ActiveState === "active";
+  const xCookieHealth = data?.x_cookie_health || [];
+  const unhealthyXCookies = xCookieHealth.filter((c) =>
+    ["suspended", "logged_out", "challenged", "expired", "missing", "invalid"].includes(c.session_status)
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
@@ -572,6 +577,21 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
           </button>
           <button
             type="button"
+            onClick={() => setXCookieModalFile(unhealthyXCookies[0]?.filename || xCookieHealth[0]?.filename || "x_scraper_cookies.json")}
+            style={
+              unhealthyXCookies.length > 0
+                ? { ...cfStyles.btnDanger, borderColor: CF.dangerBorder }
+                : cfStyles.btnSecondary
+            }
+            title="Inspect and update X / Twitter browser session cookies"
+          >
+            <ShieldAlert size={13} />
+            <span>
+              X Cookies{unhealthyXCookies.length > 0 ? ` (${unhealthyXCookies.length} blocked)` : ""}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => fetchOverview(false)}
             disabled={refreshing}
             style={cfStyles.btnSecondary}
@@ -590,6 +610,74 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
           </button>
         </div>
       </div>
+
+      {/* X Session Cookie Alert Strip when any X cookie session is suspended / expired */}
+      {unhealthyXCookies.length > 0 && (
+        <div
+          style={{
+            ...cfStyles.card,
+            background: CF.dangerBg,
+            borderColor: CF.dangerBorder,
+            padding: "14px 18px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+              <ShieldAlert size={16} color={CF.danger} style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: "13px", fontWeight: "700", color: CF.textPrimary }}>
+                  X / Twitter Scraper Sessions Blocked ({unhealthyXCookies.length} of {xCookieHealth.length} cookie files)
+                </div>
+                <div style={{ fontSize: "12px", color: CF.textSecondary, marginTop: "2px" }}>
+                  X tasks are paused by the circuit breaker until fresh cookies from an active (non-suspended) X account are uploaded.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setXCookieModalFile(unhealthyXCookies[0].filename)}
+              style={cfStyles.btnPrimary}
+            >
+              Update X Cookies
+            </button>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            {xCookieHealth.map((c) => {
+              const isBad = ["suspended", "logged_out", "challenged", "expired", "missing", "invalid"].includes(c.session_status);
+              const tone = isBad ? "danger" : c.session_status === "ok" ? "success" : "warning";
+              return (
+                <button
+                  key={c.filename}
+                  type="button"
+                  onClick={() => setXCookieModalFile(c.filename)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "6px 10px",
+                    borderRadius: "8px",
+                    background: CF.bgSurface,
+                    border: `1px solid ${isBad ? CF.dangerBorder : CF.borderSubtle}`,
+                    color: CF.textPrimary,
+                    fontSize: "12px",
+                    fontFamily: CF.mono,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span>{c.filename}</span>
+                  <CfStatusPill tone={tone} label={c.session_status} />
+                  <span style={{ color: CF.textMuted, fontSize: "11px" }}>
+                    {c.task_count} tasks
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "12px" }}>
@@ -1330,6 +1418,18 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
         <TaskLogsModal
           taskName={logModalTask}
           onClose={() => setLogModalTask(null)}
+        />
+      )}
+
+      {/* ================================================================ */}
+      {/* MODAL 3: X COOKIE SESSION MANAGER MODAL */}
+      {/* ================================================================ */}
+      {xCookieModalFile && (
+        <XCookiesModal
+          cookieHealth={xCookieHealth}
+          initialFile={xCookieModalFile}
+          onClose={() => setXCookieModalFile(null)}
+          onSaved={() => fetchOverview(false)}
         />
       )}
     </div>
@@ -2154,6 +2254,161 @@ function TaskLogsModal({ taskName, onClose }) {
               );
             })
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.json", onClose, onSaved }) {
+  const [selectedFile, setSelectedFile] = useState(initialFile);
+  const [cookiesText, setCookiesText] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const selectedInfo = cookieHealth.find((c) => c.filename === selectedFile) || null;
+
+  const handleSave = async () => {
+    if (!cookiesText.trim()) {
+      showToast("Paste exported X cookies JSON first", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/engine-tasks/x-cookies/update`, {
+        method: "POST",
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          filename: selectedFile,
+          cookies_json: cookiesText.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || "Failed to update X cookies");
+      showToast(json?.message || `Updated ${selectedFile}`, "success");
+      setCookiesText("");
+      await onSaved();
+    } catch (err) {
+      showToast(err.message || "Failed to save cookies", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={cfStyles.modalBackdrop} onClick={onClose}>
+      <div
+        style={{
+          ...cfStyles.modalCard,
+          maxWidth: "740px",
+          width: "95%",
+          display: "flex",
+          flexDirection: "column",
+          gap: "14px",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ ...cfStyles.modalHeader, marginBottom: 0 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: CF.textPrimary }}>
+              X / Twitter Session Cookies Manager
+            </h3>
+            <div style={{ fontSize: "12px", color: CF.textSecondary, marginTop: "3px" }}>
+              Export JSON cookies from an active logged-in X account (e.g. Cookie-Editor extension) and paste below. Scrapers auto-reload immediately without restarting.
+            </div>
+          </div>
+          <button type="button" onClick={onClose} style={cfStyles.iconBtn}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px" }}>
+          {cookieHealth.map((c) => {
+            const isSel = c.filename === selectedFile;
+            const isBad = ["suspended", "logged_out", "challenged", "expired", "missing", "invalid"].includes(c.session_status);
+            const tone = isBad ? "danger" : c.session_status === "ok" ? "success" : "warning";
+            return (
+              <button
+                key={c.filename}
+                type="button"
+                onClick={() => setSelectedFile(c.filename)}
+                style={{
+                  textAlign: "left",
+                  padding: "10px 12px",
+                  borderRadius: "10px",
+                  background: isSel ? CF.bgElevated : CF.bgCanvas,
+                  border: `1px solid ${isSel ? CF.accentBorder : isBad ? CF.dangerBorder : CF.borderSubtle}`,
+                  cursor: "pointer",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "4px",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                  <span style={{ fontSize: "12px", fontWeight: "700", color: CF.textPrimary, fontFamily: CF.mono }}>
+                    {c.filename}
+                  </span>
+                  <CfStatusPill tone={tone} label={c.session_status} />
+                </div>
+                <div style={{ fontSize: "11px", color: CF.textMuted }}>
+                  {c.task_count} tasks • {c.twid ? `twid ${c.twid}` : "no twid"}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {selectedInfo && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "10px",
+              background: CF.bgCanvas,
+              border: `1px solid ${CF.borderSubtle}`,
+              fontSize: "12px",
+              color: CF.textSecondary,
+              lineHeight: 1.5,
+            }}
+          >
+            <div>
+              <strong style={{ color: CF.textPrimary }}>{selectedInfo.filename}</strong>:{" "}
+              {selectedInfo.session_reason || `Status: ${selectedInfo.session_status}`}
+            </div>
+            <div style={{ fontSize: "11px", color: CF.textMuted, marginTop: "4px" }}>
+              Cookies: {selectedInfo.cookie_count} • auth_token: {selectedInfo.has_auth_token ? "Yes" : "No"} • ct0: {selectedInfo.has_ct0 ? "Yes" : "No"}
+              {selectedInfo.checked_at ? ` • Checked ${formatRelTime(selectedInfo.checked_at)}` : ""}
+            </div>
+          </div>
+        )}
+
+        <div>
+          <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: CF.textSecondary, marginBottom: "6px" }}>
+            Paste Cookie-Editor JSON Array for <span style={{ fontFamily: CF.mono, color: CF.textPrimary }}>{selectedFile}</span>
+          </label>
+          <textarea
+            value={cookiesText}
+            onChange={(e) => setCookiesText(e.target.value)}
+            rows={7}
+            placeholder='[{"domain": ".x.com", "name": "auth_token", "value": "..."}, {"domain": ".x.com", "name": "ct0", "value": "..."}]'
+            style={{
+              ...cfStyles.input,
+              width: "100%",
+              boxSizing: "border-box",
+              fontFamily: CF.mono,
+              fontSize: "11.5px",
+              resize: "vertical",
+              minHeight: "140px",
+            }}
+          />
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+          <button type="button" onClick={onClose} style={cfStyles.btnSecondary}>
+            Close
+          </button>
+          <button type="button" onClick={handleSave} disabled={saving} style={cfStyles.btnPrimary}>
+            {saving ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Save size={14} />}
+            <span>Save &amp; Hot-Reload {selectedFile}</span>
+          </button>
         </div>
       </div>
     </div>
