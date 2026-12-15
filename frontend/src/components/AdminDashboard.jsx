@@ -1118,14 +1118,16 @@ export default function AdminDashboard({ user, onLogout }) {
             }
           }));
         } else {
+          const savedJson = await res.json().catch(() => ({}));
+          const updatedUser = savedJson?.user ? { ...editingItem.data, ...savedJson.user } : editingItem.data;
           setUsersData(prev => ({
             ...prev,
-            users: prev.users.map(u => u.id === editingItem.data.id ? { ...u, ...editingItem.data } : u)
+            users: prev.users.map(u => u.id === editingItem.data.id ? { ...u, ...updatedUser } : u)
           }));
           setUserbotsData(prev => ({
             ...prev,
             userbots: (prev.userbots || []).map(b => Number(b.id) === Number(editingItem.data.id)
-              ? { ...b, ...editingItem.data, status: editingItem.data.is_banned ? "Suspended" : "Active" }
+              ? { ...b, ...updatedUser, status: updatedUser.is_banned ? "Suspended" : "Active" }
               : b)
           }));
         }
@@ -1973,7 +1975,16 @@ export default function AdminDashboard({ user, onLogout }) {
                                 </div>
                               </td>
                               <td style={{ ...tdStyle, color: CF.textSecondary, fontFamily: CF.mono, fontSize: "12px" }}>{u.email}</td>
-                              <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
+                              <td style={tdStyle}>
+                                {u.is_premium ? (
+                                  <CfStatusPill
+                                    tone="accent"
+                                    label={Number(u.active_subscriptions_count || 0) > 1 ? `VIP · ${u.active_subscriptions_count}` : "VIP"}
+                                  />
+                                ) : (
+                                  <span style={freeBadge}>Free</span>
+                                )}
+                              </td>
                               <td style={tdStyle}>
                                 <div style={{ display: "flex", gap: "6px" }}>
                                   <button onClick={() => setEditingItem({ type: u.is_userbot ? 'userbot' : 'user', data: u })} style={iconBtnStyle} title="Edit User"><Edit3 size={14} /></button>
@@ -2109,7 +2120,7 @@ export default function AdminDashboard({ user, onLogout }) {
                     <StatCard
                       title="Registered Users"
                       value={(overview.total_users || 0).toLocaleString()}
-                      subtitle={`${overview.premium_users || 0} active VIP accounts`}
+                      subtitle={`${overview.premium_users || 0} VIP subscribers (${financials.active_subscriptions || 0} passes)`}
                       icon={<Users size={15} color={CF.textMuted} />}
                     />
                     <StatCard
@@ -3775,8 +3786,18 @@ export default function AdminDashboard({ user, onLogout }) {
                 <>
                   <div style={{ ...gridStatsStyle, marginBottom: "20px" }}>
                     <StatCard title="Registered Accounts" value={(usersData.total || 0).toLocaleString()} subtitle="Total identity records" icon={<Users size={15} color={CF.textMuted} />} />
-                    <StatCard title="Premium VIP Tier" value={overview.premium_users || 0} subtitle={`${Math.round(((overview.premium_users || 0) / (usersData.total || 1)) * 100)}% conversion rate`} icon={<Star size={15} color={CF.accent} />} />
-                    <StatCard title="Active Subscriptions" value={financials.active_subscriptions || 0} subtitle="Direct creator fan passes" icon={<Sparkles size={15} color={CF.textMuted} />} />
+                    <StatCard
+                      title="VIP Subscribers"
+                      value={overview.premium_users || 0}
+                      subtitle={`${financials.active_subscriptions || 0} active passes • ${Math.round(((overview.premium_users || 0) / (usersData.total || 1)) * 100)}% of users`}
+                      icon={<Star size={15} color={CF.accent} />}
+                    />
+                    <StatCard
+                      title="Creators"
+                      value={(overview.total_creators || 0).toLocaleString()}
+                      subtitle={`${overview.managed_creators || 0} managed • ${overview.web_creators || 0} web`}
+                      icon={<Sparkles size={15} color={CF.textMuted} />}
+                    />
                     <StatCard title="Admin Accounts" value="1" subtitle="Privileged access" icon={<ShieldCheck size={15} color={CF.textMuted} />} />
                   </div>
 
@@ -3814,7 +3835,7 @@ export default function AdminDashboard({ user, onLogout }) {
                         style={cfStyles.select}
                       >
                         <option value="all">All Tiers</option>
-                        <option value="premium">Premium VIP</option>
+                        <option value="premium">VIP Subscribers</option>
                         <option value="free">Free Accounts</option>
                       </select>
 
@@ -3879,7 +3900,16 @@ export default function AdminDashboard({ user, onLogout }) {
                                   <span style={freeBadge}>Member</span>
                                 )}
                               </td>
-                              <td style={tdStyle}>{u.is_premium ? <CfStatusPill tone="accent" label="Premium" /> : <span style={freeBadge}>Free</span>}</td>
+                              <td style={tdStyle}>
+                                {u.is_premium ? (
+                                  <CfStatusPill
+                                    tone="accent"
+                                    label={Number(u.active_subscriptions_count || 0) > 1 ? `VIP · ${u.active_subscriptions_count}` : "VIP"}
+                                  />
+                                ) : (
+                                  <span style={freeBadge}>Free</span>
+                                )}
+                              </td>
                               <td style={tdStyle}>
                                 {u.role === 'admin' ? <CfStatusPill tone="danger" label="Admin" /> : <span style={{ color: CF.textSecondary, textTransform: "capitalize", fontSize: "12px" }}>{u.role}</span>}
                               </td>
@@ -4429,10 +4459,10 @@ export default function AdminDashboard({ user, onLogout }) {
                   </select>
                 </div>
                 <div style={inputGroupStyle}>
-                  <label style={labelStyle}>Premium Membership Tier</label>
+                  <label style={labelStyle}>VIP Status</label>
                   <select value={editingItem.data.is_premium ? "true" : "false"} onChange={e => setEditingItem({...editingItem, data: {...editingItem.data, is_premium: e.target.value === "true"}})} style={formInputStyle}>
-                    <option value="false">Free Tier</option>
-                    <option value="true">Premium VIP Tier</option>
+                    <option value="false">Free Account</option>
+                    <option value="true">VIP Subscriber</option>
                   </select>
                 </div>
                 <div style={inputGroupStyle}>

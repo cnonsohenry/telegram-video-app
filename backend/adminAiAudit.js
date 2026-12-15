@@ -586,7 +586,7 @@ async function collectOverview(win, ctx) {
     pool.query(`
       SELECT
         (SELECT COUNT(*)::int FROM app_users WHERE COALESCE(is_userbot, FALSE) = FALSE) AS all_time_users,
-        (SELECT COUNT(*)::int FROM app_users WHERE is_premium = TRUE) AS all_time_vip_users,
+        (SELECT COUNT(*)::int FROM app_users u WHERE COALESCE(u.is_premium, FALSE) = TRUE OR EXISTS (SELECT 1 FROM creator_subscriptions cs WHERE cs.subscriber_id = u.id AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW()))) AS all_time_vip_users,
         (SELECT COUNT(*)::int FROM creator_subscriptions WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())) AS active_subscriptions_total,
         (SELECT COUNT(*)::int FROM videos) AS all_time_videos
     `).catch(() => ({ rows: [{}] })),
@@ -878,8 +878,8 @@ async function collectDownloads(win, rawQuery = {}) {
          COUNT(*) FILTER (WHERE COALESCE(vd.is_watermarked, FALSE) = FALSE)::int AS unwatermarked_count,
          COUNT(DISTINCT COALESCE(vd.user_id::text, vd.ip_address))::int AS unique_downloaders,
          COUNT(*) FILTER (WHERE vd.user_id IS NULL)::int AS guest_downloads,
-         COUNT(*) FILTER (WHERE vd.user_id IS NOT NULL AND (u.is_premium = TRUE OR LOWER(COALESCE(vd.user_role, '')) IN ('vip', 'premium', 'admin', 'creator')))::int AS vip_or_privileged_downloads,
-         COUNT(*) FILTER (WHERE vd.user_id IS NOT NULL AND COALESCE(u.is_premium, FALSE) = FALSE AND LOWER(COALESCE(vd.user_role, '')) NOT IN ('vip', 'premium', 'admin', 'creator'))::int AS free_user_downloads
+         COUNT(*) FILTER (WHERE vd.user_id IS NOT NULL AND (u.is_premium = TRUE OR EXISTS (SELECT 1 FROM creator_subscriptions cs WHERE cs.subscriber_id = u.id AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW())) OR LOWER(COALESCE(vd.user_role, '')) IN ('vip', 'premium', 'admin', 'creator')))::int AS vip_or_privileged_downloads,
+         COUNT(*) FILTER (WHERE vd.user_id IS NOT NULL AND COALESCE(u.is_premium, FALSE) = FALSE AND NOT EXISTS (SELECT 1 FROM creator_subscriptions cs WHERE cs.subscriber_id = u.id AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW())) AND LOWER(COALESCE(vd.user_role, '')) NOT IN ('vip', 'premium', 'admin', 'creator'))::int AS free_user_downloads
        FROM video_downloads vd
        LEFT JOIN app_users u ON u.id = vd.user_id
        WHERE ${dPred.sql}`,
@@ -1491,7 +1491,7 @@ async function collectUsers(win) {
       SELECT
         COUNT(*)::int AS total_users,
         COUNT(*) FILTER (WHERE COALESCE(email_verified, FALSE) = TRUE)::int AS email_verified,
-        COUNT(*) FILTER (WHERE is_premium = TRUE)::int AS vip_users,
+        COUNT(*) FILTER (WHERE COALESCE(app_users.is_premium, FALSE) = TRUE OR EXISTS (SELECT 1 FROM creator_subscriptions cs WHERE cs.subscriber_id = app_users.id AND cs.status = 'active' AND (cs.expires_at IS NULL OR cs.expires_at > NOW())))::int AS vip_users,
         COUNT(*) FILTER (WHERE google_id IS NOT NULL)::int AS google_oauth_users,
         COUNT(*) FILTER (WHERE COALESCE(is_banned, FALSE) = TRUE)::int AS banned_users,
         COUNT(*) FILTER (WHERE COALESCE(is_userbot, FALSE) = FALSE AND last_active_at >= NOW() - INTERVAL '7 days')::int AS active_7d_humans,

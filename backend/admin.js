@@ -31,6 +31,14 @@ import {
 
 const router = express.Router();
 
+// Unified VIP definition: every active subscription (creator or platform) is VIP
+const ACTIVE_VIP_SUB_EXISTS_SQL = (alias = "app_users") =>
+  `EXISTS (SELECT 1 FROM creator_subscriptions cs_vip WHERE cs_vip.subscriber_id = ${alias}.id AND cs_vip.status = 'active' AND (cs_vip.expires_at IS NULL OR cs_vip.expires_at > NOW()))`;
+const IS_VIP_USER_SQL = (alias = "app_users") =>
+  `(COALESCE(${alias}.is_premium, false) = true OR ${ACTIVE_VIP_SUB_EXISTS_SQL(alias)})`;
+const ACTIVE_VIP_SUBS_COUNT_SQL = (alias = "app_users") =>
+  `(SELECT COUNT(*)::int FROM creator_subscriptions cs_cnt WHERE cs_cnt.subscriber_id = ${alias}.id AND cs_cnt.status = 'active' AND (cs_cnt.expires_at IS NULL OR cs_cnt.expires_at > NOW()))`;
+
 // 🟢 1. THE BOUNCER: Admin-Only Middleware
 export const isAdmin = async (req, res, next) => {
   try {
@@ -191,7 +199,7 @@ async function fetchScopedOverviewData(timeWindow) {
     pool.query(`
       SELECT
         COUNT(*)::int AS total_users,
-        COUNT(*) FILTER (WHERE is_premium = true)::int AS premium_users
+        COUNT(*) FILTER (WHERE ${IS_VIP_USER_SQL("app_users")})::int AS premium_users
       FROM app_users
       ${fUsers.where}
     `, fUsers.params),
@@ -289,7 +297,7 @@ async function fetchScopedOverviewData(timeWindow) {
       FROM transactions
       ${fTx.where}
     `, fTx.params),
-    pool.query(`SELECT COUNT(*)::int AS c FROM creator_subscriptions WHERE status = 'active' ${fSubs.and}`, fSubs.params),
+    pool.query(`SELECT COUNT(*)::int AS c FROM creator_subscriptions WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) ${fSubs.and}`, fSubs.params),
     pool.query(`
       SELECT category, COUNT(*)::int AS count, COALESCE(SUM(views), 0)::bigint AS views
       FROM videos
@@ -521,7 +529,7 @@ async function fetchAdminStatsData() {
     topCreatorsRes
   ] = await Promise.all([
     pool.query("SELECT COUNT(*) FROM app_users"),
-    pool.query("SELECT COUNT(*) FROM app_users WHERE is_premium = true"),
+    pool.query(`SELECT COUNT(*) FROM app_users WHERE ${IS_VIP_USER_SQL("app_users")}`),
     pool.query(`
       SELECT 
         COUNT(*) FILTER (WHERE (is_creator = true OR is_managed = true) AND COALESCE(is_userbot, false) = false) as total_creators,
@@ -789,9 +797,9 @@ function buildUsersWhere({ search, tier, role, accountType = 'all', timeWindow =
     whereClauses.push(`(username ILIKE $${params.length} OR email ILIKE $${params.length} OR display_name ILIKE $${params.length})`);
   }
   if (tier === 'premium') {
-    whereClauses.push(`is_premium = true`);
+    whereClauses.push(IS_VIP_USER_SQL('app_users'));
   } else if (tier === 'free') {
-    whereClauses.push(`(is_premium IS FALSE OR is_premium IS NULL)`);
+    whereClauses.push(`NOT ${IS_VIP_USER_SQL('app_users')}`);
   }
   if (role && role !== 'all') {
     params.push(role);
@@ -899,7 +907,9 @@ router.get("/users", authenticateToken, isAdmin, async (req, res) => {
     const total = parseInt(countRes.rows[0].count);
 
     const users = await pool.query(`
-      SELECT id, username, COALESCE(display_name, username) as display_name, email, role, is_premium,
+      SELECT id, username, COALESCE(display_name, username) as display_name, email, role,
+             ${IS_VIP_USER_SQL("app_users")} AS is_premium,
+             ${ACTIVE_VIP_SUBS_COUNT_SQL("app_users")} AS active_subscriptions_count,
              COALESCE(is_creator, false) as is_creator, COALESCE(is_managed, false) as is_managed,
              COALESCE(is_userbot, false) as is_userbot, is_banned, ban_reason, created_at,
              last_active_at, last_login_at, signup_source, signup_country, signup_device
@@ -1234,7 +1244,19 @@ router.put("/user/:id", authenticateToken, isAdmin, async (req, res) => {
       values.push(role);
     }
 
-    if (is_premium !== undefined) {
+    // Inspect current unified VIP state so editing unrelated fields (role/ban/bio) on a creator-only subscriber
+    // never accidentally grants official @naijaxxx access or cancels existing creator passes
+    const existingRes = await pool.query(
+      `SELECT ${IS_VIP_USER_SQL("app_users")} AS was_vip FROM app_users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    if (existingRes.rowCount === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    const wasVip = Boolean(existingRes.rows[0].was_vip);
+    const vipChanged = is_premium !== undefined && Boolean(is_premium) !== wasVip;
+
+    if (vipChanged) {
       updates.push(`is_premium = $${idx++}`);
       values.push(Boolean(is_premium));
     }
@@ -1270,7 +1292,11 @@ router.put("/user/:id", authenticateToken, isAdmin, async (req, res) => {
     }
 
     if (updates.length === 0) {
-      return res.status(400).json({ error: "No valid fields to update" });
+      const currentRes = await pool.query(
+        `SELECT id, username, display_name, email, role, ${IS_VIP_USER_SQL("app_users")} AS is_premium, ${ACTIVE_VIP_SUBS_COUNT_SQL("app_users")} AS active_subscriptions_count, is_userbot, is_banned, ban_reason, creator_bio, location, source_channel FROM app_users WHERE id = $1`,
+        [userId]
+      );
+      return res.json({ success: true, user: currentRes.rows[0] });
     }
 
     values.push(userId);
@@ -1281,14 +1307,14 @@ router.put("/user/:id", authenticateToken, isAdmin, async (req, res) => {
       return res.status(404).json({ error: "User not found" });
     }
 
-    // Keep creator_subscriptions in sync with @naijaxxx
-    if (is_premium !== undefined) {
+    // Keep creator_subscriptions in sync when VIP status is explicitly toggled
+    if (vipChanged) {
       try {
-        const mainCreator = await pool.query(
-          "SELECT id FROM app_users WHERE id = 458 OR LOWER(username) = 'naijaxxx' LIMIT 1"
-        );
-        if (mainCreator.rows.length > 0) {
-          if (is_premium === true) {
+        if (Boolean(is_premium) === true) {
+          const mainCreator = await pool.query(
+            "SELECT id FROM app_users WHERE id = 458 OR LOWER(username) = 'naijaxxx' LIMIT 1"
+          );
+          if (mainCreator.rows.length > 0) {
             await pool.query(
               `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, status, expires_at)
                VALUES ($1, $2, 15, 'active', NOW() + INTERVAL '10 years')
@@ -1296,19 +1322,23 @@ router.put("/user/:id", authenticateToken, isAdmin, async (req, res) => {
                SET status = 'active', expires_at = GREATEST(creator_subscriptions.expires_at, NOW() + INTERVAL '10 years')`,
               [userId, mainCreator.rows[0].id]
             );
-          } else {
-            await pool.query(
-              "UPDATE creator_subscriptions SET status = 'cancelled' WHERE subscriber_id = $1 AND creator_id = $2",
-              [userId, mainCreator.rows[0].id]
-            );
           }
+        } else {
+          await pool.query(
+            "UPDATE creator_subscriptions SET status = 'cancelled' WHERE subscriber_id = $1 AND status = 'active'",
+            [userId]
+          );
         }
       } catch (subSyncErr) {
         console.warn("[ADMIN UPDATE USER] Notice syncing VIP subscription:", subSyncErr.message);
       }
     }
 
-    res.json({ success: true, user: result.rows[0] });
+    const refreshed = await pool.query(
+      `SELECT id, username, display_name, email, role, ${IS_VIP_USER_SQL("app_users")} AS is_premium, ${ACTIVE_VIP_SUBS_COUNT_SQL("app_users")} AS active_subscriptions_count, is_userbot, is_banned, ban_reason, creator_bio, location, source_channel FROM app_users WHERE id = $1`,
+      [userId]
+    );
+    res.json({ success: true, user: refreshed.rows[0] || result.rows[0] });
   } catch (err) {
     console.error("[UPDATE USER ERROR]", err);
     res.status(500).json({ error: "Failed to update user" });
@@ -2405,7 +2435,7 @@ router.get("/search", authenticateToken, isAdmin, async (req, res) => {
 
     // Query all core tables simultaneously including creators
     const [usersRes, videosRes, txRes, creatorsRes] = await Promise.all([
-      pool.query(`SELECT * FROM app_users WHERE username ILIKE $1 OR email ILIKE $1 LIMIT 20`, [searchParam]),
+      pool.query(`SELECT app_users.*, ${IS_VIP_USER_SQL("app_users")} AS is_premium, ${ACTIVE_VIP_SUBS_COUNT_SQL("app_users")} AS active_subscriptions_count FROM app_users WHERE username ILIKE $1 OR email ILIKE $1 LIMIT 20`, [searchParam]),
       
       pool.query(`SELECT * FROM videos WHERE caption ILIKE $1 OR category ILIKE $1 LIMIT 20`, [searchParam]),
       
@@ -2657,7 +2687,7 @@ async function fetchStoryAnalyticsData({ recentLimit = 30, timeWindow = null } =
         u.display_name as viewer_display_name,
         u.email as viewer_email,
         u.avatar_url as viewer_avatar_url,
-        u.is_premium as viewer_is_premium,
+        ${IS_VIP_USER_SQL("u")} as viewer_is_premium,
         cs.creator_id,
         COALESCE(cs.username, cu.username) as creator_username,
         COALESCE(cu.display_name, cs.username) as creator_display_name,
@@ -2846,7 +2876,7 @@ router.get("/stories/:id/viewers", authenticateToken, isAdmin, async (req, res) 
         u.email,
         u.avatar_url,
         u.role,
-        u.is_premium
+        ${IS_VIP_USER_SQL("u")} AS is_premium
       FROM creator_story_views csv
       LEFT JOIN app_users u ON csv.user_id = u.id
       WHERE csv.story_id = $1
@@ -2882,7 +2912,7 @@ router.get("/creators/:username/story-viewers", authenticateToken, isAdmin, asyn
         u.email,
         u.avatar_url,
         u.role,
-        u.is_premium
+        ${IS_VIP_USER_SQL("u")} AS is_premium
       FROM creator_story_views csv
       JOIN creator_stories cs ON csv.story_id = cs.id
       LEFT JOIN app_users u ON csv.user_id = u.id
@@ -3764,14 +3794,14 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
         ? [{ section: "Report Scope", metric: "Time Range", value: timeWindow.label, context: `${tsRows.length} trajectory intervals` }]
         : []),
       { section: "Catalog", metric: timeWindow.isBounded ? "Period Videos" : "Total Videos", value: ov.total_videos || 0, context: `${(ov.total_views || 0).toLocaleString()} impressions (${scopeLabel})` },
-      { section: "Users", metric: timeWindow.isBounded ? "New Signups" : "Registered Users", value: ov.total_users || 0, context: `${ov.premium_users || 0} VIP accounts` },
+      { section: "Users", metric: timeWindow.isBounded ? "New Signups" : "Registered Users", value: ov.total_users || 0, context: `${ov.premium_users || 0} VIP subscribers` },
       { section: "Creators", metric: timeWindow.isBounded ? "New Creators" : "Total Creators", value: ov.total_creators || 0, context: `${ov.managed_creators || 0} Telegram / ${ov.web_creators || 0} Web` },
       { section: "Userbots", metric: timeWindow.isBounded ? "New Userbots" : "Autonomous Userbots", value: `${ov.active_userbots || 0} / ${ov.total_userbots || 0}`, context: timeWindow.isBounded ? `${ov.userbot_posts_total || 0} posts • ${ov.userbot_engagements_total || 0} actions` : `${ov.userbot_posts_total || 0} total posts • ${ov.userbot_engagements_24h || 0} 24h actions` },
       { section: "Financials", metric: "Approved USD Crypto", value: Number((fin.approved_usd || 0).toFixed(2)), context: `${fin.approved_usd_count || 0} orders` },
       { section: "Financials", metric: "Approved NGN Bank", value: fin.approved_ngn || 0, context: `${fin.approved_ngn_count || 0} settled transfers` },
       { section: "Financials", metric: "Pending USD Crypto", value: fin.pending_crypto_usd || 0, context: `${fin.pending_crypto_count || 0} pending` },
       { section: "Financials", metric: "Pending NGN Bank", value: fin.pending_bank_ngn || 0, context: `${fin.pending_bank_count || 0} pending` },
-      { section: "Financials", metric: "Active VIP Subscriptions", value: fin.active_subscriptions || 0, context: timeWindow.isBounded ? "Created in window" : "Active creator passes" },
+      { section: "Financials", metric: "VIP Subscribers", value: ov.premium_users || 0, context: timeWindow.isBounded ? `${fin.active_subscriptions || 0} passes created in window` : `${fin.active_subscriptions || 0} active passes` },
       { section: "Engagement", metric: "Video Downloads", value: ov.total_downloads || 0, context: timeWindow.isBounded ? scopeLabel : `${ov.today_downloads || 0} in last 24h` },
       { section: "Engagement", metric: "Likes / Comments / Saves / Follows", value: `${ov.total_likes || 0} / ${ov.total_comments || 0} / ${ov.total_saves || 0} / ${ov.total_follows || 0}`, context: scopeLabel },
       { section: "Stories", metric: "Stories & Views", value: `${ov.total_stories || 0} posted (${ov.active_stories || 0} live)`, context: timeWindow.isBounded ? `${ov.period_story_views || 0} views in period` : `${ov.active_story_creators || 0} live creators` },
@@ -3979,7 +4009,7 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
     const sortMap = {
       username: "username",
       email: "email",
-      is_premium: "is_premium",
+      is_premium: IS_VIP_USER_SQL("app_users"),
       role: "role",
       created_at: "created_at"
     };
@@ -3989,7 +4019,7 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
     const uRes = await pool.query(`
       SELECT
         id, username, COALESCE(display_name, username) AS display_name, email,
-        CASE WHEN is_premium = true THEN 'Premium' ELSE 'Free' END AS tier,
+        CASE WHEN ${IS_VIP_USER_SQL("app_users")} THEN 'VIP' ELSE 'Free' END AS tier,
         COALESCE(role, 'user') AS role,
         COALESCE(is_verified, false) AS is_verified,
         COALESCE(is_creator, false) AS is_creator,
@@ -4179,7 +4209,7 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
         COALESCE(u.username, 'Anonymous') as viewer_username,
         COALESCE(u.display_name, u.username, 'Anonymous') as viewer_display_name,
         u.email as viewer_email,
-        CASE WHEN u.is_premium = true THEN 'VIP' ELSE 'Free' END as viewer_tier,
+        CASE WHEN ${IS_VIP_USER_SQL("u")} THEN 'VIP' ELSE 'Free' END as viewer_tier,
         COALESCE(cs.username, cu.username) as creator_username,
         COALESCE(cu.display_name, cs.username) as creator_display_name,
         cs.sound_title, cs.duration,
@@ -4290,7 +4320,7 @@ export async function fetchDatasetSheetData(dataset, query, { rowLimit = 10000, 
     const cQ = buildSearchQuery("((is_creator = true OR subscription_price > 0 OR is_managed = true) AND (username ILIKE $1 OR display_name ILIKE $1 OR creator_category ILIKE $1 OR creator_bio ILIKE $1))", "created_at", `%${cleanQ}%`);
 
     const [uRes, vRes, txRes, cRes] = await Promise.all([
-      pool.query(`SELECT id, username, COALESCE(display_name, username) as display_name, email, CASE WHEN is_premium = true THEN 'Premium' ELSE 'Free' END as tier, COALESCE(role, 'user') as role, COALESCE(is_userbot, false) as is_userbot, COALESCE(is_verified, false) as is_verified, COALESCE(is_banned, false) as is_banned, created_at FROM app_users WHERE ${uQ.where} LIMIT $${uQ.params.length}`, uQ.params),
+      pool.query(`SELECT id, username, COALESCE(display_name, username) as display_name, email, CASE WHEN ${IS_VIP_USER_SQL("app_users")} THEN 'VIP' ELSE 'Free' END as tier, COALESCE(role, 'user') as role, COALESCE(is_userbot, false) as is_userbot, COALESCE(is_verified, false) as is_verified, COALESCE(is_banned, false) as is_banned, created_at FROM app_users WHERE ${uQ.where} LIMIT $${uQ.params.length}`, uQ.params),
       pool.query(`SELECT id, chat_id, message_id, caption, category, COALESCE(views,0)::bigint as views, COALESCE(downloads_count,0)::bigint as downloads_count, created_at FROM videos WHERE ${vQ.where} LIMIT $${vQ.params.length}`, vQ.params),
       pool.query(`SELECT t.id, t.app_user_id, u.username, u.email, t.sender_name, COALESCE(t.expected_amount, 0)::numeric as amount, CASE WHEN COALESCE(t.expected_amount,0) >= 1000 THEN 'NGN' ELSE 'USD' END as currency, COALESCE(t.transaction_type, 'payment') as transaction_type, COALESCE(t.status, 'PENDING') as status, t.created_at FROM transactions t LEFT JOIN app_users u ON t.app_user_id = u.id WHERE ${txQ.where} LIMIT $${txQ.params.length}`, txQ.params),
       pool.query(`SELECT id, username, display_name, email, creator_category, subscription_price, is_verified, is_managed, created_at FROM app_users WHERE ${cQ.where} LIMIT $${cQ.params.length}`, cQ.params)

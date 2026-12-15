@@ -1184,7 +1184,7 @@ export async function computePlatformBehaviorOverview(win, filters = {}) {
          au.avatar_url,
          au.role,
          au.is_verified,
-         COALESCE(au.is_premium, FALSE) AS is_vip,
+         (COALESCE(au.is_premium, FALSE) = TRUE OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS is_vip,
          au.is_creator,
          au.last_active_at,
          au.signup_country,
@@ -1725,7 +1725,7 @@ export async function computeUserBehaviorDossier(targetUserId) {
   const userRes = await pool.query(
     `SELECT
        id, username, display_name, email, role, avatar_url, creator_bio AS bio,
-       is_verified, COALESCE(is_premium, FALSE) AS is_vip, is_creator, is_banned, is_managed,
+       is_verified, (COALESCE(is_premium, FALSE) = TRUE OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = app_users.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS is_vip, is_creator, is_banned, is_managed,
        stars_balance, created_at, last_active_at, last_login_at,
        signup_source, signup_country, signup_device, telegram_user_id
      FROM app_users

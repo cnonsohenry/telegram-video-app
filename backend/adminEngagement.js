@@ -421,7 +421,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
         COUNT(*) FILTER (WHERE ${actorIsBotExpr} = false)::int AS period_organic,
         COUNT(*) FILTER (WHERE ${actorIsBotExpr} = true)::int AS period_userbot,
         COUNT(DISTINCT t.${spec.actorCol})::int AS unique_actors,
-        COUNT(DISTINCT t.${spec.actorCol}) FILTER (WHERE COALESCE(au.is_premium, false) = true)::int AS vip_actors,
+        COUNT(DISTINCT t.${spec.actorCol}) FILTER (WHERE COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW())))::int AS vip_actors,
         COUNT(DISTINCT t.${spec.actorCol}) FILTER (WHERE COALESCE(au.email_verified, false) = true)::int AS verified_actors,
         COUNT(DISTINCT ${targetExpr})::int AS unique_targets
       FROM ${spec.table} t
@@ -447,7 +447,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE ${actorIsBotExpr} = false)::int AS organic,
           COUNT(*) FILTER (WHERE ${actorIsBotExpr} = true)::int AS userbot,
-          COUNT(DISTINCT t.${spec.actorCol}) FILTER (WHERE COALESCE(au.is_premium, false) = true)::int AS vip_actors
+          COUNT(DISTINCT t.${spec.actorCol}) FILTER (WHERE COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW())))::int AS vip_actors
           ${
             spec.key === "comments"
               ? `, COUNT(*) FILTER (WHERE t.parent_id IS NOT NULL)::int AS secondary`
@@ -531,7 +531,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
       SELECT
         CASE
           WHEN ${actorIsBotExpr} = true THEN 'Userbot Fleet'
-          WHEN COALESCE(au.is_premium, false) = true THEN 'VIP Member'
+          WHEN COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW())) THEN 'VIP Member'
           WHEN COALESCE(au.email_verified, false) = true THEN 'Verified Free'
           ELSE 'Unverified Free'
         END AS label,
@@ -676,7 +676,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
         u.username,
         COALESCE(u.display_name, u.username) AS display_name,
         u.avatar_url,
-        COALESCE(u.is_premium, false) AS is_premium,
+        (COALESCE(u.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = u.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS is_premium,
         COALESCE(u.is_userbot, false) AS is_userbot,
         COALESCE(u.email_verified, false) AS email_verified,
         COALESCE(u.stars_balance, 0)::int AS stars_balance,
@@ -709,7 +709,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
           au.username AS actor_username,
           COALESCE(au.display_name, au.username) AS actor_display_name,
           au.avatar_url AS actor_avatar_url,
-          COALESCE(au.is_premium, false) AS actor_is_premium,
+          (COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS actor_is_premium,
           COALESCE(au.is_userbot, false) AS actor_is_userbot,
           COALESCE(au.email_verified, false) AS actor_email_verified,
           au.signup_country AS actor_country,
@@ -745,7 +745,7 @@ export async function fetchEngagementAnalytics(pool, type, rawQuery = {}) {
           au.username AS actor_username,
           COALESCE(au.display_name, au.username) AS actor_display_name,
           au.avatar_url AS actor_avatar_url,
-          COALESCE(au.is_premium, false) AS actor_is_premium,
+          (COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS actor_is_premium,
           COALESCE(au.is_userbot, false) AS actor_is_userbot,
           COALESCE(au.email_verified, false) AS actor_email_verified,
           au.signup_country AS actor_country,
@@ -961,7 +961,7 @@ export async function fetchEngagementExportRows(pool, type, query = {}, limit = 
         t.created_at,
         au.username AS actor_username,
         COALESCE(au.is_userbot, false) AS is_userbot,
-        COALESCE(au.is_premium, false) AS is_vip_actor,
+        (COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS is_vip_actor,
         COALESCE(au.signup_country, 'UNKNOWN') AS actor_country,
         COALESCE(au.signup_device, 'unknown') AS actor_device,
         t.message_id,
@@ -982,7 +982,7 @@ export async function fetchEngagementExportRows(pool, type, query = {}, limit = 
         t.created_at,
         au.username AS follower_username,
         COALESCE(au.is_userbot, false) AS is_userbot,
-        COALESCE(au.is_premium, false) AS is_vip_follower,
+        (COALESCE(au.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = au.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) AS is_vip_follower,
         COALESCE(au.signup_country, 'UNKNOWN') AS follower_country,
         COALESCE(au.signup_device, 'unknown') AS follower_device,
         COALESCE(cr_id.username, cr_tg.username, '') AS creator_username,

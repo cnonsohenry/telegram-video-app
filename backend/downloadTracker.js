@@ -323,7 +323,7 @@ export async function getAdminDownloadsData({
       vd.is_watermarked,
       vd.downloaded_at,
       u.avatar_url as user_avatar,
-      u.is_premium as user_is_premium,
+      (COALESCE(u.is_premium, false) = true OR EXISTS (SELECT 1 FROM creator_subscriptions cs_v WHERE cs_v.subscriber_id = u.id AND cs_v.status = 'active' AND (cs_v.expires_at IS NULL OR cs_v.expires_at > NOW()))) as user_is_premium,
       u.is_creator as user_is_creator,
       cr.display_name as creator_display_name,
       cr.avatar_url as creator_avatar,
