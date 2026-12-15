@@ -12,18 +12,37 @@ import {
   ShieldCheck,
   Volume2,
   VolumeOff,
-  Clock
+  Clock,
+  Bookmark,
+  RefreshCw
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { promptEmailVerification, openFeedbackSheet } from "../utils/toast";
+import { promptEmailVerification, openFeedbackSheet, showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { useSheetDragDismiss } from "../hooks/useSwipeGestures";
 import { getNextOverlayZIndex } from "../utils/zIndex";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
+import MediaStudioEditor from "./MediaStudioEditor";
+import StudioDraftsSheet from "./StudioDraftsSheet";
 import { captureVideoThumbnail, compressStoryImage } from "../utils/videoThumbnail";
 import { startStoryUpload } from "../utils/uploadManager";
+import {
+  createDefaultStudioState,
+  hasActiveStudioEdits,
+  hasStaticOverlayLayers,
+  serializeStudioEditsForServer,
+  renderOverlaysToPngBlob,
+  bakeEditedPhotoToFile,
+  getOverlayDimensionsForMedia
+} from "../utils/mediaStudioCanvas";
+import {
+  saveStudioDraft,
+  listStudioDrafts,
+  getStudioDraft,
+  deleteStudioDraft
+} from "../utils/studioDrafts";
 
 const ALLOWED_VIDEO_EXTS = [".mp4", ".mov", ".webm", ".m4v", ".mkv"];
 const ALLOWED_IMAGE_EXTS = [".jpg", ".jpeg", ".png", ".webp"];
@@ -75,6 +94,14 @@ export default function StoryComposerModal({
   const [quotaInfo, setQuotaInfo] = useState(null);
   const [cooldownSec, setCooldownSec] = useState(0);
 
+  // Instagram-style Media Studio & Drafts state
+  const [studioState, setStudioState] = useState(() => createDefaultStudioState());
+  const [mediaDims, setMediaDims] = useState({ width: 1080, height: 1920 });
+  const [draftsList, setDraftsList] = useState([]);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+
   const previewUrlRef = useRef(null);
   const previewVideoRef = useRef(null);
   const thumbCapturePromiseRef = useRef(null);
@@ -125,6 +152,8 @@ export default function StoryComposerModal({
         setSelectedHighlightId(null);
       }
       setNewHighlightTitle("");
+      setShowDrafts(false);
+      listStudioDrafts("story").then((rows) => setDraftsList(rows)).catch(() => {});
 
       const token = localStorage.getItem("token");
       if (user?.username && isCreatorAllowed) {
@@ -168,6 +197,9 @@ export default function StoryComposerModal({
       setPreviewMuted(true);
       setCaption("");
       setSoundTitle("");
+      setStudioState(createDefaultStudioState());
+      setActiveDraftId(null);
+      setShowDrafts(false);
       setIsPreparing(false);
       setErrorMessage("");
       setPickerMediaType(null);
@@ -225,6 +257,9 @@ export default function StoryComposerModal({
       setDurationSec(6);
       setThumbBlob(null);
       thumbCapturePromiseRef.current = null;
+      setStudioState(createDefaultStudioState({ duration: 0 }));
+      setActiveDraftId(null);
+      setShowDrafts(false);
       setMediaFile(file);
       if (!soundTitle) setSoundTitle("Photo Story");
       setNewPreviewUrl(URL.createObjectURL(file));
@@ -271,17 +306,24 @@ export default function StoryComposerModal({
         setErrorMessage("Story video must be at least 1 second long.");
         return;
       }
-      if (dur > 90) {
-        setErrorMessage("Story videos can be up to 90 seconds. Trim your clip or post it to your main feed.");
-        return;
-      }
 
+      const initialTrimEnd = Math.min(dur, 90);
       setMediaType("video");
-      setDurationSec(Math.round(dur * 10) / 10);
+      setDurationSec(Math.round(initialTrimEnd * 10) / 10);
+      setStudioState({
+        ...createDefaultStudioState({ duration: dur }),
+        trimStart: 0,
+        trimEnd: initialTrimEnd
+      });
+      setActiveDraftId(null);
+      setShowDrafts(false);
       setMediaFile(file);
       setThumbBlob(null);
       setPreviewMuted(true);
       if (!soundTitle || soundTitle === "Photo Story") setSoundTitle("Original Sound");
+      if (dur > 90) {
+        showToast("Video is over 90s — auto-trimmed to 90s. Adjust in Edit → Trim.", "info", 4200);
+      }
 
       thumbCapturePromiseRef.current = captureVideoThumbnail(file, { maxDimension: 540 })
         .then((blob) => {
@@ -298,6 +340,65 @@ export default function StoryComposerModal({
       try { URL.revokeObjectURL(probeUrl); } catch (_) {}
       setErrorMessage("Could not read video file. Please pick another clip.");
     };
+  };
+
+  const handleSaveDraft = async (capturedThumbBlob = null) => {
+    if (!mediaFile || savingDraft) return;
+    setSavingDraft(true);
+    try {
+      const savedId = await saveStudioDraft({
+        id: activeDraftId,
+        kind: "story",
+        file: mediaFile,
+        mediaType,
+        studioState,
+        caption,
+        soundTitle,
+        extraMeta: { pinMode, selectedHighlightId, newHighlightTitle },
+        thumbBlob: capturedThumbBlob || thumbBlob || null
+      });
+      setActiveDraftId(savedId);
+      const updated = await listStudioDrafts("story");
+      setDraftsList(updated);
+      showToast("Story saved to Drafts!", "success");
+    } catch (err) {
+      showToast(err?.message || "Could not save draft.", "error");
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleLoadDraft = async (draftId) => {
+    try {
+      const draft = await getStudioDraft(draftId);
+      if (!draft?.file) {
+        showToast("Draft media is no longer available.", "error");
+        return;
+      }
+      setMediaFile(draft.file);
+      setMediaType(draft.mediaType || "video");
+      setStudioState(draft.studioState || createDefaultStudioState());
+      setCaption(draft.caption || "");
+      setSoundTitle(draft.soundTitle || "");
+      if (draft.extraMeta?.pinMode) setPinMode(draft.extraMeta.pinMode);
+      if (draft.extraMeta?.selectedHighlightId) setSelectedHighlightId(draft.extraMeta.selectedHighlightId);
+      if (draft.extraMeta?.newHighlightTitle) setNewHighlightTitle(draft.extraMeta.newHighlightTitle);
+      setThumbBlob(draft.thumbBlob || null);
+      setActiveDraftId(draft.id);
+      setShowDrafts(false);
+      setNewPreviewUrl(URL.createObjectURL(draft.file));
+      showToast("Draft restored!", "success");
+    } catch {
+      showToast("Failed to load draft.", "error");
+    }
+  };
+
+  const handleDeleteDraft = async (draftId) => {
+    await deleteStudioDraft(draftId);
+    if (activeDraftId === draftId) setActiveDraftId(null);
+    const updated = await listStudioDrafts("story");
+    setDraftsList(updated);
+    showToast("Draft deleted.", "info");
   };
 
   const handlePublish = async () => {
@@ -317,16 +418,84 @@ export default function StoryComposerModal({
       return;
     }
 
+    const activeEdits = hasActiveStudioEdits(studioState, { mediaType });
+    const hasPhotoMusic = mediaType === "image" && Boolean(studioState?.audio?.trackId);
+
+    // Validate final trimmed duration for Video Stories (1s - 90s)
+    let finalDuration = durationSec;
+    if (mediaType === "video") {
+      const srcDur = Number(studioState?.sourceDuration || durationSec || 0);
+      const tStart = Math.max(0, Number(studioState?.trimStart || 0));
+      const tEnd = Number(studioState?.trimEnd || srcDur || 0) > tStart
+        ? Number(studioState.trimEnd)
+        : srcDur;
+      const spd = Math.max(0.5, Math.min(2, Number(studioState?.speed || 1)));
+      finalDuration = Math.max(1, Math.round(((tEnd - tStart) / spd) * 10) / 10);
+      if (finalDuration > 90.5) {
+        setErrorMessage(`Trimmed story is ${Math.round(finalDuration)}s — Story videos must be 90 seconds or less. Adjust Trim or Speed.`);
+        return;
+      }
+    } else if (hasPhotoMusic) {
+      finalDuration = Math.max(3, Math.min(30, Number(studioState?.photoDuration || 10)));
+    }
+
     setErrorMessage("");
     setIsPreparing(true);
 
     try {
+      let uploadFile = mediaFile;
+      let serializedEdits = null;
+      let overlayBlob = null;
+      let renderPhotoToVideo = false;
+
+      if (mediaType === "image") {
+        if (hasPhotoMusic) {
+          // Bake photo visual edits (crop, rotate/flip, filters, text, stickers) into crisp JPEG, then render MP4 + Afrobeat music + timed captions on engine!
+          uploadFile = await bakeEditedPhotoToFile({
+            imageFile: mediaFile,
+            studioState,
+            includeCaptions: false
+          });
+          renderPhotoToVideo = true;
+          serializedEdits = serializeStudioEditsForServer({
+            ...studioState,
+            filterPreset: "none",
+            adjustments: { brightness: 0, contrast: 0, saturation: 0, warmth: 0, vignette: 0 },
+            rotate: 0,
+            flipH: false,
+            aspect: "original"
+          });
+        } else if (activeEdits) {
+          // Instant client-side canvas bake (<60ms) for edited Photo Stories!
+          uploadFile = await bakeEditedPhotoToFile({
+            imageFile: mediaFile,
+            studioState,
+            includeCaptions: true
+          });
+        }
+      } else if (activeEdits) {
+        serializedEdits = serializeStudioEditsForServer(studioState);
+        if (hasStaticOverlayLayers(studioState)) {
+          const ovDims = getOverlayDimensionsForMedia({
+            naturalWidth: mediaDims.width,
+            naturalHeight: mediaDims.height,
+            studioState
+          });
+          overlayBlob = await renderOverlaysToPngBlob({
+            width: ovDims.width,
+            height: ovDims.height,
+            textLayers: studioState.textLayers || [],
+            stickers: studioState.stickers || []
+          });
+        }
+      }
+
       await startStoryUpload({
-        file: mediaFile,
+        file: uploadFile,
         mediaType,
         thumbBlob,
-        thumbCapturePromise: thumbCapturePromiseRef.current,
-        duration: durationSec,
+        thumbCapturePromise: mediaType === "video" ? thumbCapturePromiseRef.current : null,
+        duration: finalDuration,
         soundTitle: soundTitle.trim(),
         caption: caption.trim(),
         pinMode,
@@ -334,8 +503,15 @@ export default function StoryComposerModal({
         newHighlightTitle: newHighlightTitle.trim(),
         user,
         targetUserId,
+        studioEdits: serializedEdits,
+        overlayBlob,
+        renderPhotoToVideo,
         onSuccess
       });
+
+      if (activeDraftId) {
+        deleteStudioDraft(activeDraftId).catch(() => {});
+      }
 
       // Smooth Instagram handoff: close composer immediately while GlobalUploadBanner finishes sharing
       setIsPreparing(false);
@@ -399,9 +575,10 @@ export default function StoryComposerModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",
-          maxWidth: isDesktop ? "510px" : "580px",
-          maxHeight: isDesktop ? "90dvh" : "92dvh",
+          maxWidth: isDesktop ? (previewUrl ? "880px" : "540px") : "600px",
+          maxHeight: isDesktop ? "92dvh" : "94dvh",
           backgroundColor: "#09090b",
+          transition: "max-width 0.22s ease",
           border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
           borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
           borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
@@ -472,38 +649,61 @@ export default function StoryComposerModal({
           </button>
 
           <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f4f4f5" }}>
-            Share to Story
+            Story Studio
           </div>
 
-          <button
-            type="button"
-            className="nhm-tactile"
-            disabled={!canPublish}
-            onClick={handlePublish}
-            style={{
-              backgroundColor: canPublish ? "#e4e4e7" : "#27272a",
-              color: canPublish ? "#09090b" : "#71717a",
-              border: "none",
-              borderRadius: "9999px",
-              padding: "8px 18px",
-              fontSize: "13px",
-              fontWeight: "700",
-              cursor: canPublish ? "pointer" : "not-allowed",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              transition: "background-color 0.18s ease, color 0.18s ease"
-            }}
-          >
-            {isPreparing ? (
-              <>
-                <Loader2 size={14} className="spin-animation" />
-                <span>Sharing</span>
-              </>
-            ) : (
-              <span>Share</span>
-            )}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => setShowDrafts((v) => !v)}
+              style={{
+                backgroundColor: showDrafts ? "#27272a" : "#18181b",
+                color: "#e4e4e7",
+                border: "1px solid #27272a",
+                borderRadius: "9999px",
+                padding: "7px 12px",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px"
+              }}
+            >
+              <Bookmark size={13} color={draftsList.length > 0 ? "#f43f5e" : "#a1a1aa"} />
+              <span>Drafts{draftsList.length > 0 ? ` (${draftsList.length})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              className="nhm-tactile"
+              disabled={!canPublish}
+              onClick={handlePublish}
+              style={{
+                backgroundColor: canPublish ? "#e4e4e7" : "#27272a",
+                color: canPublish ? "#09090b" : "#71717a",
+                border: "none",
+                borderRadius: "9999px",
+                padding: "8px 18px",
+                fontSize: "13px",
+                fontWeight: "700",
+                cursor: canPublish ? "pointer" : "not-allowed",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                transition: "background-color 0.18s ease, color 0.18s ease"
+              }}
+            >
+              {isPreparing ? (
+                <>
+                  <Loader2 size={14} className="spin-animation" />
+                  <span>Sharing</span>
+                </>
+              ) : (
+                <span>Share</span>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Hidden desktop native pickers for zero extra modal friction */}
@@ -718,7 +918,18 @@ export default function StoryComposerModal({
                 )}
               </div>
 
-              {/* Media Picker OR Full Instagram 9:16 Live Preview */}
+              {/* Saved Drafts Drawer */}
+              {showDrafts && (
+                <StudioDraftsSheet
+                  title="Story Drafts"
+                  drafts={draftsList}
+                  onSelectDraft={handleLoadDraft}
+                  onDeleteDraft={handleDeleteDraft}
+                  onClose={() => setShowDrafts(false)}
+                />
+              )}
+
+              {/* Media Picker OR Full Instagram Story Studio */}
               {!previewUrl ? (
                 <div
                   onDragOver={(e) => {
@@ -796,196 +1007,99 @@ export default function StoryComposerModal({
                   </div>
                 </div>
               ) : (
-                <div
-                  style={{
-                    backgroundColor: "#18181b",
-                    borderRadius: "20px",
-                    padding: "14px",
-                    display: "flex",
-                    gap: "14px",
-                    alignItems: "flex-start",
-                    flexWrap: "wrap",
-                    animation: "nhmAuthFadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
-                  }}
-                >
-                  {/* Live Instagram-style 9:16 Story Stage */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  {/* Quick file header strip + Change Media button */}
                   <div
                     style={{
-                      position: "relative",
-                      width: "168px",
-                      aspectRatio: "9 / 16",
-                      borderRadius: "16px",
-                      overflow: "hidden",
-                      backgroundColor: "#09090b",
-                      boxShadow: "0 10px 28px rgba(0, 0, 0, 0.5)",
-                      flexShrink: 0,
-                      margin: "0 auto"
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                      padding: "8px 12px",
+                      background: "#18181b",
+                      border: "1px solid #27272a",
+                      borderRadius: "12px"
                     }}
                   >
-                    {mediaType === "image" ? (
-                      <img
-                        src={previewUrl}
-                        alt="Story preview"
-                        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                      />
-                    ) : (
-                      <video
-                        ref={previewVideoRef}
-                        src={previewUrl}
-                        autoPlay
-                        loop
-                        muted={previewMuted}
-                        playsInline
-                        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                      />
-                    )}
-
-                    {/* Top progress bar mock + creator pill */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        padding: "8px 8px 18px 8px",
-                        background: "linear-gradient(180deg, rgba(9,9,11,0.65) 0%, transparent 100%)",
-                        pointerEvents: "none"
-                      }}
-                    >
-                      <div style={{ height: "2px", borderRadius: "9999px", backgroundColor: "rgba(255,255,255,0.65)", marginBottom: "6px" }} />
-                      <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-                        <img
-                          src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
-                          alt=""
-                          style={{ width: "18px", height: "18px", borderRadius: "50%", objectFit: "cover" }}
-                        />
-                        <span style={{ fontSize: "10px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "96px" }}>
-                          {user?.username || "story"}
-                        </span>
-                      </div>
+                    <div style={{ fontSize: "12px", color: "#d4d4d8", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {mediaType === "video" ? "🎬 Video Story" : (studioState?.audio?.trackId ? "🎵 Photo Music Story" : "📸 Photo Story")}
+                      {" · "}
+                      <span style={{ color: "#a1a1aa", fontWeight: 500 }}>
+                        {formatSizeShort(mediaFile?.size)}
+                        {wasPhotoCompressed ? " · HD Optimized" : ""}
+                      </span>
                     </div>
-
-                    {/* Bottom caption & audio preview */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        bottom: "8px",
-                        left: "8px",
-                        right: "8px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "5px",
-                        pointerEvents: "none"
-                      }}
-                    >
-                      {caption.trim() && (
-                        <div
-                          style={{
-                            backgroundColor: "rgba(9, 9, 11, 0.72)",
-                            backdropFilter: "blur(8px)",
-                            WebkitBackdropFilter: "blur(8px)",
-                            borderRadius: "10px",
-                            padding: "5px 8px",
-                            fontSize: "11px",
-                            color: "#f4f4f5",
-                            textAlign: "center",
-                            lineHeight: "1.35",
-                            wordBreak: "break-word"
-                          }}
-                        >
-                          {caption.trim()}
-                        </div>
-                      )}
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
-                        <span
-                          style={{
-                            backgroundColor: "rgba(9, 9, 11, 0.68)",
-                            color: "#d4d4d8",
-                            borderRadius: "9999px",
-                            padding: "2px 7px",
-                            fontSize: "9.5px",
-                            fontWeight: "600",
-                            fontVariantNumeric: "tabular-nums"
-                          }}
-                        >
-                          {mediaType === "video"
-                            ? `${Math.round(durationSec)}s · ${formatSizeShort(mediaFile?.size)}`
-                            : `${wasPhotoCompressed ? "HD · " : ""}${formatSizeShort(mediaFile?.size)}`}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Video preview mute button */}
-                    {mediaType === "video" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !previewMuted;
-                          setPreviewMuted(next);
-                          if (previewVideoRef.current) previewVideoRef.current.muted = next;
-                        }}
-                        aria-label={previewMuted ? "Unmute story preview" : "Mute story preview"}
-                        style={{
-                          position: "absolute",
-                          bottom: "8px",
-                          right: "8px",
-                          width: "28px",
-                          height: "28px",
-                          borderRadius: "50%",
-                          backgroundColor: "rgba(9, 9, 11, 0.55)",
-                          border: "1px solid rgba(255,255,255,0.18)",
-                          color: "#f4f4f5",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {previewMuted ? <VolumeOff size={13} /> : <Volume2 size={13} />}
-                      </button>
-                    )}
-
-                    {/* Remove / change button */}
                     {!isPreparing && (
                       <button
                         type="button"
-                        className="nhm-tactile"
                         onClick={() => {
                           setMediaFile(null);
                           setNewPreviewUrl(null);
                           setThumbBlob(null);
                           setWasPhotoCompressed(false);
+                          setStudioState(createDefaultStudioState());
+                          setActiveDraftId(null);
                         }}
-                        title="Change media"
-                        aria-label="Change media"
                         style={{
-                          position: "absolute",
-                          top: "14px",
-                          right: "8px",
-                          width: "28px",
-                          height: "28px",
-                          borderRadius: "50%",
-                          backgroundColor: "rgba(9, 9, 11, 0.72)",
-                          backdropFilter: "blur(6px)",
-                          border: "none",
-                          color: "#f4f4f5",
-                          display: "flex",
+                          padding: "5px 10px",
+                          borderRadius: "999px",
+                          border: "1px solid #3f3f46",
+                          background: "#27272a",
+                          color: "#fafafa",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          display: "inline-flex",
                           alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer"
+                          gap: "5px",
+                          cursor: "pointer",
+                          flexShrink: 0
                         }}
                       >
-                        <X size={14} />
+                        <RefreshCw size={12} />
+                        <span>Change Media</span>
                       </button>
                     )}
                   </div>
 
-                  {/* Caption + Sound controls */}
-                  <div style={{ flex: 1, minWidth: "190px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                  {/* Full Instagram-Grade Interactive Media Studio */}
+                  <MediaStudioEditor
+                    file={mediaFile}
+                    previewUrl={previewUrl}
+                    mediaType={mediaType}
+                    mode="story"
+                    studioState={studioState}
+                    onChange={setStudioState}
+                    caption={caption}
+                    onCaptionChange={setCaption}
+                    onSoundTitleChange={(label) => setSoundTitle(label || (mediaType === "image" ? "Photo Story" : "Original Sound"))}
+                    onCoverCaptured={mediaType === "video" ? (blob) => setThumbBlob(blob) : undefined}
+                    onSaveDraft={handleSaveDraft}
+                    savingDraft={savingDraft}
+                    onDurationReady={(dur, dims) => {
+                      if (dims?.width && dims?.height) setMediaDims(dims);
+                      if (dur > 0) setDurationSec(Math.min(90, Math.round(dur * 10) / 10));
+                    }}
+                    creatorUsername={user?.username || ""}
+                    category="story"
+                    maxDuration={90}
+                    showToast={showToast}
+                  />
+
+                  {/* Caption + Sound Label Grid */}
+                  <div
+                    style={{
+                      backgroundColor: "#18181b",
+                      borderRadius: "16px",
+                      padding: "12px 14px",
+                      display: "grid",
+                      gridTemplateColumns: isDesktop ? "1.4fr 1fr" : "1fr",
+                      gap: "12px"
+                    }}
+                  >
                     <div>
                       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#a1a1aa" }}>
-                          Caption (optional)
+                          Story Note / Caption (optional)
                         </label>
                         {caption.length > 0 && (
                           <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
@@ -994,20 +1108,20 @@ export default function StoryComposerModal({
                         )}
                       </div>
                       <textarea
-                        rows={3}
+                        rows={2}
                         maxLength={220}
                         disabled={isPreparing}
                         value={caption}
                         onChange={(e) => setCaption(e.target.value)}
-                        placeholder="Add a note or tease..."
+                        placeholder="Add a note, link tease, or tap Captions → AI Polish..."
                         style={{
                           width: "100%",
                           backgroundColor: "#27272a",
                           border: "none",
-                          borderRadius: "14px",
-                          padding: "10px 12px",
+                          borderRadius: "12px",
+                          padding: "9px 12px",
                           color: "#f4f4f5",
-                          fontSize: "13.5px",
+                          fontSize: "13px",
                           outline: "none",
                           resize: "none",
                           fontFamily: "inherit",
@@ -1016,34 +1130,37 @@ export default function StoryComposerModal({
                       />
                     </div>
 
-                    <div>
-                      <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: "600", color: "#a1a1aa", marginBottom: "6px" }}>
-                        <Music size={12} />
-                        <span>Audio / Vibe label</span>
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={80}
-                        disabled={isPreparing}
-                        value={soundTitle}
-                        onChange={(e) => setSoundTitle(e.target.value)}
-                        placeholder={mediaType === "image" ? "Photo Story" : "Original Sound"}
-                        style={{
-                          width: "100%",
-                          backgroundColor: "#27272a",
-                          border: "none",
-                          borderRadius: "14px",
-                          padding: "10px 12px",
-                          color: "#f4f4f5",
-                          fontSize: "13.5px",
-                          outline: "none",
-                          boxSizing: "border-box"
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ fontSize: "11.5px", color: "#71717a", lineHeight: "1.4" }}>
-                      Shares in the background so you can keep browsing immediately.
+                    <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
+                      <div>
+                        <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: "600", color: "#a1a1aa", marginBottom: "6px" }}>
+                          <Music size={12} color={studioState?.audio?.trackId ? "#f43f5e" : "#a1a1aa"} />
+                          <span>Audio / Vibe label</span>
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          disabled={isPreparing}
+                          value={soundTitle}
+                          onChange={(e) => setSoundTitle(e.target.value)}
+                          placeholder={mediaType === "image" ? "Photo Story" : "Original Sound"}
+                          style={{
+                            width: "100%",
+                            backgroundColor: "#27272a",
+                            border: "none",
+                            borderRadius: "12px",
+                            padding: "9px 12px",
+                            color: "#f4f4f5",
+                            fontSize: "13px",
+                            outline: "none",
+                            boxSizing: "border-box"
+                          }}
+                        />
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#71717a", lineHeight: "1.35" }}>
+                        {hasActiveStudioEdits(studioState, { mediaType })
+                          ? "Studio edits render smoothly in the background while you keep browsing."
+                          : "Shares directly in the background so you can keep browsing immediately."}
+                      </div>
                     </div>
                   </div>
                 </div>

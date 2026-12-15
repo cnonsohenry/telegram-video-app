@@ -44,6 +44,13 @@ import { purgeVideoAndInteractions } from "./admin.js";
 import { isAiRefusal, sanitizeAiCaption } from "./sanitizer.js";
 import { purgeAvatarCache } from "./avatarCache.js";
 import { queueBackgroundPrewatermark } from "./watermark.js";
+import axios from "axios";
+import {
+  hasMeaningfulStudioEdits,
+  fetchStudioAudioCatalog,
+  proxyStudioAudioStream,
+  callEngineStudioRender
+} from "./studioEngine.js";
 import { createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
 import { resolveViewerIdentity, getUserAffinityProfile, invalidateForYouCacheForViewer, attachWatchStateToVideos } from "./personalization.js";
 import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
@@ -1906,11 +1913,115 @@ router.post("/upload", authenticateToken, requireEmailVerified, uploadCompleteLi
 });
 
 /* =======================================================
+   5A. MEDIA STUDIO: AUDIO CATALOG, STREAM & AI CAPTION
+   GET  /api/creator/studio/audio
+   GET  /api/creator/studio/audio/:trackId/stream
+   POST /api/creator/studio/ai-caption
+======================================================= */
+router.get("/studio/audio", async (req, res) => {
+  try {
+    const q = String(req.query.q || "").slice(0, 80);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 60));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const result = await fetchStudioAudioCatalog({ q, limit, offset });
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    console.error("[STUDIO AUDIO CATALOG ERROR]", err.message);
+    return res.status(500).json({ error: "Failed to load audio library." });
+  }
+});
+
+router.get("/studio/audio/:trackId/stream", async (req, res) => {
+  try {
+    await proxyStudioAudioStream(req.params.trackId, req, res);
+  } catch (err) {
+    console.error("[STUDIO AUDIO STREAM ERROR]", err.message);
+    if (!res.headersSent) {
+      return res.status(502).json({ error: "Audio stream unavailable." });
+    }
+  }
+});
+
+router.post("/studio/ai-caption", authenticateToken, async (req, res) => {
+  try {
+    const { caption = "", category = "community", media_type = "video", mode = "polish" } = req.body || {};
+    const { effectiveUserId } = await resolveEffectiveTargetUser(req);
+    const uRes = await pool.query(
+      "SELECT username, display_name, creator_bio FROM app_users WHERE id = $1 LIMIT 1",
+      [effectiveUserId]
+    );
+    const creator = uRes.rows[0] || {};
+    const engineUrl = (process.env.PYTHON_SERVICE_URL || "").replace(/\/+$/, "");
+
+    const modeHintMap = {
+      polish: "make it engaging, natural, and crisp",
+      hype: "make it high-energy, exciting, and bold",
+      short: "keep it ultra-short, punchy, under 8 words",
+      flirty: "make it playful, teasing, and captivating"
+    };
+    const styleHint = modeHintMap[mode] || modeHintMap.polish;
+    const baseText = String(caption || "").trim();
+
+    if (engineUrl) {
+      try {
+        const resp = await axios.post(
+          `${engineUrl}/api/creator-caption`,
+          {
+            original_caption: baseText || `${media_type === "image" ? "New photo drop" : "New video drop"} (${styleHint})`,
+            creator_username: creator.username || undefined,
+            creator_display_name: creator.display_name || undefined,
+            category: String(category || "community"),
+            creator_bio: creator.creator_bio || undefined,
+            keywords: [styleHint]
+          },
+          { timeout: 15000 }
+        );
+        const rawOut = resp.data?.caption || resp.data?.transformed_caption || resp.data?.result || "";
+        const cleaned = sanitizeAiCaption(String(rawOut).trim());
+        if (cleaned && !isAiRefusal(cleaned)) {
+          return res.json({ success: true, caption: cleaned.slice(0, 280) });
+        }
+      } catch (aiErr) {
+        console.warn("[STUDIO AI CAPTION] Engine notice:", aiErr.message);
+      }
+    }
+
+    const fallbacks = {
+      short: ["Just dropped 🔥", "POV: right now ✨", "Caught the vibe 👀", "Don't blink 🎬"],
+      hype: ["Fresh drop just went live 🔥🔥 Don't miss this one!", "Energy on 100 today ⚡ Watch till the end 👀"],
+      flirty: ["Saved the best part just for you 😉✨", "Rate this vibe 1–10 👀🔥"],
+      polish: [
+        baseText ? `${baseText} ✨🔥` : "Fresh drop just landed 🔥 Watch till the end 👀",
+        baseText ? `${baseText} 👀` : "Unfiltered vibes only ✨"
+      ]
+    };
+    const poolList = fallbacks[mode] || fallbacks.polish;
+    return res.json({
+      success: true,
+      caption: poolList[Math.floor(Math.random() * poolList.length)]
+    });
+  } catch (err) {
+    console.error("[STUDIO AI CAPTION ERROR]", err.message);
+    return res.status(500).json({ error: "Could not generate caption suggestion." });
+  }
+});
+
+/* =======================================================
    5B. DIRECT TO R2: GET PRESIGNED UPLOAD URLS
    POST /api/creator/presigned-url
 ======================================================= */
 router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPresignLimiter, async (req, res) => {
-  const { filename, filetype, category, is_premium, fileSize, thumbSize } = req.body || {};
+  const {
+    filename,
+    filetype,
+    category,
+    is_premium,
+    fileSize,
+    thumbSize,
+    overlaySize,
+    has_overlay,
+    has_studio_edits
+  } = req.body || {};
 
   try {
     const { effectiveUserId: userId, isAdminActing } = await resolveEffectiveTargetUser(req);
@@ -1976,10 +2087,21 @@ router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPre
       assertVipPublishAllowed(creator);
     }
 
+    let signedOverlaySize = null;
+    if (has_overlay && overlaySize !== undefined && overlaySize !== null && overlaySize !== "") {
+      const parsedOverlay = Number(overlaySize);
+      if (Number.isFinite(parsedOverlay) && parsedOverlay >= 128 && parsedOverlay <= 12 * 1024 * 1024) {
+        signedOverlaySize = Math.floor(parsedOverlay);
+      }
+    }
+
     const safeCategory = isVip ? "premium" : "community";
     const presignedData = await generatePresignedUploadUrls(safeCategory, filename || "video.mp4", isVip, {
       fileSize: signedFileSize,
       thumbSize: signedThumbSize,
+      overlaySize: signedOverlaySize,
+      includeOverlay: Boolean(has_overlay),
+      hasStudioEdits: Boolean(has_studio_edits || has_overlay),
       expiresInSeconds: 900
     });
 
@@ -2021,7 +2143,17 @@ router.post("/presigned-url", authenticateToken, requireEmailVerified, uploadPre
    POST /api/creator/complete-upload
 ======================================================= */
 router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadCompleteLimiter, async (req, res) => {
-  const { internalId, category, is_premium, caption, r2Key, thumbKey } = req.body || {};
+  const {
+    internalId,
+    category,
+    is_premium,
+    caption,
+    r2Key,
+    thumbKey,
+    sourceKey,
+    overlayKey,
+    studio_edits
+  } = req.body || {};
 
   if (!internalId || !r2Key) {
     return res.status(400).json({ error: "Missing required upload parameters (internalId, r2Key)." });
@@ -2099,6 +2231,64 @@ router.post("/complete-upload", authenticateToken, requireEmailVerified, uploadC
     const existingVid = await pool.query("SELECT 1 FROM videos WHERE message_id = $1 LIMIT 1", [cleanInternalId]);
     if (existingVid.rows.length > 0) {
       return res.status(409).json({ error: "This upload has already been registered." });
+    }
+
+    // 3B. Optional Media Studio Render Pass (only runs when user edited video / added audio / overlays / captions)
+    const cleanSourceKey = sourceKey ? String(sourceKey).trim().replace(/^\/+/, "") : "";
+    const cleanOverlayKey = overlayKey ? String(overlayKey).trim().replace(/^\/+/, "") : "";
+    const validSourceKey = cleanSourceKey && cleanSourceKey.startsWith(`tmp/studio_src_${cleanInternalId}.`)
+      ? cleanSourceKey
+      : null;
+    const validOverlayKey = cleanOverlayKey && cleanOverlayKey === `tmp/studio_ov_${cleanInternalId}.png`
+      ? cleanOverlayKey
+      : null;
+
+    const shouldRenderStudio = Boolean(
+      validSourceKey || hasMeaningfulStudioEdits(studio_edits, { hasOverlay: Boolean(validOverlayKey) })
+    );
+
+    if (shouldRenderStudio) {
+      const renderSourceKey = validSourceKey || cleanR2Key;
+      try {
+        const srcCheck = await verifyR2MediaPayload(renderSourceKey, {
+          expectedKind: "video",
+          minBytes: MIN_VIDEO_BYTES,
+          maxBytes: MAX_POST_VIDEO_BYTES,
+          minDuration: 1,
+          maxDuration: 3600,
+          probeVideo: false
+        });
+        if (!srcCheck.ok) {
+          if (validSourceKey) await deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+          if (validOverlayKey) await deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+          await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, srcCheck.reason);
+          return res.status(srcCheck.statusCode || 400).json({ error: srcCheck.error });
+        }
+
+        await callEngineStudioRender({
+          sourceR2Key: renderSourceKey,
+          outputR2Key: cleanR2Key,
+          thumbR2Key: sessionRow.thumb_key || `thumbs/internal_${cleanInternalId}.jpg`,
+          overlayR2Key: validOverlayKey,
+          sourceKind: "video",
+          edits: studio_edits || {}
+        });
+      } catch (renderErr) {
+        console.error("[CREATOR COMPLETE STUDIO RENDER ERROR]", renderErr.message);
+        if (validSourceKey) await deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+        if (validOverlayKey) await deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "studio_render_failed");
+        return res.status(502).json({
+          error: "Could not apply studio edits to your video. Please try again."
+        });
+      } finally {
+        if (validSourceKey && validSourceKey !== cleanR2Key) {
+          deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+        }
+        if (validOverlayKey) {
+          deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+        }
+      }
     }
 
     // 4. Deep server-side R2 media verification: HeadObject + byte bounds + binary magic bytes + ffprobe real video stream & duration!
@@ -2512,7 +2702,17 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
   try {
     const { effectiveUserId, isAdminActing } = await resolveEffectiveTargetUser(req);
     const creator = await resolveStoryCreatorAndQuota(effectiveUserId, pool, { actorIsAdmin: isAdminActing });
-    const { filename, filetype, media_type, fileSize, thumbSize } = req.body || {};
+    const {
+      filename,
+      filetype,
+      media_type,
+      fileSize,
+      thumbSize,
+      overlaySize,
+      has_overlay,
+      has_studio_edits,
+      render_photo_to_video
+    } = req.body || {};
 
     const cleanMime = String(filetype || "").toLowerCase().trim();
     const ext = path.extname(filename || "").toLowerCase().replace(".", "");
@@ -2520,6 +2720,7 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
       media_type === "image" || cleanMime.startsWith("image/") || ALLOWED_IMAGE_EXTENSIONS.includes(ext)
         ? "image"
         : "video";
+    const renderPhotoToVideo = Boolean(render_photo_to_video && inferredType === "image");
 
     const minAllowed = inferredType === "image" ? MIN_IMAGE_BYTES : MIN_VIDEO_BYTES;
     const maxAllowed = inferredType === "image" ? MAX_STORY_IMAGE_BYTES : MAX_STORY_VIDEO_BYTES;
@@ -2541,10 +2742,18 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
     }
 
     let signedThumbSize = null;
-    if (inferredType === "video" && thumbSize !== undefined && thumbSize !== null && thumbSize !== "") {
+    if ((inferredType === "video" || renderPhotoToVideo) && thumbSize !== undefined && thumbSize !== null && thumbSize !== "") {
       const parsedThumb = Number(thumbSize);
       if (Number.isFinite(parsedThumb) && parsedThumb >= 256 && parsedThumb <= MAX_THUMB_BYTES) {
         signedThumbSize = Math.floor(parsedThumb);
+      }
+    }
+
+    let signedOverlaySize = null;
+    if (has_overlay && overlaySize !== undefined && overlaySize !== null && overlaySize !== "") {
+      const parsedOverlay = Number(overlaySize);
+      if (Number.isFinite(parsedOverlay) && parsedOverlay >= 128 && parsedOverlay <= 12 * 1024 * 1024) {
+        signedOverlaySize = Math.floor(parsedOverlay);
       }
     }
 
@@ -2581,6 +2790,10 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
       mimeType: cleanMime,
       fileSize: signedFileSize,
       thumbSize: signedThumbSize,
+      overlaySize: signedOverlaySize,
+      includeOverlay: Boolean(has_overlay),
+      hasStudioEdits: Boolean(has_studio_edits || has_overlay),
+      renderPhotoToVideo,
       expiresInSeconds: 900
     });
 
@@ -2592,7 +2805,7 @@ router.post("/stories/presigned-url", authenticateToken, requireEmailVerified, u
       [
         presigned.internalId,
         creator.id,
-        inferredType,
+        presigned.mediaType,
         presigned.r2Key,
         presigned.thumbKey || null,
         signedFileSize || 0,
@@ -2621,6 +2834,10 @@ router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteL
       internalId,
       r2Key,
       thumbKey,
+      sourceKey,
+      overlayKey,
+      source_kind,
+      studio_edits,
       media_type,
       duration,
       sound_title,
@@ -2685,6 +2902,67 @@ router.post("/stories", authenticateToken, requireEmailVerified, uploadCompleteL
     if (normalizedMediaType === "video" && !ALLOWED_VIDEO_EXTENSIONS.includes(r2Ext)) {
       await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "bad_video_ext");
       return res.status(400).json({ error: "Unsupported story video extension." });
+    }
+
+    const cleanSourceKey = sourceKey ? String(sourceKey).trim().replace(/^\/+/, "") : "";
+    const cleanOverlayKey = overlayKey ? String(overlayKey).trim().replace(/^\/+/, "") : "";
+    const validSourceKey = cleanSourceKey && cleanSourceKey.startsWith(`tmp/studio_src_${cleanInternalId}.`)
+      ? cleanSourceKey
+      : null;
+    const validOverlayKey = cleanOverlayKey && cleanOverlayKey === `tmp/studio_ov_${cleanInternalId}.png`
+      ? cleanOverlayKey
+      : null;
+    const effectiveSourceKind = source_kind === "image" ? "image" : "video";
+    const shouldRenderStoryStudio = Boolean(
+      validSourceKey ||
+      hasMeaningfulStudioEdits(studio_edits, {
+        hasOverlay: Boolean(validOverlayKey),
+        isPhotoToVideo: effectiveSourceKind === "image" && normalizedMediaType === "video"
+      })
+    );
+
+    if (shouldRenderStoryStudio && normalizedMediaType === "video") {
+      const renderSourceKey = validSourceKey || cleanR2Key;
+      try {
+        const srcCheck = await verifyR2MediaPayload(renderSourceKey, {
+          expectedKind: effectiveSourceKind,
+          minBytes: effectiveSourceKind === "image" ? MIN_IMAGE_BYTES : MIN_VIDEO_BYTES,
+          maxBytes: effectiveSourceKind === "image" ? MAX_STORY_IMAGE_BYTES : MAX_STORY_VIDEO_BYTES,
+          minDuration: 1,
+          maxDuration: 600,
+          probeVideo: false
+        });
+        if (!srcCheck.ok) {
+          if (validSourceKey) await deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+          if (validOverlayKey) await deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+          await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, srcCheck.reason);
+          return res.status(srcCheck.statusCode || 400).json({ error: srcCheck.error });
+        }
+
+        await callEngineStudioRender({
+          sourceR2Key: renderSourceKey,
+          outputR2Key: cleanR2Key,
+          thumbR2Key: sessionRow.thumb_key || `thumbs/story_${cleanInternalId}.jpg`,
+          overlayR2Key: validOverlayKey,
+          sourceKind: effectiveSourceKind,
+          edits: studio_edits || {}
+        });
+      } catch (renderErr) {
+        console.error("[STORY STUDIO RENDER ERROR]", renderErr.message);
+        if (validSourceKey) await deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+        if (validOverlayKey) await deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+        await rejectUploadSessionAndPurgeR2(sessionRow.id, cleanR2Key, sessionRow.thumb_key, "studio_render_failed");
+        return res.status(502).json({
+          error: "Could not apply studio edits to your story. Please try again."
+        });
+      } finally {
+        if (validSourceKey && validSourceKey !== cleanR2Key) {
+          deleteR2ObjectByUrlOrKey(validSourceKey).catch(() => {});
+        }
+        if (validOverlayKey) {
+          deleteR2ObjectByUrlOrKey(validOverlayKey).catch(() => {});
+        }
+      }
     }
 
     const minBytes = normalizedMediaType === "image" ? MIN_IMAGE_BYTES : MIN_VIDEO_BYTES;

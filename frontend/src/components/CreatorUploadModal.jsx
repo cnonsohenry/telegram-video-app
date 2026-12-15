@@ -16,7 +16,9 @@ import {
   Play,
   Clock,
   ShieldCheck,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Bookmark,
+  RefreshCw
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { StarMark } from "./StarEmblems";
@@ -26,8 +28,24 @@ import useModalHistory from "../hooks/useModalHistory";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import MediaPickerSheet from "./MediaPickerSheet";
 import StoryComposerModal from "./StoryComposerModal";
+import MediaStudioEditor from "./MediaStudioEditor";
+import StudioDraftsSheet from "./StudioDraftsSheet";
 import { captureVideoThumbnail, extractVideoCoverFrames } from "../utils/videoThumbnail";
 import { startPostUpload } from "../utils/uploadManager";
+import {
+  createDefaultStudioState,
+  hasActiveStudioEdits,
+  hasStaticOverlayLayers,
+  serializeStudioEditsForServer,
+  renderOverlaysToPngBlob,
+  getOverlayDimensionsForMedia
+} from "../utils/mediaStudioCanvas";
+import {
+  saveStudioDraft,
+  listStudioDrafts,
+  getStudioDraft,
+  deleteStudioDraft
+} from "../utils/studioDrafts";
 
 function formatDurationShort(sec) {
   const s = Math.max(0, Math.round(Number(sec || 0)));
@@ -84,6 +102,13 @@ export default function CreatorUploadModal({
   const [savingPrice, setSavingPrice] = useState(false);
   const [currentSubPrice, setCurrentSubPrice] = useState(Number(user?.subscription_price || 0));
 
+  // Media Studio & Drafts Vault
+  const [studioState, setStudioState] = useState(() => createDefaultStudioState());
+  const [draftsList, setDraftsList] = useState([]);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+
   const fileInputRef = useRef(null);
   const previewVideoRef = useRef(null);
   const textareaRef = useRef(null);
@@ -117,6 +142,8 @@ export default function CreatorUploadModal({
       setShowAudienceMenu(false);
       setErrorMessage("");
       setIsPreparing(false);
+      setShowDrafts(false);
+      listStudioDrafts("post").then((rows) => setDraftsList(rows)).catch(() => {});
       trackEvent("creator_upload_open", {
         event_category: "creator",
         target_type: "video_upload",
@@ -197,6 +224,9 @@ export default function CreatorUploadModal({
     setPreviewMuted(true);
     setPreviewPaused(false);
     setCaption("");
+    setStudioState(createDefaultStudioState());
+    setActiveDraftId(null);
+    setShowDrafts(false);
     setIsPreparing(false);
     setErrorMessage("");
     setShowAudienceMenu(false);
@@ -259,6 +289,9 @@ export default function CreatorUploadModal({
 
       setVideoDuration(duration);
       setVideoDims({ width: vw, height: vh });
+      setStudioState(createDefaultStudioState({ duration }));
+      setActiveDraftId(null);
+      setShowDrafts(false);
 
       if (user?.is_managed && duration > 90) {
         setIsVip(true);
@@ -400,6 +433,67 @@ export default function CreatorUploadModal({
     }
   };
 
+  const handleSaveDraft = async (capturedThumbBlob = null) => {
+    if (!videoFile || savingDraft) return;
+    setSavingDraft(true);
+    try {
+      const savedId = await saveStudioDraft({
+        id: activeDraftId,
+        kind: "post",
+        file: videoFile,
+        mediaType: "video",
+        studioState,
+        caption,
+        extraMeta: { isVip },
+        thumbBlob: capturedThumbBlob || thumbBlob || null
+      });
+      setActiveDraftId(savedId);
+      const updated = await listStudioDrafts("post");
+      setDraftsList(updated);
+      showToast("Post saved to Drafts!", "success");
+    } catch (err) {
+      showToast(err?.message || "Could not save draft.", "error");
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleLoadDraft = async (draftId) => {
+    try {
+      const draft = await getStudioDraft(draftId);
+      if (!draft?.file) {
+        showToast("Draft video is no longer available.", "error");
+        return;
+      }
+      clearCoverFrames();
+      if (previewUrlRef.current) {
+        try { URL.revokeObjectURL(previewUrlRef.current); } catch (_) {}
+      }
+      const nextUrl = URL.createObjectURL(draft.file);
+      previewUrlRef.current = nextUrl;
+      setVideoFile(draft.file);
+      setVideoPreviewUrl(nextUrl);
+      setStudioState(draft.studioState || createDefaultStudioState());
+      setVideoDuration(Number(draft.studioState?.sourceDuration || 0));
+      setCaption(draft.caption || "");
+      if (typeof draft.extraMeta?.isVip === "boolean") setIsVip(draft.extraMeta.isVip);
+      setThumbBlob(draft.thumbBlob || null);
+      setActiveDraftId(draft.id);
+      setShowDrafts(false);
+      showToast("Draft restored!", "success");
+    } catch {
+      showToast("Failed to load draft.", "error");
+    }
+  };
+
+  const handleDeleteDraft = async (draftId) => {
+    await deleteStudioDraft(draftId);
+    if (activeDraftId === draftId) setActiveDraftId(null);
+    const updated = await listStudioDrafts("post");
+    setDraftsList(updated);
+    showToast("Draft deleted.", "info");
+  };
+
   const handleUploadSubmit = async (e) => {
     if (e) e.preventDefault();
     if (!videoFile || isPreparing) return;
@@ -423,17 +517,53 @@ export default function CreatorUploadModal({
     setIsPreparing(true);
 
     try {
+      const activeEdits = hasActiveStudioEdits(studioState, { mediaType: "video" });
+      let serializedEdits = null;
+      let overlayBlob = null;
+      let finalDuration = videoDuration;
+
+      if (activeEdits) {
+        serializedEdits = serializeStudioEditsForServer(studioState);
+        const tStart = Math.max(0, Number(studioState?.trimStart || 0));
+        const tEnd = Number(studioState?.trimEnd || videoDuration || 0) > tStart
+          ? Number(studioState.trimEnd)
+          : videoDuration;
+        const spd = Math.max(0.5, Math.min(2, Number(studioState?.speed || 1)));
+        if (tEnd > tStart) {
+          finalDuration = Math.max(2, Math.round(((tEnd - tStart) / spd) * 10) / 10);
+        }
+        if (hasStaticOverlayLayers(studioState)) {
+          const ovDims = getOverlayDimensionsForMedia({
+            naturalWidth: videoDims.width || 1080,
+            naturalHeight: videoDims.height || 1920,
+            studioState
+          });
+          overlayBlob = await renderOverlaysToPngBlob({
+            width: ovDims.width,
+            height: ovDims.height,
+            textLayers: studioState.textLayers || [],
+            stickers: studioState.stickers || []
+          });
+        }
+      }
+
       await startPostUpload({
         file: videoFile,
         thumbBlob,
         thumbCapturePromise: thumbCapturePromiseRef.current,
         caption: caption.trim(),
         isVip,
-        duration: videoDuration,
+        duration: finalDuration,
         user,
         targetUserId,
+        studioEdits: serializedEdits,
+        overlayBlob,
         onSuccess
       });
+
+      if (activeDraftId) {
+        deleteStudioDraft(activeDraftId).catch(() => {});
+      }
 
       // Instagram/TikTok fluid handoff: close composer smoothly while GlobalUploadBanner streams live
       setIsPreparing(false);
@@ -477,7 +607,13 @@ export default function CreatorUploadModal({
 
   return createPortal(
     <div style={{ ...backdropContainerStyle, ...(zIndex ? { zIndex } : {}) }}>
-      <div style={modalWindowStyle}>
+      <div
+        style={{
+          ...modalWindowStyle,
+          maxWidth: isDesktop && videoFile ? "940px" : "600px",
+          transition: "max-width 0.22s ease"
+        }}
+      >
         {isAdminTargetMode && user?.username && (
           <div style={{
             padding: "8px 16px",
@@ -562,26 +698,49 @@ export default function CreatorUploadModal({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleUploadSubmit}
-            disabled={!canPost}
-            style={{
-              ...postPillButtonStyle,
-              backgroundColor: canPost ? "#e4e4e7" : "#27272a",
-              color: canPost ? "#09090b" : "#71717a",
-              cursor: canPost ? "pointer" : "not-allowed"
-            }}
-          >
-            {isPreparing ? (
-              <>
-                <Loader2 size={14} className="spin-animation" color="#09090b" />
-                <span>Posting</span>
-              </>
-            ) : (
-              <span>Post</span>
-            )}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => setShowDrafts((v) => !v)}
+              style={{
+                backgroundColor: showDrafts ? "#27272a" : "#18181b",
+                color: "#e4e4e7",
+                border: "1px solid #27272a",
+                borderRadius: "9999px",
+                padding: "7px 12px",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px"
+              }}
+            >
+              <Bookmark size={13} color={draftsList.length > 0 ? "#f43f5e" : "#a1a1aa"} />
+              <span>Drafts{draftsList.length > 0 ? ` (${draftsList.length})` : ""}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleUploadSubmit}
+              disabled={!canPost}
+              style={{
+                ...postPillButtonStyle,
+                backgroundColor: canPost ? "#e4e4e7" : "#27272a",
+                color: canPost ? "#09090b" : "#71717a",
+                cursor: canPost ? "pointer" : "not-allowed"
+              }}
+            >
+              {isPreparing ? (
+                <>
+                  <Loader2 size={14} className="spin-animation" color="#09090b" />
+                  <span>Posting</span>
+                </>
+              ) : (
+                <span>Post</span>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Email verification pre-flight prompt */}
@@ -847,7 +1006,20 @@ export default function CreatorUploadModal({
                 }}
               />
 
-              {/* Media Dropzone OR Instagram/TikTok Live Loop Preview + Cover Scrubber */}
+              {/* Saved Drafts Drawer */}
+              {showDrafts && (
+                <div style={{ marginBottom: "12px" }}>
+                  <StudioDraftsSheet
+                    title="Post Drafts"
+                    drafts={draftsList}
+                    onSelectDraft={handleLoadDraft}
+                    onDeleteDraft={handleDeleteDraft}
+                    onClose={() => setShowDrafts(false)}
+                  />
+                </div>
+              )}
+
+              {/* Media Dropzone OR Instagram-Grade Media Studio Editor */}
               {!videoFile ? (
                 <div
                   style={{
@@ -879,232 +1051,175 @@ export default function CreatorUploadModal({
                   </div>
                 </div>
               ) : (
-                <div style={videoPreviewCardStyle}>
-                  <div
-                    style={videoPlayerWrapperStyle}
-                    onClick={() => {
-                      const el = previewVideoRef.current;
-                      if (!el) return;
-                      if (el.paused) {
-                        el.play().catch(() => {});
-                        setPreviewPaused(false);
-                      } else {
-                        el.pause();
-                        setPreviewPaused(true);
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  {/* Full Interactive Media Studio (Preview, Trim/Speed/Crop/Filters/Adjust, Audio, Text, Captions, Stickers, Save) */}
+                  <MediaStudioEditor
+                    file={videoFile}
+                    previewUrl={videoPreviewUrl}
+                    mediaType="video"
+                    mode="post"
+                    studioState={studioState}
+                    onChange={setStudioState}
+                    caption={caption}
+                    onCaptionChange={setCaption}
+                    onCoverCaptured={(blob) => {
+                      if (blob) {
+                        setThumbBlob(blob);
+                        setSelectedCoverIdx(-1);
                       }
                     }}
-                  >
-                    <video
-                      ref={previewVideoRef}
-                      src={videoPreviewUrl}
-                      autoPlay
-                      loop
-                      muted={previewMuted}
-                      playsInline
-                      style={videoElementStyle}
-                    />
+                    onSaveDraft={handleSaveDraft}
+                    savingDraft={savingDraft}
+                    onDurationReady={(dur, dims) => {
+                      if (dur > 0) setVideoDuration(dur);
+                      if (dims?.width && dims?.height) setVideoDims(dims);
+                    }}
+                    creatorUsername={user?.username || ""}
+                    isVip={isVip}
+                    category={isVip ? "premium" : "community"}
+                    maxDuration={3600}
+                    showToast={showToast}
+                  />
 
-                    {/* Subtle top-left metadata pill */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        top: "10px",
-                        left: "10px",
-                        backgroundColor: "rgba(9, 9, 11, 0.72)",
-                        backdropFilter: "blur(8px)",
-                        WebkitBackdropFilter: "blur(8px)",
-                        color: "#f4f4f5",
-                        fontSize: "11px",
-                        fontWeight: "600",
-                        padding: "4px 9px",
-                        borderRadius: "9999px",
-                        fontVariantNumeric: "tabular-nums",
-                        pointerEvents: "none"
-                      }}
-                    >
-                      {formatDurationShort(videoDuration)}
-                      {videoDims.width > 0 ? ` · ${videoDims.width}×${videoDims.height}` : ""}
-                      {` · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`}
-                    </div>
-
-                    {/* Tap-to-pause indicator */}
-                    {previewPaused && (
+                  {/* Cover Frame Scrubber + File Info Bar */}
+                  <div style={videoPreviewCardStyle}>
+                    {coverFrames.length > 0 && (
                       <div
                         style={{
-                          position: "absolute",
-                          top: "50%",
-                          left: "50%",
-                          transform: "translate(-50%, -50%)",
-                          width: "48px",
-                          height: "48px",
-                          borderRadius: "50%",
-                          backgroundColor: "rgba(9, 9, 11, 0.72)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          pointerEvents: "none"
+                          padding: "10px 12px 12px 12px",
+                          backgroundColor: "#141519"
                         }}
                       >
-                        <Play size={20} fill="#f4f4f5" color="#f4f4f5" style={{ marginLeft: "2px" }} />
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            marginBottom: "8px"
+                          }}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", fontWeight: "600", color: "#a1a1aa" }}>
+                            <ImageIcon size={12} />
+                            <span>Quick cover frame</span>
+                          </span>
+                          <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
+                            {selectedCoverIdx >= 0
+                              ? formatDurationShort(coverFrames[selectedCoverIdx]?.timeSec || 0)
+                              : "Custom studio frame"}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: `repeat(${coverFrames.length}, minmax(0, 1fr))`,
+                            gap: "6px"
+                          }}
+                        >
+                          {coverFrames.map((frame, idx) => {
+                            const isSelected = idx === selectedCoverIdx;
+                            return (
+                              <button
+                                key={`${frame.timeSec}-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                  handleSelectCoverFrame(idx);
+                                  setStudioState((prev) => ({ ...prev, coverTime: Number(frame.timeSec || 0) }));
+                                }}
+                                style={{
+                                  position: "relative",
+                                  aspectRatio: "3 / 4",
+                                  padding: 0,
+                                  borderRadius: "8px",
+                                  overflow: "hidden",
+                                  border: isSelected ? "2px solid #e4e4e7" : "1px solid rgba(255,255,255,0.08)",
+                                  opacity: isSelected ? 1 : 0.68,
+                                  cursor: "pointer",
+                                  backgroundColor: "#09090b",
+                                  transition: "opacity 0.15s ease, transform 0.15s ease",
+                                  transform: isSelected ? "scale(1.03)" : "scale(1)"
+                                }}
+                                aria-label={`Select cover at ${formatDurationShort(frame.timeSec)}`}
+                              >
+                                <img
+                                  src={frame.previewUrl}
+                                  alt=""
+                                  style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                                />
+                                {isSelected && (
+                                  <span
+                                    style={{
+                                      position: "absolute",
+                                      top: "4px",
+                                      right: "4px",
+                                      width: "16px",
+                                      height: "16px",
+                                      borderRadius: "50%",
+                                      backgroundColor: "#e4e4e7",
+                                      color: "#09090b",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center"
+                                    }}
+                                  >
+                                    <Check size={10} strokeWidth={3} />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 
-                    {/* See-through mute toggle */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const next = !previewMuted;
-                        setPreviewMuted(next);
-                        if (previewVideoRef.current) previewVideoRef.current.muted = next;
-                      }}
-                      aria-label={previewMuted ? "Unmute preview" : "Mute preview"}
-                      style={{
-                        position: "absolute",
-                        bottom: "10px",
-                        right: "10px",
-                        width: "34px",
-                        height: "34px",
-                        borderRadius: "50%",
-                        backgroundColor: "rgba(9, 9, 11, 0.42)",
-                        backdropFilter: "blur(6px)",
-                        WebkitBackdropFilter: "blur(6px)",
-                        border: "1px solid rgba(255, 255, 255, 0.18)",
-                        color: "#f4f4f5",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer"
-                      }}
-                    >
-                      {previewMuted ? <VolumeOff size={15} /> : <Volume2 size={15} />}
-                    </button>
-
-                    {/* Floating circular 'X' remove button */}
-                    {!isPreparing && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleReset();
-                        }}
-                        style={floatingRemoveBtnStyle}
-                        title="Remove video"
-                        aria-label="Remove video"
-                      >
-                        <X size={16} color="#f4f4f5" />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* TikTok/Instagram Cover Frame Picker Strip */}
-                  {coverFrames.length > 0 && (
-                    <div
-                      style={{
-                        padding: "10px 12px 12px 12px",
-                        borderTop: "1px solid rgba(255, 255, 255, 0.06)",
-                        backgroundColor: "#141519"
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          marginBottom: "8px"
-                        }}
-                      >
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", fontWeight: "600", color: "#a1a1aa" }}>
-                          <ImageIcon size={12} />
-                          <span>Choose cover frame</span>
-                        </span>
-                        <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
-                          {formatDurationShort(coverFrames[selectedCoverIdx]?.timeSec || 0)}
+                    {/* File info footer */}
+                    <div style={videoMetaStripStyle}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                        <Film size={14} color="#a1a1aa" style={{ flexShrink: 0 }} />
+                        <span style={videoFileNameStyle}>
+                          {videoFile.name} · {formatDurationShort(videoDuration)}
+                          {videoDims.width > 0 ? ` · ${videoDims.width}×${videoDims.height}` : ""}
+                          {` · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`}
                         </span>
                       </div>
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: `repeat(${coverFrames.length}, minmax(0, 1fr))`,
-                          gap: "6px"
-                        }}
-                      >
-                        {coverFrames.map((frame, idx) => {
-                          const isSelected = idx === selectedCoverIdx;
-                          return (
-                            <button
-                              key={`${frame.timeSec}-${idx}`}
-                              type="button"
-                              onClick={() => handleSelectCoverFrame(idx)}
-                              style={{
-                                position: "relative",
-                                aspectRatio: "3 / 4",
-                                padding: 0,
-                                borderRadius: "8px",
-                                overflow: "hidden",
-                                border: isSelected ? "2px solid #e4e4e7" : "1px solid rgba(255,255,255,0.08)",
-                                opacity: isSelected ? 1 : 0.68,
-                                cursor: "pointer",
-                                backgroundColor: "#09090b",
-                                transition: "opacity 0.15s ease, transform 0.15s ease",
-                                transform: isSelected ? "scale(1.03)" : "scale(1)"
-                              }}
-                              aria-label={`Select cover at ${formatDurationShort(frame.timeSec)}`}
-                            >
-                              <img
-                                src={frame.previewUrl}
-                                alt=""
-                                style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                              />
-                              {isSelected && (
-                                <span
-                                  style={{
-                                    position: "absolute",
-                                    top: "4px",
-                                    right: "4px",
-                                    width: "16px",
-                                    height: "16px",
-                                    borderRadius: "50%",
-                                    backgroundColor: "#e4e4e7",
-                                    color: "#09090b",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center"
-                                  }}
-                                >
-                                  <Check size={10} strokeWidth={3} />
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          disabled={isPreparing}
+                          onClick={handleTriggerFilePicker}
+                          style={{
+                            background: "none",
+                            border: "none",
+                            color: "#d4d4d8",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            padding: "2px 4px"
+                          }}
+                        >
+                          <RefreshCw size={12} />
+                          <span>Replace</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isPreparing}
+                          onClick={handleReset}
+                          style={{
+                            background: "none",
+                            border: "none",
+                            color: "#fda4af",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            cursor: "pointer",
+                            padding: "2px 4px"
+                          }}
+                        >
+                          Remove
+                        </button>
                       </div>
                     </div>
-                  )}
-
-                  {/* File info footer */}
-                  <div style={videoMetaStripStyle}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-                      <Film size={14} color="#a1a1aa" style={{ flexShrink: 0 }} />
-                      <span style={videoFileNameStyle}>{videoFile.name}</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isPreparing}
-                      onClick={handleTriggerFilePicker}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "#d4d4d8",
-                        fontSize: "12px",
-                        fontWeight: "600",
-                        cursor: "pointer",
-                        flexShrink: 0,
-                        padding: "2px 4px"
-                      }}
-                    >
-                      Replace
-                    </button>
                   </div>
                 </div>
               )}

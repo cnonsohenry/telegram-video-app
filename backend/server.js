@@ -29,8 +29,10 @@ import {
   ensureVideoThumbnailInR2,
   extractThumbnailFromSource,
   normalizeLocalVideoFile,
+  deleteR2ObjectByUrlOrKey,
 } from "./r2.js"; 
 import { getWatermarkedDownloadUrl, queueBackgroundPrewatermark } from "./watermark.js";
+import { hasMeaningfulStudioEdits, callEngineStudioRender } from "./studioEngine.js";
 import { pruneExpiredUnhighlightedStories, pruneOrphanedUploadSessions } from "./storyPruner.js";
 import { extractClientInfo, recordVideoDownload } from "./downloadTracker.js";
 import adminRoutes, { isAdmin, syncTelegramCreators, migrateLegacyVipToCreator } from "./admin.js";
@@ -786,8 +788,16 @@ if (!fs.existsSync(uploadDir)) {
 }
 const upload = multer({ dest: "uploads/" }); 
 
-app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) => {
+app.post(
+  "/api/admin/upload-premium",
+  upload.fields([
+    { name: "video", maxCount: 1 },
+    { name: "overlay", maxCount: 1 }
+  ]),
+  async (req, res) => {
   let normCleanupPath = null;
+  const videoFile = req.files?.video?.[0] || req.file || null;
+  const overlayFile = req.files?.overlay?.[0] || null;
   try {
     const { 
       caption, 
@@ -800,9 +810,15 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       creator_name,
       subscription_price,
       is_userbot,
-      is_community
+      is_community,
+      studio_edits
     } = req.body; 
-    const videoFile = req.file;
+    let parsedStudioEdits = null;
+    if (studio_edits) {
+      try {
+        parsedStudioEdits = typeof studio_edits === "string" ? JSON.parse(studio_edits) : studio_edits;
+      } catch (_) {}
+    }
 
     // Verify authorization:
     // 1. JWT Bearer token with admin role
@@ -834,6 +850,9 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
     if (!isAuthorized) {
       if (videoFile && fs.existsSync(videoFile.path)) {
         fs.unlinkSync(videoFile.path);
+      }
+      if (overlayFile && fs.existsSync(overlayFile.path)) {
+        fs.unlinkSync(overlayFile.path);
       }
       return res.status(401).json({ error: "Unauthorized" });
     }
@@ -943,12 +962,25 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       }
     }
 
-    // 🟢 Trimming / Clipping Feature (Beginning, Center, Ending)
+    const useR2 = !upload_target || upload_target === "r2";
+    const useEngineStudioRender = Boolean(
+      useR2 &&
+      hasMeaningfulStudioEdits(parsedStudioEdits, { hasOverlay: Boolean(overlayFile) })
+    );
+
+    // 🟢 Trimming / Clipping Feature (Beginning, Center, Ending) — skipped when engine studio handles edits
     const trimMode = (req.body.trim_mode || req.query.trim_mode || "full").toLowerCase().trim();
     const reqTrimDuration = parseFloat(req.body.trim_duration || req.query.trim_duration || 0);
     const reqTrimStart = parseFloat(req.body.trim_start || req.query.trim_start);
 
-    if (trimMode && trimMode !== "full" && videoFile && fs.existsSync(videoFile.path)) {
+    if (useEngineStudioRender && parsedStudioEdits) {
+      const sStart = Math.max(0, Number(parsedStudioEdits.trimStart || 0));
+      const sEnd = parsedStudioEdits.trimEnd != null ? Number(parsedStudioEdits.trimEnd) : videoDuration;
+      const sSpeed = Math.max(0.5, Math.min(2.0, Number(parsedStudioEdits.speed || 1)));
+      if (videoDuration > 0 && Number.isFinite(sEnd) && sEnd > sStart) {
+        videoDuration = Math.max(1, (Math.min(videoDuration, sEnd) - sStart) / sSpeed);
+      }
+    } else if (trimMode && trimMode !== "full" && videoFile && fs.existsSync(videoFile.path)) {
       try {
         const totalDuration = videoDuration;
         console.log(`[TRIM] Total video duration: ${totalDuration}s, mode: ${trimMode}, requested duration: ${reqTrimDuration}s`);
@@ -1019,41 +1051,6 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       }
     }
 
-    // Normalize container/faststart/codec for universal mobile & browser streaming
-    const normRes = await normalizeLocalVideoFile(videoFile.path, {
-      originalName: videoFile.originalname || "video.mp4",
-      threads: 1,
-    });
-    if (!normRes.valid) {
-      if (fs.existsSync(videoFile.path)) {
-        try { fs.unlinkSync(videoFile.path); } catch {}
-      }
-      return res.status(422).json({ error: `Unplayable or corrupted video file (${normRes.reason || "invalid stream"})` });
-    }
-    const uploadSourcePath = normRes.path || videoFile.path;
-    normCleanupPath = normRes.cleanupOutput ? normRes.path : null;
-    if (normRes.probe?.duration > 0) {
-      videoDuration = normRes.probe.duration;
-    }
-
-    try {
-      const thumbPath = `${uploadSourcePath}.jpg`;
-      await extractThumbnailFromSource(uploadSourcePath, thumbPath, { threads: 1, timeoutMs: 25000 });
-
-      const thumbBuffer = fs.readFileSync(thumbPath);
-      await r2.send(new PutObjectCommand({
-        Bucket: process.env.R2_BUCKET_NAME,
-        Key: `thumbs/internal_${internalId}.jpg`,
-        Body: thumbBuffer,
-        ContentType: "image/jpeg",
-        CacheControl: "public, max-age=31536000, immutable",
-      }));
-      fs.unlinkSync(thumbPath); 
-      console.log(`🖼️ R2 Thumbnail successfully generated: thumbs/internal_${internalId}.jpg`);
-    } catch (ffmpegErr) {
-      console.error("⚠️ FFmpeg thumbnail extraction failed:", ffmpegErr.message);
-    }
-
     let cleanCaption = caption ? sanitizeAiCaption(String(caption).trim()) : "";
     if (!cleanCaption || isAiRefusal(cleanCaption)) {
       console.warn(`[UPLOAD-PREMIUM] ⚠️ AI refusal or empty caption detected: '${cleanCaption}'. Replacing with fallback.`);
@@ -1072,31 +1069,109 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       }
     }
 
-    const useR2 = !upload_target || upload_target === "r2";
-    if (useR2) {
-      const uploadStat = fs.statSync(uploadSourcePath);
-      const fileStream = fs.createReadStream(uploadSourcePath);
-      const extension = (normRes.transformed || (trimMode && trimMode !== "full"))
-        ? "mp4"
-        : (videoFile.originalname?.split('.').pop() || "mp4");
-      const r2Key = `${safeCategory}/${internalId}.${extension}`; 
-      
-      await r2.send(new PutObjectCommand({
-        Bucket: process.env.R2_BUCKET_NAME,
-        Key: r2Key,
-        Body: fileStream,
-        ContentLength: uploadStat.size,
-        ContentType: normRes.transformed ? "video/mp4" : (videoFile.mimetype || "video/mp4"),
-        CacheControl: "public, max-age=31536000, immutable",
-      }));
-      
-      savedCloudflareId = `r2:${r2Key}`;
+    if (useEngineStudioRender) {
+      const r2Key = `${safeCategory}/${internalId}.mp4`;
+      const srcExt = path.extname(videoFile.originalname || "").replace(".", "").toLowerCase() || "mp4";
+      const tmpSrcKey = `tmp/admin_src_${internalId}.${srcExt}`;
+      const tmpOvKey = overlayFile ? `tmp/admin_ov_${internalId}.png` : null;
+      const thumbKey = `thumbs/internal_${internalId}.jpg`;
+      try {
+        const srcStat = fs.statSync(videoFile.path);
+        await r2.send(new PutObjectCommand({
+          Bucket: process.env.R2_BUCKET_NAME,
+          Key: tmpSrcKey,
+          Body: fs.createReadStream(videoFile.path),
+          ContentLength: srcStat.size,
+          ContentType: videoFile.mimetype || "video/mp4",
+          CacheControl: "private, max-age=3600",
+        }));
+        if (overlayFile && fs.existsSync(overlayFile.path)) {
+          const ovBuf = fs.readFileSync(overlayFile.path);
+          await r2.send(new PutObjectCommand({
+            Bucket: process.env.R2_BUCKET_NAME,
+            Key: tmpOvKey,
+            Body: ovBuf,
+            ContentType: "image/png",
+            CacheControl: "private, max-age=3600",
+          }));
+        }
+        const renderResult = await callEngineStudioRender({
+          sourceR2Key: tmpSrcKey,
+          outputR2Key: r2Key,
+          thumbR2Key: thumbKey,
+          overlayR2Key: tmpOvKey,
+          sourceKind: "video",
+          edits: parsedStudioEdits || {}
+        });
+        if (Number(renderResult?.duration) > 0) {
+          videoDuration = Number(renderResult.duration);
+        }
+        savedCloudflareId = `r2:${r2Key}`;
+      } finally {
+        deleteR2ObjectByUrlOrKey(tmpSrcKey).catch(() => {});
+        if (tmpOvKey) deleteR2ObjectByUrlOrKey(tmpOvKey).catch(() => {});
+      }
     } else {
-      const cfResult = await uploadDirectToStream(uploadSourcePath, {
-        caption: cleanCaption,
-        category: safeCategory
+      // Normalize container/faststart/codec for universal mobile & browser streaming
+      const normRes = await normalizeLocalVideoFile(videoFile.path, {
+        originalName: videoFile.originalname || "video.mp4",
+        threads: 1,
       });
-      savedCloudflareId = cfResult.uid;
+      if (!normRes.valid) {
+        if (fs.existsSync(videoFile.path)) {
+          try { fs.unlinkSync(videoFile.path); } catch {}
+        }
+        return res.status(422).json({ error: `Unplayable or corrupted video file (${normRes.reason || "invalid stream"})` });
+      }
+      const uploadSourcePath = normRes.path || videoFile.path;
+      normCleanupPath = normRes.cleanupOutput ? normRes.path : null;
+      if (normRes.probe?.duration > 0) {
+        videoDuration = normRes.probe.duration;
+      }
+
+      try {
+        const thumbPath = `${uploadSourcePath}.jpg`;
+        await extractThumbnailFromSource(uploadSourcePath, thumbPath, { threads: 1, timeoutMs: 25000 });
+
+        const thumbBuffer = fs.readFileSync(thumbPath);
+        await r2.send(new PutObjectCommand({
+          Bucket: process.env.R2_BUCKET_NAME,
+          Key: `thumbs/internal_${internalId}.jpg`,
+          Body: thumbBuffer,
+          ContentType: "image/jpeg",
+          CacheControl: "public, max-age=31536000, immutable",
+        }));
+        fs.unlinkSync(thumbPath); 
+        console.log(`🖼️ R2 Thumbnail successfully generated: thumbs/internal_${internalId}.jpg`);
+      } catch (ffmpegErr) {
+        console.error("⚠️ FFmpeg thumbnail extraction failed:", ffmpegErr.message);
+      }
+
+      if (useR2) {
+        const uploadStat = fs.statSync(uploadSourcePath);
+        const fileStream = fs.createReadStream(uploadSourcePath);
+        const extension = (normRes.transformed || (trimMode && trimMode !== "full"))
+          ? "mp4"
+          : (videoFile.originalname?.split('.').pop() || "mp4");
+        const r2Key = `${safeCategory}/${internalId}.${extension}`; 
+        
+        await r2.send(new PutObjectCommand({
+          Bucket: process.env.R2_BUCKET_NAME,
+          Key: r2Key,
+          Body: fileStream,
+          ContentLength: uploadStat.size,
+          ContentType: normRes.transformed ? "video/mp4" : (videoFile.mimetype || "video/mp4"),
+          CacheControl: "public, max-age=31536000, immutable",
+        }));
+        
+        savedCloudflareId = `r2:${r2Key}`;
+      } else {
+        const cfResult = await uploadDirectToStream(uploadSourcePath, {
+          caption: cleanCaption,
+          category: safeCategory
+        });
+        savedCloudflareId = cfResult.uid;
+      }
     }
 
     const roundedDuration = videoDuration > 0 ? Math.round(videoDuration * 10) / 10 : null;
@@ -1117,8 +1192,11 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
       ]
     );
 
-    if (fs.existsSync(videoFile.path)) {
+    if (videoFile && fs.existsSync(videoFile.path)) {
       try { fs.unlinkSync(videoFile.path); } catch {}
+    }
+    if (overlayFile && fs.existsSync(overlayFile.path)) {
+      try { fs.unlinkSync(overlayFile.path); } catch {}
     }
     if (normCleanupPath && fs.existsSync(normCleanupPath)) {
       try { fs.unlinkSync(normCleanupPath); } catch {}
@@ -1143,8 +1221,11 @@ app.post("/api/admin/upload-premium", upload.single("video"), async (req, res) =
     });
   } catch (err) {
     console.error("Admin Upload Error:", err.message);
-    if (req.file && fs.existsSync(req.file.path)) {
-      try { fs.unlinkSync(req.file.path); } catch {}
+    if (videoFile && fs.existsSync(videoFile.path)) {
+      try { fs.unlinkSync(videoFile.path); } catch {}
+    }
+    if (overlayFile && fs.existsSync(overlayFile.path)) {
+      try { fs.unlinkSync(overlayFile.path); } catch {}
     }
     if (normCleanupPath && fs.existsSync(normCleanupPath)) {
       try { fs.unlinkSync(normCleanupPath); } catch {}

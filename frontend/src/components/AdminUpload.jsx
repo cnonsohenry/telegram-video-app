@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { 
   ArrowLeft, Upload, CheckCircle, AlertCircle, Loader2, Video, 
   FileVideo, Twitter, Link, X, Send, Instagram, Scissors, Play, Pause, Clock,
-  ChevronDown, Check, Plus, Search, Sparkles, Bot, Zap, HardDrive, Droplets
+  ChevronDown, Check, Plus, Search, Sparkles, Bot, Zap, HardDrive, Droplets, Bookmark, RefreshCw
 } from "lucide-react";
 
 // 🟢 IMPORT YOUR CENTRAL CONFIG & UTILITIES
@@ -10,6 +10,22 @@ import { APP_CONFIG } from "../config";
 import { showToast } from "../utils/toast";
 import { safePlay } from "../utils/mediaFallback";
 import { CF, cfStyles, cfSegmentBtnStyle } from "./adminTheme";
+import MediaStudioEditor from "./MediaStudioEditor";
+import StudioDraftsSheet from "./StudioDraftsSheet";
+import {
+  createDefaultStudioState,
+  hasActiveStudioEdits,
+  hasStaticOverlayLayers,
+  serializeStudioEditsForServer,
+  renderOverlaysToPngBlob,
+  getOverlayDimensionsForMedia
+} from "../utils/mediaStudioCanvas";
+import {
+  saveStudioDraft,
+  listStudioDrafts,
+  getStudioDraft,
+  deleteStudioDraft
+} from "../utils/studioDrafts";
 
 // Preset Creators & Channels aligned with forwarder tasks
 const PRESET_CREATORS = [
@@ -472,9 +488,21 @@ export default function AdminUpload({ onClose }) {
   const [trimDuration, setTrimDuration] = useState(30); // in seconds
   const [customDuration, setCustomDuration] = useState("");
   const [videoDuration, setVideoDuration] = useState(0);
+  const [videoDims, setVideoDims] = useState({ width: 1080, height: 1920 });
   const [previewUrl, setPreviewUrl] = useState(null);
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const previewVideoRef = useRef(null);
+
+  // Media Studio & Drafts Vault for Local Uploads
+  const [studioState, setStudioState] = useState(() => createDefaultStudioState());
+  const [draftsList, setDraftsList] = useState([]);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+
+  useEffect(() => {
+    listStudioDrafts("admin").then((rows) => setDraftsList(rows)).catch(() => {});
+  }, []);
 
   // Twitter State
   const [twitterUrl, setTwitterUrl] = useState("");
@@ -601,7 +629,67 @@ export default function AdminUpload({ onClose }) {
       setPreviewUrl(newUrl);
       setIsPlayingPreview(false);
       setVideoDuration(0);
+      setStudioState(createDefaultStudioState());
+      setActiveDraftId(null);
+      setShowDrafts(false);
     }
+  };
+
+  const handleSaveAdminDraft = async (capturedThumbBlob = null) => {
+    if (!file || savingDraft) return;
+    setSavingDraft(true);
+    try {
+      const savedId = await saveStudioDraft({
+        id: activeDraftId,
+        kind: "admin",
+        file,
+        mediaType: "video",
+        studioState,
+        caption,
+        extraMeta: { category, creatorUsername, creatorDisplayName, uploaderId },
+        thumbBlob: capturedThumbBlob || null
+      });
+      setActiveDraftId(savedId);
+      const updated = await listStudioDrafts("admin");
+      setDraftsList(updated);
+      showToast("Admin draft saved!", "success");
+    } catch (err) {
+      showToast(err?.message || "Could not save draft.", "error");
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleLoadAdminDraft = async (draftId) => {
+    try {
+      const draft = await getStudioDraft(draftId);
+      if (!draft?.file) {
+        showToast("Draft media unavailable.", "error");
+        return;
+      }
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      const newUrl = URL.createObjectURL(draft.file);
+      setFile(draft.file);
+      setPreviewUrl(newUrl);
+      setStudioState(draft.studioState || createDefaultStudioState());
+      setVideoDuration(Number(draft.studioState?.sourceDuration || 0));
+      setCaption(draft.caption || "");
+      if (draft.extraMeta?.category) setCategory(draft.extraMeta.category);
+      setActiveDraftId(draft.id);
+      setShowDrafts(false);
+      setUploadMode("local");
+      showToast("Admin draft restored!", "success");
+    } catch {
+      showToast("Failed to load draft.", "error");
+    }
+  };
+
+  const handleDeleteAdminDraft = async (draftId) => {
+    await deleteStudioDraft(draftId);
+    if (activeDraftId === draftId) setActiveDraftId(null);
+    const updated = await listStudioDrafts("admin");
+    setDraftsList(updated);
+    showToast("Draft deleted.", "info");
   };
 
   // Helper to compute slice start, end, and duration
@@ -745,6 +833,28 @@ export default function AdminUpload({ onClose }) {
     formData.append("upload_target", uploadTarget); 
     formData.append("apply_watermark", applyWatermark); 
 
+    const activeStudioEdits = hasActiveStudioEdits(studioState, { mediaType: "video" });
+    if (activeStudioEdits && uploadTarget === "r2") {
+      const serialized = serializeStudioEditsForServer(studioState);
+      formData.append("studio_edits", JSON.stringify(serialized));
+      if (hasStaticOverlayLayers(studioState)) {
+        const ovDims = getOverlayDimensionsForMedia({
+          naturalWidth: videoDims.width || 1080,
+          naturalHeight: videoDims.height || 1920,
+          studioState
+        });
+        const ovBlob = await renderOverlaysToPngBlob({
+          width: ovDims.width,
+          height: ovDims.height,
+          textLayers: studioState.textLayers || [],
+          stickers: studioState.stickers || []
+        });
+        if (ovBlob) {
+          formData.append("overlay", ovBlob, "overlay.png");
+        }
+      }
+    }
+
     // 🟢 Video Trimming Parameters (Beginning, Center, Ending)
     formData.append("trim_mode", trimMode);
     if (trimMode !== "full") {
@@ -766,6 +876,12 @@ export default function AdminUpload({ onClose }) {
       if (res.ok && data.success) {
         setStatus("success");
         showToast("Video uploaded successfully!", "success");
+        if (activeDraftId) {
+          deleteStudioDraft(activeDraftId)
+            .then(() => listStudioDrafts("admin").then((rows) => setDraftsList(rows)))
+            .catch(() => {});
+          setActiveDraftId(null);
+        }
         autoShareToTelegram(data, caption);
         setTimeout(() => {
           setStatus("idle");
@@ -773,6 +889,7 @@ export default function AdminUpload({ onClose }) {
           setFile(null);
           setTrimMode("full");
           setVideoDuration(0);
+          setStudioState(createDefaultStudioState());
           if (previewUrl) {
             URL.revokeObjectURL(previewUrl);
             setPreviewUrl(null);
@@ -1130,11 +1247,47 @@ export default function AdminUpload({ onClose }) {
           <span style={topNavTitleStyle}>Upload Studio</span>
         </div>
 
-        <div style={{ width: "48px" }} />
+        <button
+          type="button"
+          onClick={() => setShowDrafts((v) => !v)}
+          style={{
+            backgroundColor: showDrafts ? CF.bgElevated : CF.bgSurface,
+            color: CF.textPrimary,
+            border: `1px solid ${CF.borderStrong}`,
+            borderRadius: "9999px",
+            padding: "6px 12px",
+            fontSize: "12px",
+            fontWeight: "600",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "5px"
+          }}
+        >
+          <Bookmark size={13} color={draftsList.length > 0 ? "#f43f5e" : CF.textMuted} />
+          <span>Drafts{draftsList.length > 0 ? ` (${draftsList.length})` : ""}</span>
+        </button>
       </div>
 
       <div style={scrollAreaStyle}>
-        <div style={innerContentStyle}>
+        <div
+          style={{
+            ...innerContentStyle,
+            maxWidth: uploadMode === "local" && previewUrl ? "920px" : "560px",
+            transition: "max-width 0.22s ease"
+          }}
+        >
+          {showDrafts && (
+            <div style={{ marginBottom: "16px" }}>
+              <StudioDraftsSheet
+                title="Admin Upload Drafts"
+                drafts={draftsList}
+                onSelectDraft={handleLoadAdminDraft}
+                onDeleteDraft={handleDeleteAdminDraft}
+                onClose={() => setShowDrafts(false)}
+              />
+            </div>
+          )}
           {/* 5-Way Upload Mode Switcher */}
           <div style={tabsContainerStyle}>
             {[
@@ -1602,16 +1755,76 @@ export default function AdminUpload({ onClose }) {
               <input type="file" accept="video/*" onChange={handleFileChange} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
               {file ? (
                 <div style={{ textAlign: "center", color: CF.accent }}>
-                  <FileVideo size={28} style={{ marginBottom: "6px" }} />
+                  <FileVideo size={26} style={{ marginBottom: "5px" }} />
                   <div style={{ fontSize: "13px", fontWeight: "600", fontFamily: CF.mono }}>{file.name}</div>
+                  <div style={{ fontSize: "11px", color: CF.textMuted, marginTop: "3px" }}>
+                    Click or drop to swap video file
+                  </div>
                 </div>
               ) : (
                 <div style={{ textAlign: "center", color: CF.textMuted }}>
                   <Upload size={28} style={{ marginBottom: "6px" }} />
-                  <div style={{ fontSize: "13px" }}>Select or drop video file</div>
+                  <div style={{ fontSize: "13px" }}>Select or drop video file to open Media Studio</div>
                 </div>
               )}
             </div>
+
+            {file && previewUrl && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px", color: CF.textSecondary }}>
+                  <span style={{ fontWeight: 700, color: CF.textPrimary }}>
+                    ✨ Interactive Media Studio (Preview · Edit · Audio · Text · Captions · Stickers · Save)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (previewUrl) URL.revokeObjectURL(previewUrl);
+                      setFile(null);
+                      setPreviewUrl(null);
+                      setStudioState(createDefaultStudioState());
+                      setActiveDraftId(null);
+                    }}
+                    style={{
+                      background: "transparent",
+                      border: `1px solid ${CF.borderStrong}`,
+                      borderRadius: "999px",
+                      padding: "4px 10px",
+                      color: CF.textSecondary,
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    <RefreshCw size={11} /> Clear Video
+                  </button>
+                </div>
+
+                <MediaStudioEditor
+                  file={file}
+                  previewUrl={previewUrl}
+                  mediaType="video"
+                  mode="admin"
+                  studioState={studioState}
+                  onChange={setStudioState}
+                  caption={caption}
+                  onCaptionChange={setCaption}
+                  onSaveDraft={handleSaveAdminDraft}
+                  savingDraft={savingDraft}
+                  onDurationReady={(dur, dims) => {
+                    if (dur > 0) setVideoDuration(dur);
+                    if (dims?.width && dims?.height) setVideoDims(dims);
+                  }}
+                  creatorUsername={creatorUsername || "naijaxxx"}
+                  isVip={category === "premium"}
+                  category={category}
+                  maxDuration={3600}
+                  showToast={showToast}
+                />
+              </div>
+            )}
 
             <button
               type="submit" disabled={status === "uploading"}

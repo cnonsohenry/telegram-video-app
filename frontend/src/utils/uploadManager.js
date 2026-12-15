@@ -218,6 +218,8 @@ export async function startPostUpload({
   duration = 0,
   user = null,
   targetUserId = null,
+  studioEdits = null,
+  overlayBlob = null,
   onSuccess = null,
   existingJobId = null,
 }) {
@@ -247,6 +249,7 @@ export async function startPostUpload({
     }
   }
 
+  const hasStudioEdits = Boolean(studioEdits || overlayBlob);
   const presignedRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/presigned-url`, {
     method: "POST",
     headers: {
@@ -258,6 +261,8 @@ export async function startPostUpload({
       filetype: file.type || "video/mp4",
       fileSize: file.size,
       ...(resolvedThumbBlob?.size ? { thumbSize: resolvedThumbBlob.size } : {}),
+      ...(overlayBlob?.size ? { has_overlay: true, overlaySize: overlayBlob.size } : {}),
+      ...(hasStudioEdits ? { has_studio_edits: true } : {}),
       category: isVip ? "premium" : "community",
       is_premium: isVip,
       ...(targetUserId ? { target_user_id: targetUserId } : {}),
@@ -278,11 +283,15 @@ export async function startPostUpload({
   const {
     videoUploadUrl,
     thumbUploadUrl,
+    overlayUploadUrl,
     internalId,
     safeCategory,
     r2Key,
+    sourceKey,
     thumbKey,
+    overlayKey,
     mimeType,
+    sourceMimeType,
   } = preData;
 
   const jobId = existingJobId || `up_${++jobSeq}_${Date.now()}`;
@@ -329,6 +338,8 @@ export async function startPostUpload({
       duration,
       user,
       targetUserId,
+      studioEdits,
+      overlayBlob,
       onSuccess,
     },
   });
@@ -364,34 +375,49 @@ export async function startPostUpload({
         }
       })();
 
+      const overlayUploadPromise = (async () => {
+        if (overlayBlob && overlayUploadUrl) {
+          const ovRes = await fetch(overlayUploadUrl, {
+            method: "PUT",
+            headers: { "Content-Type": "image/png" },
+            body: overlayBlob,
+          });
+          if (!ovRes.ok) {
+            throw new Error("Could not upload studio text & sticker overlay.");
+          }
+        }
+      })();
+
       await runWithTransientRetry(
         () =>
           uploadFileViaXhr({
             url: videoUploadUrl,
             file,
-            contentType: mimeType || file.type || "video/mp4",
+            contentType: sourceMimeType || mimeType || file.type || "video/mp4",
             jobId,
-            maxPct: 90,
+            maxPct: 88,
             onProgress: (p) => {
               updateJob(jobId, {
                 ...p,
-                status: p.progress >= 88 ? "processing" : "uploading",
-                statusText: p.progress >= 88 ? "Finishing transfer…" : "Uploading video…",
+                status: p.progress >= 86 ? "processing" : "uploading",
+                statusText: p.progress >= 86
+                  ? (hasStudioEdits ? "Preparing studio render…" : "Finishing transfer…")
+                  : "Uploading video…",
               });
             },
           }),
         { jobId, maxRetries: 2 }
       );
 
-      await thumbUploadPromise;
+      await Promise.all([thumbUploadPromise, overlayUploadPromise]);
 
       const rt = jobRuntime.get(jobId);
       if (!rt || rt.aborted) return;
 
       updateJob(jobId, {
         status: "processing",
-        progress: 94,
-        statusText: "Verifying & publishing…",
+        progress: 93,
+        statusText: hasStudioEdits ? "Applying studio edits…" : "Verifying & publishing…",
       });
 
       const completeRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/complete-upload`, {
@@ -408,6 +434,9 @@ export async function startPostUpload({
           caption: caption.trim(),
           r2Key,
           thumbKey,
+          ...(sourceKey ? { sourceKey } : {}),
+          ...(overlayKey ? { overlayKey } : {}),
+          ...(studioEdits ? { studio_edits: studioEdits } : {}),
           ...(targetUserId ? { target_user_id: targetUserId } : {}),
         }),
       });
@@ -501,6 +530,9 @@ export async function startStoryUpload({
   newHighlightTitle = "",
   user = null,
   targetUserId = null,
+  studioEdits = null,
+  overlayBlob = null,
+  renderPhotoToVideo = false,
   onSuccess = null,
   existingJobId = null,
 }) {
@@ -530,6 +562,7 @@ export async function startStoryUpload({
     }
   }
 
+  const hasStudioEdits = Boolean(studioEdits || overlayBlob || renderPhotoToVideo);
   const preRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories/presigned-url`, {
     method: "POST",
     headers: {
@@ -541,6 +574,9 @@ export async function startStoryUpload({
       filetype: file.type || (mediaType === "image" ? "image/jpeg" : "video/mp4"),
       fileSize: file.size,
       ...(resolvedThumbBlob?.size ? { thumbSize: resolvedThumbBlob.size } : {}),
+      ...(overlayBlob?.size ? { has_overlay: true, overlaySize: overlayBlob.size } : {}),
+      ...(hasStudioEdits ? { has_studio_edits: true } : {}),
+      ...(renderPhotoToVideo ? { render_photo_to_video: true } : {}),
       media_type: mediaType,
       ...(targetUserId ? { target_user_id: targetUserId } : {}),
     }),
@@ -557,7 +593,20 @@ export async function startStoryUpload({
     throw err;
   }
 
-  const { internalId, r2Key, thumbKey, mediaUploadUrl, thumbUploadUrl, mimeType } = preData;
+  const {
+    internalId,
+    r2Key,
+    sourceKey,
+    thumbKey,
+    overlayKey,
+    mediaUploadUrl,
+    thumbUploadUrl,
+    overlayUploadUrl,
+    mimeType,
+    sourceMimeType,
+    mediaType: finalStoryMediaType,
+  } = preData;
+  const resolvedFinalMediaType = finalStoryMediaType || (renderPhotoToVideo ? "video" : mediaType);
   const jobId = existingJobId || `st_${++jobSeq}_${Date.now()}`;
   const thumbPreviewUrl =
     mediaType === "image"
@@ -611,6 +660,9 @@ export async function startStoryUpload({
       newHighlightTitle,
       user,
       targetUserId,
+      studioEdits,
+      overlayBlob,
+      renderPhotoToVideo,
       onSuccess,
     },
   });
@@ -639,34 +691,49 @@ export async function startStoryUpload({
         }
       })();
 
+      const overlayUploadPromise = (async () => {
+        if (overlayBlob && overlayUploadUrl) {
+          const ovRes = await fetch(overlayUploadUrl, {
+            method: "PUT",
+            headers: { "Content-Type": "image/png" },
+            body: overlayBlob,
+          });
+          if (!ovRes.ok) {
+            throw new Error("Could not upload studio text & sticker overlay.");
+          }
+        }
+      })();
+
       await runWithTransientRetry(
         () =>
           uploadFileViaXhr({
             url: mediaUploadUrl,
             file,
-            contentType: mimeType || file.type || "application/octet-stream",
+            contentType: sourceMimeType || mimeType || file.type || "application/octet-stream",
             jobId,
-            maxPct: 90,
+            maxPct: 88,
             onProgress: (p) => {
               updateJob(jobId, {
                 ...p,
-                status: p.progress >= 88 ? "processing" : "uploading",
-                statusText: p.progress >= 88 ? "Finishing story…" : "Sharing story…",
+                status: p.progress >= 86 ? "processing" : "uploading",
+                statusText: p.progress >= 86
+                  ? (hasStudioEdits ? "Rendering story studio…" : "Finishing story…")
+                  : "Sharing story…",
               });
             },
           }),
         { jobId, maxRetries: 2 }
       );
 
-      await thumbUploadPromise;
+      await Promise.all([thumbUploadPromise, overlayUploadPromise]);
 
       const rt = jobRuntime.get(jobId);
       if (!rt || rt.aborted) return;
 
       updateJob(jobId, {
         status: "processing",
-        progress: 94,
-        statusText: "Verifying story…",
+        progress: 93,
+        statusText: hasStudioEdits ? "Applying studio edits…" : "Verifying story…",
       });
 
       const completeRes = await fetch(`${APP_CONFIG.apiUrl}/api/creator/stories`, {
@@ -679,7 +746,11 @@ export async function startStoryUpload({
           internalId,
           r2Key,
           thumbKey,
-          media_type: mediaType,
+          ...(sourceKey ? { sourceKey } : {}),
+          ...(overlayKey ? { overlayKey } : {}),
+          ...(renderPhotoToVideo ? { source_kind: "image" } : {}),
+          ...(studioEdits ? { studio_edits: studioEdits } : {}),
+          media_type: resolvedFinalMediaType,
           duration,
           sound_title: soundTitle.trim(),
           caption: caption.trim(),

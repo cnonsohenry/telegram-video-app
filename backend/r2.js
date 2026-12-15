@@ -567,26 +567,36 @@ export async function generatePresignedUploadUrls(
   category = "community",
   originalName = "video.mp4",
   isPremium = false,
-  { fileSize = null, thumbSize = null, expiresInSeconds = 900 } = {}
+  {
+    fileSize = null,
+    thumbSize = null,
+    overlaySize = null,
+    includeOverlay = false,
+    hasStudioEdits = false,
+    expiresInSeconds = 900
+  } = {}
 ) {
   const safeCategory = isPremium ? "premium" : (category || "community").toLowerCase().trim();
-  const extension = path.extname(originalName).replace(".", "").toLowerCase() || "mp4";
-  if (!ALLOWED_VIDEO_EXTENSIONS.includes(extension)) {
-    throw new Error(`Unsupported video format: .${extension}. Allowed formats: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`);
+  const sourceExt = path.extname(originalName).replace(".", "").toLowerCase() || "mp4";
+  if (!ALLOWED_VIDEO_EXTENSIONS.includes(sourceExt)) {
+    throw new Error(`Unsupported video format: .${sourceExt}. Allowed formats: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`);
   }
 
   const internalId = `${safeCategory}_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
-  const r2Key = `${safeCategory}/${internalId}.${extension}`;
+  const finalExt = hasStudioEdits ? "mp4" : sourceExt;
+  const r2Key = `${safeCategory}/${internalId}.${finalExt}`;
   const thumbKey = `thumbs/internal_${internalId}.jpg`;
-  const mimeType = getMimeType(extension);
+  const sourceMimeType = getMimeType(sourceExt);
+  const finalMimeType = hasStudioEdits ? "video/mp4" : sourceMimeType;
   const ttlSec = Math.max(300, Math.min(1800, Number(expiresInSeconds) || 900));
 
-  // Video presigned PUT URL — cryptographically locks exact ContentLength when provided so R2 rejects oversized uploads
+  // When studio edits are active, upload raw source to tmp/studio_src_* so FFmpeg renders cleanly into final .mp4 r2Key
+  const uploadTargetKey = hasStudioEdits ? `tmp/studio_src_${internalId}.${sourceExt}` : r2Key;
   const videoPutParams = {
     Bucket: R2_BUCKET_NAME,
-    Key: r2Key,
-    ContentType: mimeType,
-    CacheControl: "public, max-age=31536000, immutable"
+    Key: uploadTargetKey,
+    ContentType: sourceMimeType,
+    CacheControl: hasStudioEdits ? "private, max-age=3600" : "public, max-age=31536000, immutable"
   };
   if (Number.isInteger(fileSize) && fileSize > 0) {
     videoPutParams.ContentLength = fileSize;
@@ -607,14 +617,34 @@ export async function generatePresignedUploadUrls(
   const thumbCommand = new PutObjectCommand(thumbPutParams);
   const thumbUploadUrl = await signR2Url(thumbCommand, ttlSec);
 
+  let overlayKey = null;
+  let overlayUploadUrl = null;
+  if (includeOverlay) {
+    overlayKey = `tmp/studio_ov_${internalId}.png`;
+    const overlayPutParams = {
+      Bucket: R2_BUCKET_NAME,
+      Key: overlayKey,
+      ContentType: "image/png",
+      CacheControl: "private, max-age=3600"
+    };
+    if (Number.isInteger(overlaySize) && overlaySize > 0) {
+      overlayPutParams.ContentLength = overlaySize;
+    }
+    overlayUploadUrl = await signR2Url(new PutObjectCommand(overlayPutParams), ttlSec);
+  }
+
   return {
     internalId,
     safeCategory,
     r2Key,
+    sourceKey: hasStudioEdits ? uploadTargetKey : null,
     thumbKey,
+    overlayKey,
     videoUploadUrl,
     thumbUploadUrl,
-    mimeType,
+    overlayUploadUrl,
+    mimeType: finalMimeType,
+    sourceMimeType,
     expiresIn: ttlSec,
     expiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
     staticUrl: `${R2_PUBLIC_DOMAIN}/${r2Key}`,
@@ -633,37 +663,46 @@ export async function generateStoryPresignedUploadUrls({
   mimeType: requestedMime = "",
   fileSize = null,
   thumbSize = null,
+  overlaySize = null,
+  includeOverlay = false,
+  hasStudioEdits = false,
+  renderPhotoToVideo = false,
   expiresInSeconds = 900
 } = {}) {
   const safeUsername = String(username || "creator").trim().toLowerCase().replace(/[^a-z0-9_]/g, "") || "creator";
-  const normalizedMediaType = mediaType === "image" ? "image" : "video";
-  const extension = path.extname(originalName || "").replace(".", "").toLowerCase()
-    || (normalizedMediaType === "image" ? "jpg" : "mp4");
+  const sourceIsImage = mediaType === "image" || renderPhotoToVideo;
+  const finalMediaType = renderPhotoToVideo ? "video" : (mediaType === "image" ? "image" : "video");
+  const sourceExt = path.extname(originalName || "").replace(".", "").toLowerCase()
+    || (sourceIsImage ? "jpg" : "mp4");
 
-  if (normalizedMediaType === "image") {
-    if (!ALLOWED_IMAGE_EXTENSIONS.includes(extension)) {
-      throw new Error(`Unsupported story image format: .${extension}. Allowed: ${ALLOWED_IMAGE_EXTENSIONS.join(", ")}`);
+  if (sourceIsImage) {
+    if (!ALLOWED_IMAGE_EXTENSIONS.includes(sourceExt)) {
+      throw new Error(`Unsupported story image format: .${sourceExt}. Allowed: ${ALLOWED_IMAGE_EXTENSIONS.join(", ")}`);
     }
   } else {
-    if (!ALLOWED_VIDEO_EXTENSIONS.includes(extension)) {
-      throw new Error(`Unsupported story video format: .${extension}. Allowed: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`);
+    if (!ALLOWED_VIDEO_EXTENSIONS.includes(sourceExt)) {
+      throw new Error(`Unsupported story video format: .${sourceExt}. Allowed: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`);
     }
   }
 
   const internalId = `story_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
-  const r2Key = `stories/${safeUsername}/${internalId}.${extension}`;
-  const resolvedMime = normalizedMediaType === "image"
+  const needsStudioStaging = Boolean(renderPhotoToVideo || (finalMediaType === "video" && hasStudioEdits));
+  const finalExt = needsStudioStaging ? "mp4" : sourceExt;
+  const r2Key = `stories/${safeUsername}/${internalId}.${finalExt}`;
+  const sourceMime = sourceIsImage
     ? (requestedMime && ["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(requestedMime.toLowerCase())
         ? (requestedMime.toLowerCase() === "image/jpg" ? "image/jpeg" : requestedMime.toLowerCase())
-        : getMimeType(extension))
-    : getMimeType(extension);
+        : getMimeType(sourceExt))
+    : getMimeType(sourceExt);
+  const resolvedMime = needsStudioStaging ? "video/mp4" : sourceMime;
   const ttlSec = Math.max(300, Math.min(1800, Number(expiresInSeconds) || 900));
 
+  const uploadTargetKey = needsStudioStaging ? `tmp/studio_src_${internalId}.${sourceExt}` : r2Key;
   const mediaPutParams = {
     Bucket: R2_BUCKET_NAME,
-    Key: r2Key,
-    ContentType: resolvedMime,
-    CacheControl: "public, max-age=31536000, immutable"
+    Key: uploadTargetKey,
+    ContentType: sourceMime,
+    CacheControl: needsStudioStaging ? "private, max-age=3600" : "public, max-age=31536000, immutable"
   };
   if (Number.isInteger(fileSize) && fileSize > 0) {
     mediaPutParams.ContentLength = fileSize;
@@ -673,7 +712,7 @@ export async function generateStoryPresignedUploadUrls({
 
   let thumbKey = null;
   let thumbUploadUrl = null;
-  if (normalizedMediaType === "video") {
+  if (finalMediaType === "video") {
     thumbKey = `thumbs/story_${internalId}.jpg`;
     const thumbPutParams = {
       Bucket: R2_BUCKET_NAME,
@@ -688,15 +727,35 @@ export async function generateStoryPresignedUploadUrls({
     thumbUploadUrl = await signR2Url(thumbCommand, ttlSec);
   }
 
+  let overlayKey = null;
+  let overlayUploadUrl = null;
+  if (includeOverlay) {
+    overlayKey = `tmp/studio_ov_${internalId}.png`;
+    const overlayPutParams = {
+      Bucket: R2_BUCKET_NAME,
+      Key: overlayKey,
+      ContentType: "image/png",
+      CacheControl: "private, max-age=3600"
+    };
+    if (Number.isInteger(overlaySize) && overlaySize > 0) {
+      overlayPutParams.ContentLength = overlaySize;
+    }
+    overlayUploadUrl = await signR2Url(new PutObjectCommand(overlayPutParams), ttlSec);
+  }
+
   const staticUrl = `${R2_PUBLIC_DOMAIN}/${r2Key}`;
   return {
     internalId,
-    mediaType: normalizedMediaType,
+    mediaType: finalMediaType,
     r2Key,
+    sourceKey: needsStudioStaging ? uploadTargetKey : null,
     thumbKey,
+    overlayKey,
     mediaUploadUrl,
     thumbUploadUrl,
+    overlayUploadUrl,
     mimeType: resolvedMime,
+    sourceMimeType: sourceMime,
     expiresIn: ttlSec,
     expiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
     staticUrl,
