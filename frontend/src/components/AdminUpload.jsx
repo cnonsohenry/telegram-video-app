@@ -1276,15 +1276,16 @@ export default function AdminUpload({ onClose }) {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
-                  padding: "6px 12px",
+                  padding: "6px 13px",
                   borderRadius: "999px",
-                  background: "rgba(12,12,16,0.58)",
-                  backdropFilter: "blur(12px)",
-                  WebkitBackdropFilter: "blur(12px)",
-                  border: "1px solid rgba(255,255,255,0.16)",
+                  background: "rgba(15,16,20,0.42)",
+                  backdropFilter: "blur(16px)",
+                  WebkitBackdropFilter: "blur(16px)",
+                  border: "1px solid rgba(255,255,255,0.09)",
                   fontSize: "12px",
-                  fontWeight: 700,
-                  color: "#f4f4f5"
+                  fontWeight: 500,
+                  color: "var(--atelier-ivory, #f3f4f6)",
+                  boxShadow: "0 4px 16px rgba(0,0,0,0.2)"
                 }}
               >
                 <span>@{creatorUsername || "naijaxxx"} · {category.toUpperCase()}</span>
@@ -1294,23 +1295,25 @@ export default function AdminUpload({ onClose }) {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
                 <button
                   type="button"
+                  className="nhm-tactile"
                   onClick={() => setShowFullscreenStudio(false)}
                   style={{
                     flex: 1,
-                    padding: "11px 14px",
+                    padding: "11px 15px",
                     borderRadius: "999px",
-                    border: "1px solid rgba(255,255,255,0.18)",
-                    background: "rgba(18,18,22,0.72)",
-                    backdropFilter: "blur(14px)",
-                    WebkitBackdropFilter: "blur(14px)",
-                    color: "#f4f4f5",
+                    border: "1px solid rgba(255,255,255,0.09)",
+                    background: "rgba(15,16,20,0.46)",
+                    backdropFilter: "blur(16px)",
+                    WebkitBackdropFilter: "blur(16px)",
+                    color: "var(--atelier-ivory, #f3f4f6)",
                     fontSize: "13px",
-                    fontWeight: 600,
+                    fontWeight: 500,
                     cursor: "pointer",
                     textAlign: "left",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
-                    whiteSpace: "nowrap"
+                    whiteSpace: "nowrap",
+                    boxShadow: "0 4px 16px rgba(0,0,0,0.22)"
                   }}
                 >
                   {caption.trim() ? caption.trim() : "Done editing · Back to creator & category"}

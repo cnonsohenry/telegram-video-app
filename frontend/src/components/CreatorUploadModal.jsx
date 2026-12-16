@@ -696,24 +696,26 @@ export default function CreatorUploadModal({
           topCenterSlot={
             <button
               type="button"
+              className="nhm-tactile"
               onClick={() => setShowDetailsSheet(true)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                padding: "6px 12px",
+                padding: "6px 13px",
                 borderRadius: "999px",
-                background: isVip ? "rgba(225,29,72,0.28)" : "rgba(12,12,16,0.56)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                border: `1px solid ${isVip ? "rgba(244,63,94,0.55)" : "rgba(255,255,255,0.16)"}`,
-                color: isVip ? "#fecdd3" : "#f4f4f5",
+                background: isVip ? "rgba(225,29,72,0.22)" : "rgba(15,16,20,0.42)",
+                backdropFilter: "blur(16px)",
+                WebkitBackdropFilter: "blur(16px)",
+                border: `1px solid ${isVip ? "rgba(244,63,94,0.45)" : "rgba(255,255,255,0.09)"}`,
+                color: isVip ? "#fecdd3" : "var(--atelier-ivory, #f3f4f6)",
                 fontSize: "12px",
-                fontWeight: 700,
-                cursor: "pointer"
+                fontWeight: 500,
+                cursor: "pointer",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.2)"
               }}
             >
-              {isVip ? <Lock size={12} color="#fda4af" /> : <Globe size={12} color="#d4d4d8" />}
+              {isVip ? <Lock size={12} strokeWidth={1.8} color="#fda4af" /> : <Globe size={12} strokeWidth={1.8} color="#d4d4d8" />}
               <span>
                 {isAdminTargetMode && user?.username
                   ? `@${user.username} · ${isVip ? "VIP" : "Feed"}`
@@ -727,27 +729,29 @@ export default function CreatorUploadModal({
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
               <button
                 type="button"
+                className="nhm-tactile"
                 onClick={() => setShowDetailsSheet(true)}
                 style={{
                   flex: 1,
                   minWidth: 0,
-                  padding: "11px 14px",
+                  padding: "11px 15px",
                   borderRadius: "999px",
-                  border: "1px solid rgba(255,255,255,0.18)",
-                  background: "rgba(18,18,22,0.7)",
-                  backdropFilter: "blur(14px)",
-                  WebkitBackdropFilter: "blur(14px)",
-                  color: "#f4f4f5",
+                  border: "1px solid rgba(255,255,255,0.09)",
+                  background: "rgba(15,16,20,0.46)",
+                  backdropFilter: "blur(16px)",
+                  WebkitBackdropFilter: "blur(16px)",
+                  color: "var(--atelier-ivory, #f3f4f6)",
                   fontSize: "13px",
-                  fontWeight: 600,
+                  fontWeight: 500,
                   display: "flex",
                   alignItems: "center",
                   gap: "8px",
-                  cursor: "pointer"
+                  cursor: "pointer",
+                  boxShadow: "0 4px 16px rgba(0,0,0,0.22)"
                 }}
               >
-                <MessageSquareText size={15} color="#a1a1aa" style={{ flexShrink: 0 }} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left", color: caption.trim() ? "#fafafa" : "#a1a1aa" }}>
+                <MessageSquareText size={15} strokeWidth={1.8} color="#a1a1aa" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left", color: caption.trim() ? "#f3f4f6" : "#a1a1aa" }}>
                   {caption.trim() ? caption.trim() : "Write caption, cover & audience…"}
                 </span>
               </button>
@@ -764,13 +768,13 @@ export default function CreatorUploadModal({
                   background: "#e4e4e7",
                   color: "#09090b",
                   fontSize: "13.5px",
-                  fontWeight: 700,
+                  fontWeight: 600,
                   cursor: isPreparing ? "not-allowed" : "pointer",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "5px",
                   flexShrink: 0,
-                  boxShadow: "0 6px 20px rgba(0,0,0,0.4)"
+                  boxShadow: "0 6px 20px rgba(0,0,0,0.28)"
                 }}
               >
                 <span>Next</span>

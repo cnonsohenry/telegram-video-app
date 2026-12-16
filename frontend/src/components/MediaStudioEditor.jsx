@@ -34,7 +34,8 @@ import {
   Copy,
   Wand2,
   X,
-  RefreshCw,
+  ArrowLeft,
+  ChevronDown,
   Sliders
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
@@ -136,6 +137,7 @@ export default function MediaStudioEditor({
 }) {
   // Active Instagram-style sub-modal: null | "audio" | "text" | "stickers" | "captions" | "filters" | "edit" | "save"
   const [activeSheet, setActiveSheet] = useState(null);
+  const [railExpanded, setRailExpanded] = useState(false);
   const [filterSubMode, setFilterSubMode] = useState("presets"); // "presets" | "adjust"
   const [isPlaying, setIsPlaying] = useState(mediaType === "video");
   const [currentTime, setCurrentTime] = useState(0);
@@ -319,8 +321,25 @@ export default function MediaStudioEditor({
     setActiveSheet(null);
   }, [stopTrackCatalogPreview]);
 
+  // Desktop Escape key gently collapses sheet, rail, or exits studio
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (activeSheet) {
+        closeSheet();
+      } else if (railExpanded) {
+        setRailExpanded(false);
+      } else if (onClose) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeSheet, railExpanded, closeSheet, onClose]);
+
   const openSheet = useCallback((sheetId) => {
     stopTrackCatalogPreview();
+    setRailExpanded(false);
     setActiveSheet((prev) => (prev === sheetId ? null : sheetId));
   }, [stopTrackCatalogPreview]);
 
@@ -849,7 +868,7 @@ export default function MediaStudioEditor({
     (state.aspect && state.aspect !== "original") ||
     (isVideo && (Math.abs(Number(state.speed || 1) - 1) >= 0.04 || trimStart > 0.15 || (srcDur > 0 && trimEnd < srcDur - 0.2)));
 
-  // Vertical Top-Right Instagram Tool Rail items
+  // Vertical Top-Right Instagram Tool Rail items (first 5 icon-only by default, expand down for rest + left labels)
   const railTools = [
     { id: "audio", label: "Music", icon: Music, active: hasMusic || Boolean(state.audio?.muteOriginal) },
     { id: "text", label: "Text", icon: Type, active: (state.textLayers?.length || 0) > 0 },
@@ -859,6 +878,9 @@ export default function MediaStudioEditor({
     { id: "edit", label: "Edit", icon: Scissors, active: editActive },
     { id: "save", label: "Save", icon: Download, active: false }
   ];
+  const visibleRailTools = railExpanded ? railTools : railTools.slice(0, 5);
+  const hasCollapsedActiveTool = !railExpanded && railTools.slice(5).some((t) => t.active);
+  const handleBackToGallery = onReplaceMedia || onClose;
 
   const sheetTitleMap = {
     audio: { title: "Music & Audio", icon: Music },
@@ -876,7 +898,7 @@ export default function MediaStudioEditor({
         position: "relative",
         width: "100%",
         height: "100%",
-        backgroundColor: "#000000",
+        backgroundColor: "#09090b",
         overflow: "hidden",
         userSelect: "none",
         display: "flex",
@@ -886,6 +908,8 @@ export default function MediaStudioEditor({
       onClick={() => {
         if (activeSheet) {
           closeSheet();
+        } else if (railExpanded) {
+          setRailExpanded(false);
         } else {
           setSelectedOverlay(null);
         }
@@ -932,6 +956,10 @@ export default function MediaStudioEditor({
                 closeSheet();
                 return;
               }
+              if (railExpanded) {
+                setRailExpanded(false);
+                return;
+              }
               setSelectedOverlay(null);
               togglePlayPause();
             }}
@@ -955,6 +983,8 @@ export default function MediaStudioEditor({
               e.stopPropagation();
               if (activeSheet) {
                 closeSheet();
+              } else if (railExpanded) {
+                setRailExpanded(false);
               } else {
                 setSelectedOverlay(null);
                 if (hasMusic) togglePlayPause();
@@ -1227,7 +1257,7 @@ export default function MediaStudioEditor({
       </div>
 
       {/* ===================================================
-          2. TOP FLOATING GRADIENT HEADER
+          2. TOP FLOATING CALM HEADER (BACK TO GALLERY)
       =================================================== */}
       <div
         onClick={(e) => e.stopPropagation()}
@@ -1236,8 +1266,8 @@ export default function MediaStudioEditor({
           top: 0,
           left: 0,
           right: 0,
-          padding: "calc(10px + env(safe-area-inset-top)) 12px 22px 12px",
-          background: "linear-gradient(180deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.22) 65%, transparent 100%)",
+          padding: "calc(10px + env(safe-area-inset-top)) 14px 28px 12px",
+          background: "linear-gradient(180deg, rgba(9,9,11,0.56) 0%, rgba(9,9,11,0.16) 62%, transparent 100%)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -1246,54 +1276,50 @@ export default function MediaStudioEditor({
           pointerEvents: "none"
         }}
       >
-        {/* Left: Close (48x48 touch target) + Undo/Redo/Compare */}
+        {/* Left: Calm Back Arrow to Gallery (48x48 touch target) + Quiet Undo/Redo */}
         <div style={{ display: "flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}>
-          {onClose && (
+          {handleBackToGallery && (
             <button
               type="button"
-              onClick={onClose}
-              aria-label="Close studio"
+              className="nhm-tactile"
+              onClick={() => {
+                setRailExpanded(false);
+                handleBackToGallery();
+              }}
+              title={onReplaceMedia ? "Back to gallery" : "Back"}
+              aria-label={onReplaceMedia ? "Back to gallery" : "Back"}
               style={{
                 width: "48px",
                 height: "48px",
                 minWidth: "48px",
                 minHeight: "48px",
                 borderRadius: "999px",
-                border: "1px solid rgba(255,255,255,0.16)",
-                background: "rgba(12,12,16,0.58)",
-                backdropFilter: "blur(12px)",
-                WebkitBackdropFilter: "blur(12px)",
-                color: "#ffffff",
+                border: "1px solid rgba(255,255,255,0.09)",
+                background: "rgba(15,16,20,0.36)",
+                backdropFilter: "blur(14px)",
+                WebkitBackdropFilter: "blur(14px)",
+                color: "var(--atelier-ivory, #f3f4f6)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                cursor: "pointer"
+                cursor: "pointer",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.22)",
+                WebkitTapHighlightColor: "transparent",
+                transition: "background 0.2s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)"
               }}
             >
-              <X size={21} strokeWidth={2.2} />
-            </button>
-          )}
-
-          {onReplaceMedia && (
-            <button
-              type="button"
-              onClick={onReplaceMedia}
-              title="Swap media"
-              aria-label="Swap media"
-              style={topGlassIconBtnStyle(false)}
-            >
-              <RefreshCw size={15} />
+              <ArrowLeft size={22} strokeWidth={1.85} />
             </button>
           )}
 
           {undoStack.length > 0 && (
-            <button type="button" onClick={handleUndo} title="Undo" aria-label="Undo" style={topGlassIconBtnStyle(false)}>
-              <Undo2 size={15} />
+            <button type="button" className="nhm-tactile" onClick={handleUndo} title="Undo" aria-label="Undo" style={topGlassIconBtnStyle(false)}>
+              <Undo2 size={16} strokeWidth={1.8} />
             </button>
           )}
           {redoStack.length > 0 && (
-            <button type="button" onClick={handleRedo} title="Redo" aria-label="Redo" style={topGlassIconBtnStyle(false)}>
-              <Redo2 size={15} />
+            <button type="button" className="nhm-tactile" onClick={handleRedo} title="Redo" aria-label="Redo" style={topGlassIconBtnStyle(false)}>
+              <Redo2 size={16} strokeWidth={1.8} />
             </button>
           )}
         </div>
@@ -1303,22 +1329,24 @@ export default function MediaStudioEditor({
           {hasMusic ? (
             <button
               type="button"
+              className="nhm-tactile"
               onClick={() => openSheet("audio")}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                padding: "7px 13px",
+                padding: "7px 14px",
                 borderRadius: "999px",
-                border: "1px solid rgba(255,255,255,0.18)",
-                background: "rgba(12,12,16,0.68)",
-                backdropFilter: "blur(14px)",
-                WebkitBackdropFilter: "blur(14px)",
-                color: "#fafafa",
+                border: "1px solid rgba(255,255,255,0.09)",
+                background: "rgba(15,16,20,0.44)",
+                backdropFilter: "blur(16px)",
+                WebkitBackdropFilter: "blur(16px)",
+                color: "var(--atelier-ivory, #f3f4f6)",
                 fontSize: "12px",
                 fontWeight: 600,
                 maxWidth: "230px",
-                cursor: "pointer"
+                cursor: "pointer",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.22)"
               }}
             >
               <Music size={12} color="#f43f5e" style={{ flexShrink: 0 }} />
@@ -1331,11 +1359,12 @@ export default function MediaStudioEditor({
           )}
         </div>
 
-        {/* Right: Compare Original & Mute Audio */}
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}>
+        {/* Right: Compare Original & Mute Audio (aligned with right tool rail) */}
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", pointerEvents: "auto" }}>
           {hasEdits && (
             <button
               type="button"
+              className="nhm-tactile"
               onPointerDown={() => setCompareOriginal(true)}
               onPointerUp={() => setCompareOriginal(false)}
               onPointerLeave={() => setCompareOriginal(false)}
@@ -1343,16 +1372,17 @@ export default function MediaStudioEditor({
               aria-label="Hold to compare original"
               style={{
                 ...topGlassIconBtnStyle(false),
-                background: compareOriginal ? "#e4e4e7" : "rgba(12,12,16,0.58)",
-                color: compareOriginal ? "#09090b" : "#ffffff"
+                background: compareOriginal ? "#e4e4e7" : "rgba(15,16,20,0.4)",
+                color: compareOriginal ? "#09090b" : "var(--atelier-ivory, #f3f4f6)"
               }}
             >
-              <Eye size={16} />
+              <Eye size={17} strokeWidth={1.8} />
             </button>
           )}
           {isVideo && (
             <button
               type="button"
+              className="nhm-tactile"
               onClick={() =>
                 commitState({
                   ...state,
@@ -1363,104 +1393,188 @@ export default function MediaStudioEditor({
               aria-label={state.audio?.muteOriginal ? "Unmute" : "Mute"}
               style={topGlassIconBtnStyle(Boolean(state.audio?.muteOriginal))}
             >
-              {state.audio?.muteOriginal ? <VolumeX size={16} color="#f43f5e" /> : <Volume2 size={16} />}
+              {state.audio?.muteOriginal ? (
+                <VolumeX size={17} strokeWidth={1.8} color="#f43f5e" />
+              ) : (
+                <Volume2 size={17} strokeWidth={1.8} />
+              )}
             </button>
           )}
         </div>
       </div>
 
+      {/* Subtle right-edge atmospheric vignette when edit rail expands so left labels stay effortlessly legible */}
+      <div
+        style={{
+          position: "absolute",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: "215px",
+          background: "linear-gradient(270deg, rgba(9, 9, 11, 0.62) 0%, rgba(9, 9, 11, 0.24) 52%, rgba(9, 9, 11, 0) 100%)",
+          opacity: railExpanded && !anySubModalOpen ? 1 : 0,
+          pointerEvents: "none",
+          zIndex: 33,
+          transition: "opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1)"
+        }}
+      />
+
       {/* ===================================================
-          3. INSTAGRAM-STYLE RIGHT-SIDE VERTICAL TOOL RAIL
-             (Top-to-Bottom: Music, Text, Stickers, Captions, Filters, Edit, Save)
+          3. CALM COLLAPSIBLE RIGHT-SIDE VERTICAL TOOL RAIL
+             (5 icon-only tools + down arrow -> expands all with left labels)
       =================================================== */}
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           position: "absolute",
-          top: "calc(72px + env(safe-area-inset-top))",
-          right: "12px",
+          top: "calc(74px + env(safe-area-inset-top))",
+          right: "14px",
           display: "flex",
           flexDirection: "column",
-          alignItems: "center",
-          gap: "11px",
+          alignItems: "flex-end",
+          gap: "12px",
           zIndex: 35,
           opacity: anySubModalOpen ? 0 : 1,
           transform: anySubModalOpen ? "translateX(14px)" : "translateX(0)",
           pointerEvents: anySubModalOpen ? "none" : "auto",
-          transition: "opacity 0.18s ease, transform 0.2s ease"
+          transition: "opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)"
         }}
       >
-        {railTools.map((tool) => {
+        {visibleRailTools.map((tool, idx) => {
           const Icon = tool.icon;
           const isOpen = activeSheet === tool.id;
+          const isExtraTool = idx >= 5;
           return (
             <button
               key={tool.id}
               type="button"
+              className="nhm-tactile"
               onClick={() => openSheet(tool.id)}
               aria-label={tool.label}
+              title={tool.label}
               style={{
                 background: "transparent",
                 border: "none",
                 padding: 0,
                 display: "flex",
-                flexDirection: "column",
+                flexDirection: "row",
                 alignItems: "center",
-                gap: "3px",
+                justifyContent: "flex-end",
+                gap: railExpanded ? "12px" : "0px",
                 cursor: "pointer",
-                WebkitTapHighlightColor: "transparent"
+                WebkitTapHighlightColor: "transparent",
+                animation: isExtraTool
+                  ? `nhmRailItemIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) ${(idx - 5) * 35}ms both`
+                  : undefined
               }}
             >
+              {railExpanded && (
+                <span
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 500,
+                    color: tool.active ? "#fecdd3" : "var(--atelier-ivory, #f3f4f6)",
+                    textShadow: "0 1px 10px rgba(0, 0, 0, 0.78)",
+                    letterSpacing: "0.01em",
+                    whiteSpace: "nowrap",
+                    animation: `nhmRailLabelIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) ${idx * 20}ms both`
+                  }}
+                >
+                  {tool.label}
+                </span>
+              )}
+
               <div
                 style={{
                   position: "relative",
-                  width: "44px",
-                  height: "44px",
+                  width: "42px",
+                  height: "42px",
                   borderRadius: "999px",
-                  background: isOpen ? "#e4e4e7" : "rgba(12, 12, 16, 0.56)",
-                  backdropFilter: "blur(14px)",
-                  WebkitBackdropFilter: "blur(14px)",
+                  background: isOpen ? "#e4e4e7" : "rgba(15, 16, 20, 0.42)",
+                  backdropFilter: "blur(16px)",
+                  WebkitBackdropFilter: "blur(16px)",
                   border: tool.active
-                    ? "1.5px solid rgba(244, 63, 94, 0.8)"
-                    : "1px solid rgba(255, 255, 255, 0.18)",
-                  color: isOpen ? "#09090b" : "#ffffff",
+                    ? "1px solid rgba(244, 63, 94, 0.58)"
+                    : "1px solid rgba(255, 255, 255, 0.09)",
+                  color: isOpen ? "#09090b" : "var(--atelier-ivory, #f3f4f6)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.38)",
-                  transition: "transform 0.12s ease, background 0.15s ease"
+                  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.24)",
+                  transition: "transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease"
                 }}
               >
-                <Icon size={19} strokeWidth={2.1} />
+                <Icon size={19} strokeWidth={1.8} />
                 {tool.active && !isOpen && (
                   <span
                     style={{
                       position: "absolute",
-                      top: "2px",
-                      right: "2px",
-                      width: "8px",
-                      height: "8px",
+                      top: "3px",
+                      right: "3px",
+                      width: "6px",
+                      height: "6px",
                       borderRadius: "999px",
                       background: "#f43f5e",
-                      border: "1.5px solid #09090b"
+                      boxShadow: "0 0 8px rgba(244, 63, 94, 0.7)"
                     }}
                   />
                 )}
               </div>
-              <span
-                style={{
-                  fontSize: "10px",
-                  fontWeight: 600,
-                  color: "#f4f4f5",
-                  textShadow: "0 1px 4px rgba(0,0,0,0.95)",
-                  letterSpacing: "0.01em"
-                }}
-              >
-                {tool.label}
-              </span>
             </button>
           );
         })}
+
+        {/* Expand / Collapse Chevron */}
+        <button
+          type="button"
+          className="nhm-tactile"
+          onClick={() => setRailExpanded((prev) => !prev)}
+          aria-label={railExpanded ? "Show fewer tools" : "Show more tools"}
+          title={railExpanded ? "Show fewer tools" : "More tools"}
+          style={{
+            position: "relative",
+            width: "42px",
+            height: "42px",
+            borderRadius: "999px",
+            border: hasCollapsedActiveTool
+              ? "1px solid rgba(244, 63, 94, 0.52)"
+              : "1px solid rgba(255, 255, 255, 0.08)",
+            background: railExpanded ? "rgba(255, 255, 255, 0.12)" : "rgba(15, 16, 20, 0.34)",
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            color: "var(--atelier-ivory, #f3f4f6)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+            boxShadow: "0 4px 14px rgba(0, 0, 0, 0.2)",
+            WebkitTapHighlightColor: "transparent",
+            transition: "background 0.2s ease, border-color 0.2s ease"
+          }}
+        >
+          <ChevronDown
+            size={18}
+            strokeWidth={1.9}
+            style={{
+              transform: railExpanded ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)"
+            }}
+          />
+          {hasCollapsedActiveTool && (
+            <span
+              style={{
+                position: "absolute",
+                top: "3px",
+                right: "3px",
+                width: "6px",
+                height: "6px",
+                borderRadius: "999px",
+                background: "#f43f5e",
+                boxShadow: "0 0 8px rgba(244, 63, 94, 0.7)"
+              }}
+            />
+          )}
+        </button>
       </div>
 
       {/* ===================================================
@@ -1479,10 +1593,11 @@ export default function MediaStudioEditor({
             gap: "6px",
             padding: "6px 10px",
             borderRadius: "999px",
-            background: "rgba(18,18,22,0.88)",
-            backdropFilter: "blur(14px)",
-            WebkitBackdropFilter: "blur(14px)",
-            border: "1px solid rgba(255,255,255,0.16)",
+            background: "rgba(15,16,20,0.72)",
+            backdropFilter: "blur(16px)",
+            WebkitBackdropFilter: "blur(16px)",
+            border: "1px solid rgba(255,255,255,0.09)",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.32)",
             zIndex: 35
           }}
         >
@@ -1518,15 +1633,15 @@ export default function MediaStudioEditor({
           left: 0,
           right: 0,
           bottom: 0,
-          padding: "24px 14px calc(14px + env(safe-area-inset-bottom)) 14px",
-          background: "linear-gradient(0deg, rgba(0,0,0,0.84) 0%, rgba(0,0,0,0.45) 68%, transparent 100%)",
+          padding: "28px 14px calc(14px + env(safe-area-inset-bottom)) 14px",
+          background: "linear-gradient(0deg, rgba(9,9,11,0.74) 0%, rgba(9,9,11,0.34) 62%, transparent 100%)",
           display: "flex",
           flexDirection: "column",
           gap: "10px",
           zIndex: 35,
           opacity: anySubModalOpen ? 0 : 1,
           pointerEvents: anySubModalOpen ? "none" : "auto",
-          transition: "opacity 0.16s ease"
+          transition: "opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1)"
         }}
       >
         {/* Slim Scrubber for Video or Photo+Music */}
@@ -1534,15 +1649,17 @@ export default function MediaStudioEditor({
           <div style={{ display: "flex", alignItems: "center", gap: "10px", maxWidth: "560px", width: "100%", margin: "0 auto" }}>
             <button
               type="button"
+              className="nhm-tactile"
               onClick={togglePlayPause}
               style={{
                 width: "30px",
                 height: "30px",
                 borderRadius: "999px",
-                border: "none",
-                background: "rgba(255,255,255,0.18)",
-                backdropFilter: "blur(8px)",
-                color: "#ffffff",
+                border: "1px solid rgba(255,255,255,0.09)",
+                background: "rgba(15,16,20,0.44)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                color: "var(--atelier-ivory, #f3f4f6)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -1551,7 +1668,7 @@ export default function MediaStudioEditor({
               }}
               aria-label={isPlaying ? "Pause" : "Play"}
             >
-              {isPlaying ? <Pause size={13} fill="#fff" /> : <Play size={13} fill="#fff" style={{ marginLeft: "2px" }} />}
+              {isPlaying ? <Pause size={12} fill="#f3f4f6" /> : <Play size={12} fill="#f3f4f6" style={{ marginLeft: "2px" }} />}
             </button>
             <input
               type="range"
@@ -1563,9 +1680,9 @@ export default function MediaStudioEditor({
                 Math.max(isVideo ? trimStart : 0, currentTime)
               )}
               onChange={(e) => handleScrub(e.target.value)}
-              style={{ flex: 1, accentColor: "#ffffff", height: "3px", cursor: "pointer" }}
+              style={{ flex: 1, accentColor: "#e4e4e7", height: "3px", cursor: "pointer" }}
             />
-            <span style={{ fontSize: "11px", fontWeight: 600, color: "#e4e4e7", fontVariantNumeric: "tabular-nums", minWidth: "66px", textAlign: "right" }}>
+            <span style={{ fontSize: "11px", fontWeight: 500, color: "#d4d4d8", fontVariantNumeric: "tabular-nums", minWidth: "66px", textAlign: "right" }}>
               {formatClock(currentTime)} / {formatClock(effectiveClipDuration)}
             </span>
           </div>
@@ -1589,7 +1706,7 @@ export default function MediaStudioEditor({
             position: "absolute",
             inset: 0,
             zIndex: 50,
-            background: "rgba(0, 0, 0, 0.34)",
+            background: "rgba(9, 9, 11, 0.36)",
             display: "flex",
             flexDirection: "column",
             justifyContent: "flex-end",
@@ -1602,18 +1719,18 @@ export default function MediaStudioEditor({
               width: "100%",
               maxWidth: "560px",
               maxHeight: "64dvh",
-              background: "rgba(18, 18, 22, 0.96)",
+              background: "rgba(17, 18, 22, 0.95)",
               backdropFilter: "blur(24px)",
               WebkitBackdropFilter: "blur(24px)",
-              borderTop: "1px solid rgba(255,255,255,0.12)",
-              borderLeft: isDesktop ? "1px solid rgba(255,255,255,0.1)" : "none",
-              borderRight: isDesktop ? "1px solid rgba(255,255,255,0.1)" : "none",
+              borderTop: "1px solid rgba(255,255,255,0.08)",
+              borderLeft: isDesktop ? "1px solid rgba(255,255,255,0.07)" : "none",
+              borderRight: isDesktop ? "1px solid rgba(255,255,255,0.07)" : "none",
               borderRadius: "24px 24px 0 0",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
-              boxShadow: "0 -14px 44px rgba(0, 0, 0, 0.65)",
-              animation: "nhmStudioSheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+              boxShadow: "0 -14px 44px rgba(0, 0, 0, 0.55)",
+              animation: "nhmStudioSheetUp 0.24s cubic-bezier(0.22, 1, 0.36, 1)"
             }}
           >
             {/* Drag Handle */}
@@ -2448,6 +2565,25 @@ export default function MediaStudioEditor({
                       onDeleteDraft={onDeleteDraft}
                     />
                   )}
+
+                  {onClose && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeSheet();
+                        onClose();
+                      }}
+                      style={{
+                        ...actionCardBtnStyle(false),
+                        background: "transparent",
+                        borderColor: "rgba(255,255,255,0.08)",
+                        color: "#a1a1aa"
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Discard & Exit</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -2460,24 +2596,35 @@ export default function MediaStudioEditor({
           from { opacity: 0; transform: translateY(36px); }
           to { opacity: 1; transform: translateY(0); }
         }
+        @keyframes nhmRailLabelIn {
+          from { opacity: 0; transform: translateX(8px); }
+          to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes nhmRailItemIn {
+          from { opacity: 0; transform: translateY(-6px) scale(0.94); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
       `}</style>
     </div>
   );
 }
 
 const topGlassIconBtnStyle = (highlighted = false) => ({
-  width: "40px",
-  height: "40px",
+  width: "42px",
+  height: "42px",
   borderRadius: "999px",
-  border: `1px solid ${highlighted ? "rgba(244,63,94,0.65)" : "rgba(255,255,255,0.16)"}`,
-  background: highlighted ? "rgba(244,63,94,0.2)" : "rgba(12,12,16,0.58)",
-  backdropFilter: "blur(12px)",
-  WebkitBackdropFilter: "blur(12px)",
-  color: "#ffffff",
+  border: `1px solid ${highlighted ? "rgba(244,63,94,0.52)" : "rgba(255,255,255,0.09)"}`,
+  background: highlighted ? "rgba(244,63,94,0.16)" : "rgba(15,16,20,0.4)",
+  backdropFilter: "blur(16px)",
+  WebkitBackdropFilter: "blur(16px)",
+  color: "var(--atelier-ivory, #f3f4f6)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  cursor: "pointer"
+  cursor: "pointer",
+  boxShadow: "0 4px 16px rgba(0,0,0,0.22)",
+  WebkitTapHighlightColor: "transparent",
+  transition: "background 0.2s ease, border-color 0.2s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)"
 });
 
 const quickPillStyle = {
