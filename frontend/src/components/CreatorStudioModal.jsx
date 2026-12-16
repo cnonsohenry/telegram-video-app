@@ -26,7 +26,8 @@ import CreatorUploadModal from "./CreatorUploadModal";
 import StoryComposerModal from "./StoryComposerModal";
 import StoryArchiveModal from "./StoryArchiveModal";
 import NativeSelectSheet from "./NativeSelectSheet";
-import { showToast, showConfirm } from "../utils/toast";
+import { showToast, showConfirm, promptEmailVerification } from "../utils/toast";
+import { pickVideoFileDirectly, pickStoryMediaDirectly } from "../utils/directMediaPicker";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
@@ -78,6 +79,7 @@ export default function CreatorStudioModal({
 
   // Upload & Delete modal state
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [pendingUploadFile, setPendingUploadFile] = useState(null);
   const [uploadDefaultCategory, setUploadDefaultCategory] = useState("community");
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(null);
   const [deletingMessageId, setDeletingMessageId] = useState(null);
@@ -86,6 +88,32 @@ export default function CreatorStudioModal({
   const [storyManageData, setStoryManageData] = useState({ active_stories: [], archived_count: 0, highlights: [] });
   const [storyManageLoading, setStoryManageLoading] = useState(false);
   const [showStoryComposer, setShowStoryComposer] = useState(false);
+  const [pendingStoryFile, setPendingStoryFile] = useState(null);
+
+  const launchDirectPostUpload = (cat = "community") => {
+    setUploadDefaultCategory(cat);
+    if (!targetUserId && user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "upload", email: user.email || "" });
+      return;
+    }
+    const opened = pickVideoFileDirectly((file) => {
+      setPendingUploadFile(file);
+      setShowUploadModal(true);
+    });
+    if (!opened) setShowUploadModal(true);
+  };
+
+  const launchDirectStoryUpload = () => {
+    if (!targetUserId && user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "story", email: user.email || "" });
+      return;
+    }
+    const opened = pickStoryMediaDirectly((file) => {
+      setPendingStoryFile(file);
+      setShowStoryComposer(true);
+    });
+    if (!opened) setShowStoryComposer(true);
+  };
   const [showHighlightArchive, setShowHighlightArchive] = useState(false);
   const [editingHighlight, setEditingHighlight] = useState(null);
   const [deletingStoryId, setDeletingStoryId] = useState(null);
@@ -396,10 +424,7 @@ export default function CreatorStudioModal({
           <button
             type="button"
             className="nhm-tactile"
-            onClick={() => {
-              setUploadDefaultCategory("community");
-              setShowUploadModal(true);
-            }}
+            onClick={() => launchDirectPostUpload("community")}
             style={headerActionPillStyle}
             title="Upload video or reel"
           >
@@ -614,15 +639,12 @@ export default function CreatorStudioModal({
               <StudioMenuRow
                 icon={Plus}
                 label="Post 24h Story"
-                onClick={() => setShowStoryComposer(true)}
+                onClick={launchDirectStoryUpload}
               />
               <StudioMenuRow
                 icon={Plus}
                 label="Upload video or reel"
-                onClick={() => {
-                  setUploadDefaultCategory("community");
-                  setShowUploadModal(true);
-                }}
+                onClick={() => launchDirectPostUpload("community")}
               />
 
               {/* Recent Tips / Activity Preview if present */}
@@ -859,10 +881,7 @@ export default function CreatorStudioModal({
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setUploadDefaultCategory("community");
-                        setShowUploadModal(true);
-                      }}
+                      onClick={() => launchDirectPostUpload("community")}
                       style={inlineActionPillStyle}
                     >
                       + Upload
@@ -880,10 +899,7 @@ export default function CreatorStudioModal({
                       </p>
                       <button
                         type="button"
-                        onClick={() => {
-                          setUploadDefaultCategory("community");
-                          setShowUploadModal(true);
-                        }}
+                        onClick={() => launchDirectPostUpload("community")}
                         style={primaryLightBtnStyle}
                       >
                         Upload video
@@ -986,7 +1002,7 @@ export default function CreatorStudioModal({
                       <button
                         type="button"
                         className="nhm-tactile"
-                        onClick={() => setShowStoryComposer(true)}
+                        onClick={launchDirectStoryUpload}
                         style={inlineActionPillStyle}
                       >
                         + Post Story
@@ -1009,7 +1025,7 @@ export default function CreatorStudioModal({
                         <button
                           type="button"
                           className="nhm-tactile"
-                          onClick={() => setShowStoryComposer(true)}
+                          onClick={launchDirectStoryUpload}
                           style={primaryLightBtnStyle}
                         >
                           Post 24h Story
@@ -1406,7 +1422,10 @@ export default function CreatorStudioModal({
       {showUploadModal && (
         <CreatorUploadModal
           isOpen={showUploadModal}
-          onClose={() => setShowUploadModal(false)}
+          onClose={() => {
+            setShowUploadModal(false);
+            setPendingUploadFile(null);
+          }}
           onSuccess={(newVideo) => {
             fetchStudioInsights();
             if (newVideo) {
@@ -1418,6 +1437,7 @@ export default function CreatorStudioModal({
           targetUserId={targetUserId}
           onUpdateUser={onUpdateUser}
           zIndex={resolvedZIndex + 4}
+          initialFile={pendingUploadFile}
         />
       )}
 
@@ -1425,10 +1445,14 @@ export default function CreatorStudioModal({
       {showStoryComposer && (
         <StoryComposerModal
           isOpen={showStoryComposer}
-          onClose={() => setShowStoryComposer(false)}
+          onClose={() => {
+            setShowStoryComposer(false);
+            setPendingStoryFile(null);
+          }}
           user={creator}
           targetUserId={targetUserId}
           onSuccess={() => fetchStoryManage()}
+          initialFile={pendingStoryFile}
         />
       )}
 
@@ -1444,7 +1468,7 @@ export default function CreatorStudioModal({
           user={creator}
           targetUserId={targetUserId}
           editingHighlight={editingHighlight}
-          onPostStory={() => setShowStoryComposer(true)}
+          onPostStory={launchDirectStoryUpload}
           onHighlightCreated={() => fetchStoryManage()}
           onHighlightUpdated={() => fetchStoryManage()}
         />

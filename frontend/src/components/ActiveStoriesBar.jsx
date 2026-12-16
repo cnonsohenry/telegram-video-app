@@ -4,11 +4,26 @@ import StoryAvatar from "./StoryAvatar";
 import StoryComposerModal from "./StoryComposerModal";
 import { useActiveStories } from "../context/StoryContext";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
+import { pickStoryMediaDirectly } from "../utils/directMediaPicker";
+import { promptEmailVerification } from "../utils/toast";
 
 export default function ActiveStoriesBar({ user = null, isDesktop = false }) {
   const { storiesMap, hasActiveStory, isStoryViewed, openStory } = useActiveStories();
   const trackRef = useRef(null);
   const [showComposer, setShowComposer] = useState(false);
+  const [pendingStoryFile, setPendingStoryFile] = useState(null);
+
+  const launchDirectStoryPicker = () => {
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification("post a 24h story");
+      return;
+    }
+    const opened = pickStoryMediaDirectly((file) => {
+      setPendingStoryFile(file);
+      setShowComposer(true);
+    });
+    if (!opened) setShowComposer(true);
+  };
 
   const isCreatorAccount = Boolean(
     user?.username && (user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator")
@@ -146,7 +161,7 @@ export default function ActiveStoriesBar({ user = null, isDesktop = false }) {
               if (hasOwnActive) {
                 openStory(user.username, user);
               } else {
-                setShowComposer(true);
+                launchDirectStoryPicker();
               }
             }}
           >
@@ -164,7 +179,7 @@ export default function ActiveStoriesBar({ user = null, isDesktop = false }) {
                 className="nhm-tactile"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowComposer(true);
+                  launchDirectStoryPicker();
                 }}
                 title="Add to your 24h Story"
                 aria-label="Add to your story"
@@ -260,8 +275,12 @@ export default function ActiveStoriesBar({ user = null, isDesktop = false }) {
       {showComposer && (
         <StoryComposerModal
           isOpen={showComposer}
-          onClose={() => setShowComposer(false)}
+          onClose={() => {
+            setShowComposer(false);
+            setPendingStoryFile(null);
+          }}
           user={user}
+          initialFile={pendingStoryFile}
         />
       )}
     </div>

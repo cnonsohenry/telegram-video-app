@@ -19,6 +19,7 @@ import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StoryAvatar from "./StoryAvatar";
 import StoryHighlightsTray from "./StoryHighlightsTray";
 import StoryComposerModal from "./StoryComposerModal";
+import { pickVideoFileDirectly, pickStoryMediaDirectly } from "../utils/directMediaPicker";
 import DiscoverCreatorsSection from "./DiscoverCreatorsSection";
 import FollowListModal from "./FollowListModal";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
@@ -190,6 +191,7 @@ export default function CreatorProfileModal({
   const [showScrolledHeader, setShowScrolledHeader] = useState(() => getCreatorScroll(normalizedTarget) > 105);
   const [highlights, setHighlights] = useState(() => initialCache?.highlights || []);
   const [showStoryComposer, setShowStoryComposer] = useState(false);
+  const [pendingStoryFile, setPendingStoryFile] = useState(null);
 
   // Admin Profile Management Settings & Sub-Modals (for Managed Creators & Userbots)
   const [showAdminSettings, setShowAdminSettings] = useState(false);
@@ -198,7 +200,26 @@ export default function CreatorProfileModal({
   const [showAdminEditModal, setShowAdminEditModal] = useState(false);
   const [showAdminStudioModal, setShowAdminStudioModal] = useState(false);
   const [showAdminUploadModal, setShowAdminUploadModal] = useState(false);
+  const [pendingAdminUploadFile, setPendingAdminUploadFile] = useState(null);
   const [adminUploadDefaultCategory, setAdminUploadDefaultCategory] = useState("community");
+
+  const launchDirectStoryUpload = () => {
+    const opened = pickStoryMediaDirectly((file) => {
+      setPendingStoryFile(file);
+      setShowStoryComposer(true);
+    });
+    if (!opened) setShowStoryComposer(true);
+  };
+
+  const launchDirectAdminUpload = (cat = "community") => {
+    setAdminUploadDefaultCategory(cat);
+    setAdminSubModalZIndex(getNextOverlayZIndex());
+    const opened = pickVideoFileDirectly((file) => {
+      setPendingAdminUploadFile(file);
+      setShowAdminUploadModal(true);
+    });
+    if (!opened) setShowAdminUploadModal(true);
+  };
   const adminSettingsPresence = useMotionPresence(showAdminSettings, MOTION_DURATIONS.pop);
   const handleCloseAdminSettings = useModalHistory(
     showAdminSettings,
@@ -2092,7 +2113,7 @@ export default function CreatorProfileModal({
               isOwner={Boolean(creatorData?.is_owner || canAdminManage)}
               canCreateHighlights={Boolean(creatorData?.is_owner || canAdminManage)}
               targetUserId={canAdminManage ? creatorData?.id : null}
-              onPostStory={() => setShowStoryComposer(true)}
+              onPostStory={launchDirectStoryUpload}
               onHighlightCreated={(newHl) => {
                 setHighlights((prev) => [newHl, ...prev.filter(h => h.id !== newHl.id && !h.is_auto)]);
               }}
@@ -2111,9 +2132,13 @@ export default function CreatorProfileModal({
             {showStoryComposer && (
               <StoryComposerModal
                 isOpen={showStoryComposer}
-                onClose={() => setShowStoryComposer(false)}
+                onClose={() => {
+                  setShowStoryComposer(false);
+                  setPendingStoryFile(null);
+                }}
                 user={canAdminManage ? creatorData : (currentUser || creatorData)}
                 targetUserId={canAdminManage ? creatorData?.id : null}
+                initialFile={pendingStoryFile}
               />
             )}
 
@@ -2815,12 +2840,8 @@ export default function CreatorProfileModal({
               setAdminSubModalZIndex(getNextOverlayZIndex());
               setShowAdminStudioModal(true);
             }}
-            onOpenUpload={() => {
-              setAdminUploadDefaultCategory(activeTab === "premium" && isMonetizedCreator ? "premium" : "community");
-              setAdminSubModalZIndex(getNextOverlayZIndex());
-              setShowAdminUploadModal(true);
-            }}
-            onOpenPostStory={() => setShowStoryComposer(true)}
+            onOpenUpload={() => launchDirectAdminUpload(activeTab === "premium" && isMonetizedCreator ? "premium" : "community")}
+            onOpenPostStory={launchDirectStoryUpload}
             onShareProfile={handleShare}
             onUpdateUser={handleAdminUserUpdated}
             onAccountDeleted={handleAdminAccountDeleted}
@@ -2866,11 +2887,15 @@ export default function CreatorProfileModal({
         <Suspense fallback={null}>
           <CreatorUploadModal
             isOpen={showAdminUploadModal}
-            onClose={() => setShowAdminUploadModal(false)}
+            onClose={() => {
+              setShowAdminUploadModal(false);
+              setPendingAdminUploadFile(null);
+            }}
             defaultCategory={adminUploadDefaultCategory}
             user={creatorData}
             targetUserId={creatorData.id}
             zIndex={adminSubModalZIndex}
+            initialFile={pendingAdminUploadFile}
             onUpdateUser={handleAdminUserUpdated}
             onSuccess={() => {
               fetchCreator(normalizedTarget, true);

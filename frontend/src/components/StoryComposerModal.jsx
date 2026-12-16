@@ -30,6 +30,7 @@ import MediaStudioEditor from "./MediaStudioEditor";
 import StudioDraftsSheet from "./StudioDraftsSheet";
 import { captureVideoThumbnail, compressStoryImage } from "../utils/videoThumbnail";
 import { startStoryUpload } from "../utils/uploadManager";
+import { pickStoryMediaDirectly, openDirectMediaPicker, VIDEO_ACCEPT } from "../utils/directMediaPicker";
 import {
   createDefaultStudioState,
   hasActiveStudioEdits,
@@ -61,7 +62,8 @@ export default function StoryComposerModal({
   user,
   onSuccess,
   initialHighlightId = null,
-  targetUserId = null
+  targetUserId = null,
+  initialFile = null
 }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "storyComposer");
   const [modalZIndex, setModalZIndex] = useState(1000240);
@@ -104,6 +106,8 @@ export default function StoryComposerModal({
   const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState(null);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [loadingInitialFile, setLoadingInitialFile] = useState(false);
+  const consumedInitialFileRef = useRef(null);
 
   const previewUrlRef = useRef(null);
   const previewVideoRef = useRef(null);
@@ -204,6 +208,8 @@ export default function StoryComposerModal({
       setActiveDraftId(null);
       setShowDrafts(false);
       setShowDetailsSheet(false);
+      setLoadingInitialFile(false);
+      consumedInitialFileRef.current = null;
       setIsPreparing(false);
       setErrorMessage("");
       setPickerMediaType(null);
@@ -527,19 +533,31 @@ export default function StoryComposerModal({
     }
   };
 
+  // Immediately load initialFile when passed from 1-tap direct OS gallery picker
+  useEffect(() => {
+    if (isOpen && initialFile && consumedInitialFileRef.current !== initialFile) {
+      consumedInitialFileRef.current = initialFile;
+      setLoadingInitialFile(true);
+      Promise.resolve(handleFileSelect(initialFile)).finally(() => {
+        setLoadingInitialFile(false);
+      });
+    }
+  }, [isOpen, initialFile]);
+
   const triggerPick = (kind) => {
     if (isPreparing) return;
-    if (isDesktop) {
-      if (kind === "video" && desktopVideoInputRef.current) {
-        desktopVideoInputRef.current.click();
-        return;
-      }
-      if (kind === "image" && desktopImageInputRef.current) {
-        desktopImageInputRef.current.click();
-        return;
-      }
+    if (kind === "video") {
+      openDirectMediaPicker({ accept: VIDEO_ACCEPT, onFileSelected: handleFileSelect });
+      return;
     }
-    setPickerMediaType(kind);
+    if (kind === "image") {
+      openDirectMediaPicker({
+        accept: "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp,image/*",
+        onFileSelected: handleFileSelect
+      });
+      return;
+    }
+    pickStoryMediaDirectly(handleFileSelect);
   };
 
   if (!isOpen) return null;
@@ -614,16 +632,16 @@ export default function StoryComposerModal({
             onCoverCaptured={mediaType === "video" ? (blob) => setThumbBlob(blob) : undefined}
             onSaveDraft={handleSaveDraft}
             savingDraft={savingDraft}
+            draftsList={draftsList}
+            onSelectDraft={handleLoadDraft}
+            onDeleteDraft={handleDeleteDraft}
             onClose={() => !isPreparing && handleSafeClose()}
             onReplaceMedia={() => {
               if (isPreparing) return;
-              setMediaFile(null);
-              setNewPreviewUrl(null);
-              setThumbBlob(null);
-              setWasPhotoCompressed(false);
-              setStudioState(createDefaultStudioState());
-              setActiveDraftId(null);
-              setShowDetailsSheet(false);
+              pickStoryMediaDirectly((nextFile) => {
+                setShowDetailsSheet(false);
+                handleFileSelect(nextFile);
+              });
             }}
             onDurationReady={(dur, dims) => {
               if (dims?.width && dims?.height) setMediaDims(dims);
@@ -951,9 +969,13 @@ export default function StoryComposerModal({
             </div>
           )}
         </div>
+      ) : loadingInitialFile && !errorMessage ? (
+        <div style={{ width: "100%", height: "100%", backgroundColor: "#000000", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <Loader2 size={28} color="#e4e4e7" className="spin-animation" />
+        </div>
       ) : (
         /* ===================================================
-           STAGE 0: FULLSCREEN MEDIA PICKER (EMPTY STATE)
+           STAGE 0: FULLSCREEN MEDIA PICKER (FALLBACK / DRAFTS)
         =================================================== */
         <div
           ref={sheetRef}

@@ -7,6 +7,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
 import { getNextOverlayZIndex } from "../utils/zIndex";
 import StoryComposerModal from "./StoryComposerModal";
+import { pickStoryMediaDirectly } from "../utils/directMediaPicker";
 
 export default function StoryArchiveModal({
   isOpen,
@@ -35,6 +36,7 @@ export default function StoryArchiveModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showInlineComposer, setShowInlineComposer] = useState(false);
+  const [pendingStoryFile, setPendingStoryFile] = useState(null);
 
   const isEditMode = Boolean(editingHighlight?.id);
 
@@ -169,7 +171,11 @@ export default function StoryArchiveModal({
       handleSafeClose();
       onPostStory();
     } else {
-      setShowInlineComposer(true);
+      const opened = pickStoryMediaDirectly((file) => {
+        setPendingStoryFile(file);
+        setShowInlineComposer(true);
+      });
+      if (!opened) setShowInlineComposer(true);
     }
   };
 
@@ -782,9 +788,13 @@ export default function StoryArchiveModal({
       {showInlineComposer && (
         <StoryComposerModal
           isOpen={showInlineComposer}
-          onClose={() => setShowInlineComposer(false)}
+          onClose={() => {
+            setShowInlineComposer(false);
+            setPendingStoryFile(null);
+          }}
           user={user || { username, is_creator: true }}
           targetUserId={targetUserId}
+          initialFile={pendingStoryFile}
           onSuccess={({ story }) => {
             if (story) {
               setStories((prev) => [story, ...prev.filter((x) => x.id !== story.id)]);

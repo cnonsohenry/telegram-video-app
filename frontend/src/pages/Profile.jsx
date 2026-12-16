@@ -20,6 +20,7 @@ import DiscoverCreatorsModal from "../components/DiscoverCreatorsModal";
 import StoryAvatar from "../components/StoryAvatar";
 import StoryHighlightsTray from "../components/StoryHighlightsTray";
 import StoryComposerModal from "../components/StoryComposerModal";
+import { pickVideoFileDirectly, pickStoryMediaDirectly } from "../utils/directMediaPicker";
 import FeedPost from "../components/FeedPost";
 import { isBackgroundScrollLocked, useRestoreScrollAfterOverlay } from "../utils/scrollLock";
 import PostOptionsModal from "../components/PostOptionsModal";
@@ -37,7 +38,7 @@ import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
 // 🟢 IMPORT YOUR CENTRAL CONFIG
 import { APP_CONFIG } from "../config";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
-import { showToast, promptLogin, openShareSheet, showConfirm } from "../utils/toast";
+import { showToast, promptLogin, openShareSheet, showConfirm, promptEmailVerification } from "../utils/toast";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { getAuthAndViewerHeaders, navigateSpa } from "../utils/viewer";
@@ -87,8 +88,40 @@ export default function Profile({
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showStoryComposer, setShowStoryComposer] = useState(false);
+  const [pendingUploadFile, setPendingUploadFile] = useState(null);
+  const [pendingStoryFile, setPendingStoryFile] = useState(null);
   const [showDiscoverCreators, setShowDiscoverCreators] = useState(false);
   const [uploadDefaultCategory, setUploadDefaultCategory] = useState("community");
+
+  const launchDirectPostUpload = (cat = "community") => {
+    setUploadDefaultCategory(cat);
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "upload", email: user.email || "" });
+      return;
+    }
+    const opened = pickVideoFileDirectly((file) => {
+      setPendingUploadFile(file);
+      setShowUploadModal(true);
+    });
+    if (!opened) setShowUploadModal(true);
+  };
+
+  const launchDirectStoryUpload = () => {
+    const isAllowed = Boolean(user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator");
+    if (!isAllowed) {
+      setShowStoryComposer(true);
+      return;
+    }
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "story", email: user.email || "" });
+      return;
+    }
+    const opened = pickStoryMediaDirectly((file) => {
+      setPendingStoryFile(file);
+      setShowStoryComposer(true);
+    });
+    if (!opened) setShowStoryComposer(true);
+  };
   
   // Creator & Social Modals
   const [showSetupModal, setShowSetupModal] = useState(false);
@@ -1303,10 +1336,7 @@ export default function Profile({
                   Edit profile
                 </button>
                 <button 
-                  onClick={() => {
-                    setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
-                    setShowUploadModal(true);
-                  }} 
+                  onClick={() => launchDirectPostUpload(activeTab === "premium" && user?.is_creator ? "premium" : "community")} 
                   style={{
                     ...mobileActionButton,
                     backgroundColor: "#16181e",
@@ -1478,10 +1508,7 @@ export default function Profile({
                     Edit profile
                   </button>
                   <button 
-                    onClick={() => {
-                      setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
-                      setShowUploadModal(true);
-                    }} 
+                    onClick={() => launchDirectPostUpload(activeTab === "premium" && user?.is_creator ? "premium" : "community")} 
                     style={{
                       ...desktopActionButton,
                       backgroundColor: "#16181e",
@@ -1624,7 +1651,7 @@ export default function Profile({
           creator={user}
           isOwner={true}
           canCreateHighlights={Boolean(user?.role === "admin" || user?.is_managed || user?.is_creator || user?.role === "creator")}
-          onPostStory={() => setShowStoryComposer(true)}
+          onPostStory={launchDirectStoryUpload}
           onHighlightCreated={(newHl) => {
             setHighlights((prev) => [newHl, ...prev.filter(h => h.id !== newHl.id && !h.is_auto)]);
           }}
@@ -1991,10 +2018,7 @@ export default function Profile({
                   {(activeTab === "videos" || activeTab === "premium") && (
                     <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap", marginTop: "18px" }}>
                       <button
-                        onClick={() => {
-                          setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
-                          setShowUploadModal(true);
-                        }}
+                        onClick={() => launchDirectPostUpload(activeTab === "premium" && user?.is_creator ? "premium" : "community")}
                         style={{
                           padding: "11px 22px",
                           borderRadius: "9999px",
@@ -2248,10 +2272,7 @@ export default function Profile({
               onNavigateHome={() => onNavigateTab ? onNavigateTab("home") : navigateSpa("home", "/?tab=home")}
               onProfileClick={() => {}}
               onOpenDiscover={handleOpenDiscover}
-              onPostClick={() => {
-                setUploadDefaultCategory(activeTab === "premium" && user?.is_creator ? "premium" : "community");
-                setShowUploadModal(true);
-              }}
+              onPostClick={() => launchDirectPostUpload(activeTab === "premium" && user?.is_creator ? "premium" : "community")}
               onSelectCategory={(catId) => {
                 navigateSpa(
                   { tab: "explore", exploreTab: "for_you", category: catId },
@@ -2370,10 +2391,7 @@ export default function Profile({
             }
           }}
           onOpenBecomeCreator={() => setShowSetupModal(true)}
-          onOpenUpload={() => {
-            setUploadDefaultCategory(activeTab === "premium" ? "premium" : "community");
-            setShowUploadModal(true);
-          }}
+          onOpenUpload={() => launchDirectPostUpload(activeTab === "premium" ? "premium" : "community")}
           onShareProfile={handleShareProfile}
           onUpdateUser={handleUpdateSuccess}
         />
@@ -2481,10 +2499,14 @@ export default function Profile({
       {showUploadModal && (
         <CreatorUploadModal 
           isOpen={showUploadModal}
-          onClose={() => setShowUploadModal(false)}
+          onClose={() => {
+            setShowUploadModal(false);
+            setPendingUploadFile(null);
+          }}
           onSuccess={handleUploadSuccess}
           defaultCategory={uploadDefaultCategory}
           user={user}
+          initialFile={pendingUploadFile}
         />
       )}
 
@@ -2492,8 +2514,12 @@ export default function Profile({
       {showStoryComposer && (
         <StoryComposerModal
           isOpen={showStoryComposer}
-          onClose={() => setShowStoryComposer(false)}
+          onClose={() => {
+            setShowStoryComposer(false);
+            setPendingStoryFile(null);
+          }}
           user={user}
+          initialFile={pendingStoryFile}
         />
       )}
 

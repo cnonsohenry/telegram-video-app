@@ -34,6 +34,7 @@ import MediaStudioEditor from "./MediaStudioEditor";
 import StudioDraftsSheet from "./StudioDraftsSheet";
 import { captureVideoThumbnail, extractVideoCoverFrames } from "../utils/videoThumbnail";
 import { startPostUpload } from "../utils/uploadManager";
+import { pickVideoFileDirectly, pickStoryMediaDirectly } from "../utils/directMediaPicker";
 import {
   createDefaultStudioState,
   hasActiveStudioEdits,
@@ -64,7 +65,8 @@ export default function CreatorUploadModal({
   user,
   targetUserId = null,
   onUpdateUser = null,
-  zIndex = null
+  zIndex = null,
+  initialFile = null
 }) {
   const [storyMode, setStoryMode] = useState(defaultCategory === "story");
   const handleSafeClose = useModalHistory(Boolean(isOpen && !storyMode), onClose, "creatorUpload");
@@ -111,6 +113,9 @@ export default function CreatorUploadModal({
   const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState(null);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [loadingInitialFile, setLoadingInitialFile] = useState(false);
+  const [storyInitialFile, setStoryInitialFile] = useState(null);
+  const consumedInitialFileRef = useRef(null);
 
   const fileInputRef = useRef(null);
   const previewVideoRef = useRef(null);
@@ -231,6 +236,9 @@ export default function CreatorUploadModal({
     setActiveDraftId(null);
     setShowDrafts(false);
     setShowDetailsSheet(false);
+    setLoadingInitialFile(false);
+    setStoryInitialFile(null);
+    consumedInitialFileRef.current = null;
     setIsPreparing(false);
     setErrorMessage("");
     setShowAudienceMenu(false);
@@ -244,18 +252,22 @@ export default function CreatorUploadModal({
       ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase()
       : "";
     if (!file.type.startsWith("video/") && !allowedExtensions.includes(ext)) {
+      setLoadingInitialFile(false);
       setErrorMessage("Please select a valid video file (MP4, MOV, WebM, M4V, MKV).");
       return;
     }
     if (ext && !allowedExtensions.includes(ext)) {
+      setLoadingInitialFile(false);
       setErrorMessage("Unsupported format. Use MP4, MOV, WebM, M4V, or MKV.");
       return;
     }
     if (file.size < 1024) {
+      setLoadingInitialFile(false);
       setErrorMessage("This video file appears empty or corrupted.");
       return;
     }
     if (file.size > 500 * 1024 * 1024) {
+      setLoadingInitialFile(false);
       setErrorMessage("File exceeds the 500MB limit. Please choose a smaller clip.");
       return;
     }
@@ -271,6 +283,8 @@ export default function CreatorUploadModal({
 
     const timer = setTimeout(() => {
       try { URL.revokeObjectURL(testUrl); } catch (_) {}
+      setLoadingInitialFile(false);
+      setErrorMessage("Video metadata took too long to load. Please try another video.");
     }, 6000);
 
     tempVideo.onloadedmetadata = () => {
@@ -281,11 +295,13 @@ export default function CreatorUploadModal({
       try { URL.revokeObjectURL(testUrl); } catch (_) {}
 
       if (!duration || Number.isNaN(duration) || duration < 2) {
+        setLoadingInitialFile(false);
         setErrorMessage("Video is too short or corrupted (minimum 2 seconds).");
         setVideoFile(null);
         return;
       }
       if (duration > 3600) {
+        setLoadingInitialFile(false);
         setErrorMessage("Video exceeds maximum allowed duration of 60 minutes.");
         setVideoFile(null);
         return;
@@ -296,6 +312,7 @@ export default function CreatorUploadModal({
       setStudioState(createDefaultStudioState({ duration }));
       setActiveDraftId(null);
       setShowDrafts(false);
+      setLoadingInitialFile(false);
 
       if (user?.is_managed && duration > 90) {
         setIsVip(true);
@@ -347,6 +364,7 @@ export default function CreatorUploadModal({
     tempVideo.onerror = () => {
       clearTimeout(timer);
       try { URL.revokeObjectURL(testUrl); } catch (_) {}
+      setLoadingInitialFile(false);
       setErrorMessage("Could not read video metadata. The file may be corrupted or unplayable.");
       setVideoFile(null);
     };
@@ -373,13 +391,18 @@ export default function CreatorUploadModal({
     }
   };
 
+  // Immediately ingest initialFile passed from 1-tap direct native video picker
+  useEffect(() => {
+    if (isOpen && !storyMode && initialFile && consumedInitialFileRef.current !== initialFile) {
+      consumedInitialFileRef.current = initialFile;
+      setLoadingInitialFile(true);
+      handleFileSelect(initialFile);
+    }
+  }, [isOpen, storyMode, initialFile]);
+
   const handleTriggerFilePicker = () => {
     if (isPreparing) return;
-    if (isDesktop && fileInputRef.current) {
-      fileInputRef.current.click();
-    } else {
-      setShowMediaPicker(true);
-    }
+    pickVideoFileDirectly(handleFileSelect);
   };
 
   const handleDrop = (e) => {
@@ -588,10 +611,12 @@ export default function CreatorUploadModal({
         isOpen={true}
         onClose={() => {
           setStoryMode(false);
+          setStoryInitialFile(null);
           onClose?.();
         }}
         user={user}
         targetUserId={targetUserId}
+        initialFile={storyInitialFile}
       />
     );
   }
@@ -654,6 +679,9 @@ export default function CreatorUploadModal({
           }}
           onSaveDraft={handleSaveDraft}
           savingDraft={savingDraft}
+          draftsList={draftsList}
+          onSelectDraft={handleLoadDraft}
+          onDeleteDraft={handleDeleteDraft}
           onClose={() => !isPreparing && handleSafeClose()}
           onReplaceMedia={() => !isPreparing && handleTriggerFilePicker()}
           onDurationReady={(dur, dims) => {
@@ -1053,6 +1081,27 @@ export default function CreatorUploadModal({
     );
   }
 
+  if (loadingInitialFile && !errorMessage) {
+    return createPortal(
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          width: "100vw",
+          height: "100dvh",
+          zIndex: zIndex || 1000120,
+          backgroundColor: "#000000",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center"
+        }}
+      >
+        <Loader2 size={28} color="#e4e4e7" className="spin-animation" />
+      </div>,
+      document.body
+    );
+  }
+
   return createPortal(
     <div style={{ ...backdropContainerStyle, ...(zIndex ? { zIndex } : {}) }}>
       <div
@@ -1126,8 +1175,11 @@ export default function CreatorUploadModal({
                   className="nhm-tactile"
                   disabled={isPreparing}
                   onClick={() => {
-                    handleSafeClose.transition("storyComposer");
-                    setStoryMode(true);
+                    pickStoryMediaDirectly((file) => {
+                      setStoryInitialFile(file);
+                      handleSafeClose.transition("storyComposer");
+                      setStoryMode(true);
+                    });
                   }}
                   style={{
                     border: "none",

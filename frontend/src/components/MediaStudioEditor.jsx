@@ -38,6 +38,7 @@ import {
   Sliders
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
+import StudioDraftsSheet from "./StudioDraftsSheet";
 import {
   STUDIO_FILTERS,
   TEXT_FONTS,
@@ -119,6 +120,9 @@ export default function MediaStudioEditor({
   onCoverCaptured,
   onSaveDraft,
   savingDraft = false,
+  draftsList = [],
+  onSelectDraft,
+  onDeleteDraft,
   onDurationReady,
   onClose,
   onReplaceMedia,
@@ -2431,6 +2435,18 @@ export default function MediaStudioEditor({
                       <RotateCcw size={15} />
                       <span>Reset All Studio Edits</span>
                     </button>
+                  )}
+
+                  {Array.isArray(draftsList) && draftsList.length > 0 && onSelectDraft && (
+                    <StudioDraftsSheet
+                      title="Saved Drafts"
+                      drafts={draftsList}
+                      onSelectDraft={(id) => {
+                        closeSheet();
+                        onSelectDraft(id);
+                      }}
+                      onDeleteDraft={onDeleteDraft}
+                    />
                   )}
                 </>
               )}

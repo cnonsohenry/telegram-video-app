@@ -13,7 +13,8 @@ import ReportModal from "../components/ReportModal";
 import PostOptionsModal from "../components/PostOptionsModal";
 import { isUserSubscribedToCreator, getVideoCreatorHandle } from "../utils/subscription";
 import { renderClickableCaption } from "../components/ClickableCaption";
-import { promptLogin, showToast } from "../utils/toast";
+import { promptLogin, showToast, promptEmailVerification } from "../utils/toast";
+import { pickVideoFileDirectly } from "../utils/directMediaPicker";
 import { formatTwitterDate, getPostDisplayName } from "../utils/date";
 import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
@@ -302,6 +303,19 @@ export default function Explore({
   const [suggestedIndex, setSuggestedIndex] = useState(() => Math.floor(Math.random() * 4) + 2);
   const [showDiscoverModal, setShowDiscoverModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [pendingUploadFile, setPendingUploadFile] = useState(null);
+
+  const launchDirectVideoUpload = () => {
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "upload", email: user.email || "" });
+      return;
+    }
+    const opened = pickVideoFileDirectly((file) => {
+      setPendingUploadFile(file);
+      setShowUploadModal(true);
+    });
+    if (!opened) setShowUploadModal(true);
+  };
   const [reportedVideo, setReportedVideo] = useState(null);
   const handleOpenReport = useCallback((v) => {
     if (!localStorage.getItem("token")) {
@@ -1384,7 +1398,7 @@ export default function Explore({
       return;
     }
     if (user?.is_creator || user?.role === "creator") {
-      setShowUploadModal(true);
+      launchDirectVideoUpload();
     } else {
       window.dispatchEvent(new CustomEvent("openCreatorSetup"));
       if (onProfileClick) onProfileClick();
@@ -2131,7 +2145,7 @@ export default function Explore({
           {activeTab === "community" && (user?.is_creator || user?.role === "creator") && (
             <button
               type="button"
-              onClick={() => setShowUploadModal(true)}
+              onClick={launchDirectVideoUpload}
               style={communityFabStyle}
               title="Post video to Community"
               aria-label="Post video to Community"
@@ -2387,7 +2401,11 @@ export default function Explore({
       {showUploadModal && (
         <CreatorUploadModal 
           isOpen={showUploadModal}
-          onClose={() => setShowUploadModal(false)}
+          onClose={() => {
+            setShowUploadModal(false);
+            setPendingUploadFile(null);
+          }}
+          initialFile={pendingUploadFile}
           onSuccess={(newVideo) => {
             if (newVideo?.message_id) {
               setCommunityFeed((prev) => {
