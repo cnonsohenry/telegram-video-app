@@ -18,7 +18,9 @@ import {
   ShieldCheck,
   Image as ImageIcon,
   Bookmark,
-  RefreshCw
+  RefreshCw,
+  ChevronRight,
+  MessageSquareText
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { StarMark } from "./StarEmblems";
@@ -106,6 +108,7 @@ export default function CreatorUploadModal({
   const [studioState, setStudioState] = useState(() => createDefaultStudioState());
   const [draftsList, setDraftsList] = useState([]);
   const [showDrafts, setShowDrafts] = useState(false);
+  const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState(null);
   const [savingDraft, setSavingDraft] = useState(false);
 
@@ -227,6 +230,7 @@ export default function CreatorUploadModal({
     setStudioState(createDefaultStudioState());
     setActiveDraftId(null);
     setShowDrafts(false);
+    setShowDetailsSheet(false);
     setIsPreparing(false);
     setErrorMessage("");
     setShowAudienceMenu(false);
@@ -605,13 +609,459 @@ export default function CreatorUploadModal({
     !(isVip && currentSubPrice <= 0)
   );
 
+  if (videoFile && videoPreviewUrl) {
+    return createPortal(
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          width: "100vw",
+          height: "100dvh",
+          zIndex: zIndex || 1000120,
+          backgroundColor: "#000000",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          color: "#e4e4e7"
+        }}
+      >
+        <input
+          type="file"
+          ref={fileInputRef}
+          accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,.mp4,.mov,.webm,.m4v,.mkv"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) handleFileSelect(f);
+          }}
+        />
+
+        <MediaStudioEditor
+          file={videoFile}
+          previewUrl={videoPreviewUrl}
+          mediaType="video"
+          mode="post"
+          studioState={studioState}
+          onChange={setStudioState}
+          caption={caption}
+          onCaptionChange={setCaption}
+          onCoverCaptured={(blob) => {
+            if (blob) {
+              setThumbBlob(blob);
+              setSelectedCoverIdx(-1);
+            }
+          }}
+          onSaveDraft={handleSaveDraft}
+          savingDraft={savingDraft}
+          onClose={() => !isPreparing && handleSafeClose()}
+          onReplaceMedia={() => !isPreparing && handleTriggerFilePicker()}
+          onDurationReady={(dur, dims) => {
+            if (dur > 0) setVideoDuration(dur);
+            if (dims?.width && dims?.height) setVideoDims(dims);
+          }}
+          externalSheetOpen={showDetailsSheet}
+          creatorUsername={user?.username || ""}
+          category={isVip ? "premium" : "community"}
+          maxDuration={3600}
+          showToast={showToast}
+          topCenterSlot={
+            <button
+              type="button"
+              onClick={() => setShowDetailsSheet(true)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "6px 12px",
+                borderRadius: "999px",
+                background: isVip ? "rgba(225,29,72,0.28)" : "rgba(12,12,16,0.56)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                border: `1px solid ${isVip ? "rgba(244,63,94,0.55)" : "rgba(255,255,255,0.16)"}`,
+                color: isVip ? "#fecdd3" : "#f4f4f5",
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              {isVip ? <Lock size={12} color="#fda4af" /> : <Globe size={12} color="#d4d4d8" />}
+              <span>
+                {isAdminTargetMode && user?.username
+                  ? `@${user.username} · ${isVip ? "VIP" : "Feed"}`
+                  : isVip
+                    ? "VIP Subscribers"
+                    : "Everyone"}
+              </span>
+            </button>
+          }
+          bottomBarSlot={
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => setShowDetailsSheet(true)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: "11px 14px",
+                  borderRadius: "999px",
+                  border: "1px solid rgba(255,255,255,0.18)",
+                  background: "rgba(18,18,22,0.7)",
+                  backdropFilter: "blur(14px)",
+                  WebkitBackdropFilter: "blur(14px)",
+                  color: "#f4f4f5",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  cursor: "pointer"
+                }}
+              >
+                <MessageSquareText size={15} color="#a1a1aa" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left", color: caption.trim() ? "#fafafa" : "#a1a1aa" }}>
+                  {caption.trim() ? caption.trim() : "Write caption, cover & audience…"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="nhm-tactile"
+                disabled={isPreparing}
+                onClick={() => setShowDetailsSheet(true)}
+                style={{
+                  padding: "11px 20px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: "#e4e4e7",
+                  color: "#09090b",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  cursor: isPreparing ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  flexShrink: 0,
+                  boxShadow: "0 6px 20px rgba(0,0,0,0.4)"
+                }}
+              >
+                <span>Next</span>
+                <ChevronRight size={16} strokeWidth={2.5} />
+              </button>
+            </div>
+          }
+        />
+
+        {(errorMessage || emailUnverified || cooldownSec > 0 || quotaExhausted) && (
+          <div
+            style={{
+              position: "absolute",
+              top: "calc(68px + env(safe-area-inset-top))",
+              left: "14px",
+              right: "68px",
+              zIndex: 42,
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "9px 12px",
+              borderRadius: "14px",
+              background: errorMessage ? "rgba(136, 19, 55, 0.9)" : "rgba(24, 24, 27, 0.9)",
+              backdropFilter: "blur(12px)",
+              border: "1px solid rgba(255,255,255,0.16)",
+              fontSize: "12px",
+              color: "#fafafa"
+            }}
+          >
+            <AlertCircle size={15} color="#fda4af" style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1, lineHeight: 1.35 }}>
+              {errorMessage || (emailUnverified ? "Verify your email to publish videos." : cooldownSec > 0 ? `Ready to post in ${cooldownSec}s.` : "Daily post limit reached.")}
+            </span>
+            {errorMessage && (
+              <button type="button" onClick={() => setErrorMessage("")} style={{ background: "none", border: "none", color: "#fda4af", cursor: "pointer", padding: "2px" }}>
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Post Details & Share Sub-Modal */}
+        {showDetailsSheet && (
+          <div
+            onClick={() => setShowDetailsSheet(false)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 55,
+              background: "rgba(0,0,0,0.46)",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "flex-end",
+              alignItems: "center"
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "100%",
+                maxWidth: "560px",
+                maxHeight: "82dvh",
+                background: "rgba(18, 18, 22, 0.97)",
+                backdropFilter: "blur(24px)",
+                WebkitBackdropFilter: "blur(24px)",
+                borderTop: "1px solid rgba(255,255,255,0.12)",
+                borderRadius: "24px 24px 0 0",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+                animation: "nhmStudioSheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "center", paddingTop: "9px", paddingBottom: "2px" }}>
+                <div style={{ width: "36px", height: "4px", borderRadius: "999px", background: "rgba(255,255,255,0.2)" }} />
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 16px 12px 16px", borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
+                <span style={{ fontSize: "15px", fontWeight: 700, color: "#fafafa" }}>Post Details</span>
+                <button
+                  type="button"
+                  onClick={() => setShowDetailsSheet(false)}
+                  style={{ padding: "6px 14px", borderRadius: "999px", border: "1px solid #3f3f46", background: "#18181b", color: "#e4e4e7", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                >
+                  Back to Edit
+                </button>
+              </div>
+
+              <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", padding: "14px 16px calc(22px + env(safe-area-inset-bottom)) 16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                    <label style={{ fontSize: "12px", fontWeight: 600, color: "#a1a1aa" }}>Caption</label>
+                    {caption.length > 0 && (
+                      <span style={{ fontSize: "11px", color: caption.length > 450 ? "#fb7185" : "#71717a", fontVariantNumeric: "tabular-nums" }}>
+                        {500 - caption.length}
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    ref={textareaRef}
+                    value={caption}
+                    onChange={handleCaptionChange}
+                    placeholder="Write a caption..."
+                    disabled={isPreparing}
+                    rows={3}
+                    style={{
+                      width: "100%",
+                      backgroundColor: "#27272a",
+                      border: "none",
+                      borderRadius: "14px",
+                      padding: "11px 13px",
+                      color: "#f4f4f5",
+                      fontSize: "13.5px",
+                      outline: "none",
+                      resize: "none",
+                      fontFamily: "inherit",
+                      boxSizing: "border-box"
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsVip(false)}
+                    style={{
+                      padding: "11px 12px",
+                      borderRadius: "14px",
+                      border: !isVip ? "1.5px solid #e4e4e7" : "1px solid #27272a",
+                      background: !isVip ? "rgba(255,255,255,0.08)" : "#18181b",
+                      color: "#fafafa",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "9px"
+                    }}
+                  >
+                    <Globe size={17} color="#e4e4e7" />
+                    <div>
+                      <div style={{ fontSize: "13px", fontWeight: 700 }}>Everyone</div>
+                      <div style={{ fontSize: "11px", color: "#a1a1aa" }}>Free public feed</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isVerifiedCreator = Boolean(
+                        user?.role === "admin" ||
+                        quotaInfo?.can_publish_vip ||
+                        (user?.is_creator && (user?.is_managed || (user?.kyc_status === "verified" && user?.is_verified)))
+                      );
+                      if (!isVerifiedCreator) {
+                        showToast("Verify your email and Identity KYC to publish monetized VIP posts.", "info");
+                        return;
+                      }
+                      setIsVip(true);
+                    }}
+                    style={{
+                      padding: "11px 12px",
+                      borderRadius: "14px",
+                      border: isVip ? "1.5px solid #f43f5e" : "1px solid #27272a",
+                      background: isVip ? "rgba(244,63,94,0.14)" : "#18181b",
+                      color: "#fafafa",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "9px"
+                    }}
+                  >
+                    <Lock size={17} color="#f43f5e" />
+                    <div>
+                      <div style={{ fontSize: "13px", fontWeight: 700, display: "flex", alignItems: "center", gap: "5px" }}>
+                        <span>VIP Only</span>
+                        <span style={monetizedBadgeStyle}>VIP</span>
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#a1a1aa" }}>Subscribers only</div>
+                    </div>
+                  </button>
+                </div>
+
+                {isVip && (
+                  <div style={vipInlineCardStyle}>
+                    {currentSubPrice > 0 ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <Sparkles size={14} color="#fda4af" style={{ flexShrink: 0 }} />
+                        <span style={{ fontSize: "12.5px", color: "#e4e4e7", lineHeight: 1.4 }}>
+                          Locked for VIP subscribers ({currentSubPrice.toLocaleString()} Stars/mo).
+                        </span>
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          <AlertCircle size={15} color="#fb7185" />
+                          <span style={{ fontSize: "13px", fontWeight: 700, color: "#fb7185" }}>Subscription Price Required</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          <div style={currencyInputWrapperStyle}>
+                            <StarMark size={14} />
+                            <input type="number" min="100" max="100000" step="100" placeholder="1500" value={newPriceInput} onChange={(e) => setNewPriceInput(e.target.value)} style={priceInputStyle} />
+                            <span style={{ color: "#71717a", fontSize: "12px" }}>/mo</span>
+                          </div>
+                          <button type="button" onClick={handleSavePrice} disabled={savingPrice || !newPriceInput || Number(newPriceInput) <= 0} style={savePriceBtnStyle}>
+                            {savingPrice ? "Saving..." : "Set Price"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {coverFrames.length > 0 && (
+                  <div style={{ background: "#18181b", border: "1px solid #27272a", borderRadius: "14px", padding: "10px 12px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#a1a1aa" }}>
+                        <ImageIcon size={13} /> Cover Frame
+                      </span>
+                      <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
+                        {selectedCoverIdx >= 0 ? formatDurationShort(coverFrames[selectedCoverIdx]?.timeSec || 0) : "Custom studio frame"}
+                      </span>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${coverFrames.length}, minmax(0, 1fr))`, gap: "6px" }}>
+                      {coverFrames.map((frame, idx) => {
+                        const isSelected = idx === selectedCoverIdx;
+                        return (
+                          <button
+                            key={`${frame.timeSec}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              handleSelectCoverFrame(idx);
+                              setStudioState((prev) => ({ ...prev, coverTime: Number(frame.timeSec || 0) }));
+                            }}
+                            style={{
+                              position: "relative",
+                              aspectRatio: "3 / 4",
+                              padding: 0,
+                              borderRadius: "8px",
+                              overflow: "hidden",
+                              border: isSelected ? "2px solid #e4e4e7" : "1px solid rgba(255,255,255,0.08)",
+                              opacity: isSelected ? 1 : 0.68,
+                              cursor: "pointer",
+                              backgroundColor: "#09090b"
+                            }}
+                          >
+                            <img src={frame.previewUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                            {isSelected && (
+                              <span style={{ position: "absolute", top: "4px", right: "4px", width: "16px", height: "16px", borderRadius: "50%", backgroundColor: "#e4e4e7", color: "#09090b", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                <Check size={10} strokeWidth={3} />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "11.5px", color: "#71717a" }}>
+                  <span>{formatDurationShort(videoDuration)} · {(videoFile.size / (1024 * 1024)).toFixed(1)} MB</span>
+                  <button
+                    type="button"
+                    onClick={() => { setShowDetailsSheet(false); handleReset(); }}
+                    style={{ background: "none", border: "none", color: "#fda4af", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                  >
+                    Discard Video
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canPost}
+                  onClick={handleUploadSubmit}
+                  style={{
+                    width: "100%",
+                    padding: "13px 18px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: canPost ? (isVip ? "linear-gradient(90deg, #e11d48, #f43f5e)" : "#e4e4e7") : "#27272a",
+                    color: canPost ? (isVip ? "#ffffff" : "#09090b") : "#71717a",
+                    fontSize: "14px",
+                    fontWeight: 700,
+                    cursor: canPost ? "pointer" : "not-allowed",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "7px"
+                  }}
+                >
+                  {isPreparing ? <><Loader2 size={15} className="spin-animation" /> Publishing…</> : (isVip ? "Share VIP Post" : "Share Post")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <MediaPickerSheet
+          isOpen={showMediaPicker}
+          onClose={() => setShowMediaPicker(false)}
+          mediaType="video"
+          title="Replace video"
+          subtitle="Select a new video from your device"
+          onSelectFile={(file) => handleFileSelect(file)}
+        />
+      </div>,
+      document.body
+    );
+  }
+
   return createPortal(
     <div style={{ ...backdropContainerStyle, ...(zIndex ? { zIndex } : {}) }}>
       <div
         style={{
           ...modalWindowStyle,
-          maxWidth: isDesktop && videoFile ? "940px" : "600px",
-          transition: "max-width 0.22s ease"
+          maxWidth: "100%",
+          width: "100%",
+          height: "100dvh",
+          minHeight: "100dvh"
         }}
       >
         {isAdminTargetMode && user?.username && (
@@ -815,8 +1265,8 @@ export default function CreatorUploadModal({
           </div>
         )}
 
-        {/* Composer Body */}
-        <div style={composerScrollAreaStyle}>
+        {/* Composer Body (Stage 0 Empty Picker) */}
+        <div style={{ ...composerScrollAreaStyle, maxWidth: "580px", width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
           <div style={composerLayoutRowStyle}>
             <div style={avatarColumnStyle}>
               <div style={avatarCircleStyle}>

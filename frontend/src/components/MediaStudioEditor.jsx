@@ -1,8 +1,8 @@
 /* =======================================================
-   Frontend Component: Instagram-Grade Media Studio Editor
-   Features: Live Preview, Edit (Trim/Speed/Crop/Rotate/Flip/
-   Filters/Adjust/Cover), Afrobeat Audio Mixer, Draggable Text,
-   Timed Captions + AI Assist, Interactive Stickers, Save/Drafts
+   Frontend Component: Fullscreen Instagram-Style Media Studio
+   Features: Edge-to-Edge Live Preview, Vertical Top-Right Tool
+   Rail (Music, Text, Stickers, Captions, Filters, Edit, Save),
+   Slide-Up Glass Sub-Modals, Direct Drag Overlays & Live Audio
    File: frontend/src/components/MediaStudioEditor.jsx
 ======================================================= */
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
@@ -20,7 +20,6 @@ import {
   Download,
   RotateCw,
   FlipHorizontal2,
-  Sliders,
   Sparkles,
   Undo2,
   Redo2,
@@ -33,7 +32,10 @@ import {
   Image as ImageIcon,
   Loader2,
   Copy,
-  Wand2
+  Wand2,
+  X,
+  RefreshCw,
+  Sliders
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import {
@@ -118,25 +120,30 @@ export default function MediaStudioEditor({
   onSaveDraft,
   savingDraft = false,
   onDurationReady,
+  onClose,
+  onReplaceMedia,
+  topCenterSlot = null,
+  bottomBarSlot = null,
+  externalSheetOpen = false,
   creatorUsername = "",
-  isVip = false,
   category = "community",
   maxDuration = 3600,
   showToast
 }) {
-  const [activeTab, setActiveTab] = useState("edit");
-  const [editSubTab, setEditSubTab] = useState(mediaType === "video" ? "trim" : "filters");
-  const [isPlaying, setIsPlaying] = useState(false);
+  // Active Instagram-style sub-modal: null | "audio" | "text" | "stickers" | "captions" | "filters" | "edit" | "save"
+  const [activeSheet, setActiveSheet] = useState(null);
+  const [filterSubMode, setFilterSubMode] = useState("presets"); // "presets" | "adjust"
+  const [isPlaying, setIsPlaying] = useState(mediaType === "video");
   const [currentTime, setCurrentTime] = useState(0);
   const [naturalDims, setNaturalDims] = useState({ width: 1080, height: 1920 });
   const [compareOriginal, setCompareOriginal] = useState(false);
 
-  // Selection & Drag state on preview stage
+  // Selection & Drag state on fullscreen stage
   const [selectedOverlay, setSelectedOverlay] = useState(null); // { type: 'text'|'sticker', id }
   const [snapGuides, setSnapGuides] = useState({ x: false, y: false });
   const dragRef = useRef(null);
 
-  // Undo / Redo stacks
+  // Undo / Redo history
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -147,13 +154,13 @@ export default function MediaStudioEditor({
   const [audioLoading, setAudioLoading] = useState(false);
   const [previewingTrackId, setPreviewingTrackId] = useState("");
 
-  // Text / Sticker quick inputs
+  // Text / Sticker / AI / Save state
   const [newTextInput, setNewTextInput] = useState("");
   const [stickerTextInput, setStickerTextInput] = useState("");
   const [aiLoadingMode, setAiLoadingMode] = useState("");
   const [savingToDevice, setSavingToDevice] = useState(false);
   const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 820 : false
+    typeof window !== "undefined" ? window.innerWidth >= 768 : false
   );
 
   const videoRef = useRef(null);
@@ -167,22 +174,22 @@ export default function MediaStudioEditor({
   const isVideo = mediaType === "video";
   const hasMusic = Boolean(state.audio?.trackId);
   const hasEdits = useMemo(() => hasActiveStudioEdits(state, { mediaType }), [state, mediaType]);
+  const anySubModalOpen = Boolean(activeSheet || externalSheetOpen);
 
-  // Responsive check
   useEffect(() => {
-    const onResize = () => setIsDesktop(window.innerWidth >= 820);
+    const onResize = () => setIsDesktop(window.innerWidth >= 768);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Reset edit subtab when switching mediaType
+  // Auto-play muted/loop preview smoothly on load like Instagram Reels/Stories
   useEffect(() => {
-    if (!isVideo && editSubTab === "trim") {
-      setEditSubTab("filters");
-    }
-  }, [isVideo, editSubTab]);
+    if (!isVideo || !previewUrl) return;
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+  }, [isVideo, previewUrl]);
 
-  // Helper to commit a state change with undo history
   const commitState = useCallback(
     (updater, { recordHistory = true } = {}) => {
       const next = typeof updater === "function" ? updater(state) : updater;
@@ -216,12 +223,12 @@ export default function MediaStudioEditor({
     commitState(fresh);
     setSelectedOverlay(null);
     onSoundTitleChange?.("");
-    showToast?.("Studio edits reset to original.", "info");
+    showToast?.("All edits cleared", "info");
   };
 
-  // Fetch Afrobeat audio catalog when Audio tab opens or search changes
+  // Load Afrobeat audio catalog when Audio sub-modal opens
   useEffect(() => {
-    if (activeTab !== "audio") return;
+    if (activeSheet !== "audio") return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       setAudioLoading(true);
@@ -245,9 +252,8 @@ export default function MediaStudioEditor({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeTab, audioSearch]);
+  }, [activeSheet, audioSearch]);
 
-  // Cleanup audio previews on unmount
   useEffect(() => {
     return () => {
       try {
@@ -258,7 +264,7 @@ export default function MediaStudioEditor({
     };
   }, []);
 
-  // Sync video playback rate & volume settings
+  // Sync video speed & volume settings
   useEffect(() => {
     const vid = videoRef.current;
     if (vid && isVideo) {
@@ -304,6 +310,16 @@ export default function MediaStudioEditor({
     setPreviewingTrackId("");
   }, []);
 
+  const closeSheet = useCallback(() => {
+    stopTrackCatalogPreview();
+    setActiveSheet(null);
+  }, [stopTrackCatalogPreview]);
+
+  const openSheet = useCallback((sheetId) => {
+    stopTrackCatalogPreview();
+    setActiveSheet((prev) => (prev === sheetId ? null : sheetId));
+  }, [stopTrackCatalogPreview]);
+
   const togglePlayPause = useCallback(() => {
     stopTrackCatalogPreview();
     if (isVideo) {
@@ -327,12 +343,12 @@ export default function MediaStudioEditor({
         }
         setIsPlaying(true);
       }
-    } else {
+    } else if (hasMusic) {
       if (isPlaying) {
         musicAudioRef.current?.pause();
         setIsPlaying(false);
       } else {
-        if (hasMusic && musicAudioRef.current) {
+        if (musicAudioRef.current) {
           musicAudioRef.current.currentTime = Number(state.audio?.startSec || 0) + currentTime;
           musicAudioRef.current.play().catch(() => {});
         }
@@ -393,13 +409,10 @@ export default function MediaStudioEditor({
     }
   };
 
-  // Dragging Text & Sticker overlays smoothly on the stage
+  // Dragging Text & Sticker overlays smoothly across fullscreen preview
   const startOverlayDrag = (e, type, item) => {
     e.stopPropagation();
     setSelectedOverlay({ type, id: item.id });
-    if (type === "text" && activeTab !== "text") setActiveTab("text");
-    if (type === "sticker" && activeTab !== "stickers") setActiveTab("stickers");
-
     const rect = stageFrameRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
 
@@ -412,8 +425,7 @@ export default function MediaStudioEditor({
       origX: Number(item.x ?? 50),
       origY: Number(item.y ?? 50),
       rectW: rect.width,
-      rectH: rect.height,
-      moved: false
+      rectH: rect.height
     };
   };
 
@@ -422,7 +434,6 @@ export default function MediaStudioEditor({
     if (!drag) return;
     const dxPct = ((e.clientX - drag.startClientX) / drag.rectW) * 100;
     const dyPct = ((e.clientY - drag.startClientY) / drag.rectH) * 100;
-    if (Math.abs(dxPct) > 0.4 || Math.abs(dyPct) > 0.4) drag.moved = true;
 
     let nx = Math.max(8, Math.min(92, drag.origX + dxPct));
     let ny = Math.max(8, Math.min(92, drag.origY + dyPct));
@@ -447,13 +458,13 @@ export default function MediaStudioEditor({
 
   // Text layer actions
   const addTextLayer = (initialText = "") => {
-    const text = (initialText || newTextInput || "Your text here").trim();
+    const text = (initialText || newTextInput || "Tap to edit").trim();
     const id = `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const nextLayer = {
       id,
       text,
       x: 50,
-      y: Math.min(76, 36 + (state.textLayers?.length || 0) * 10),
+      y: Math.min(72, 34 + (state.textLayers?.length || 0) * 10),
       scale: 1,
       rotation: 0,
       color: "#ffffff",
@@ -480,8 +491,8 @@ export default function MediaStudioEditor({
     const copy = {
       ...cur,
       id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      x: Math.min(85, Number(cur.x || 50) + 4),
-      y: Math.min(85, Number(cur.y || 50) + 6)
+      x: Math.min(84, Number(cur.x || 50) + 4),
+      y: Math.min(82, Number(cur.y || 50) + 6)
     };
     commitState({ ...state, textLayers: [...(state.textLayers || []), copy] });
     setSelectedOverlay({ type: "text", id: copy.id });
@@ -513,9 +524,7 @@ export default function MediaStudioEditor({
       const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       text = `🕒 ${nowStr}`;
     } else if (kind === "music") {
-      text = state.audio?.title
-        ? `🎵 ${state.audio.title}`
-        : "🎵 Afrobeat Vibes";
+      text = state.audio?.title ? `🎵 ${state.audio.title}` : "🎵 Afrobeat Vibes";
     }
 
     const nextSticker = {
@@ -524,7 +533,7 @@ export default function MediaStudioEditor({
       text,
       emoji: kind === "emoji" ? emoji : "",
       x: 50,
-      y: Math.min(78, 32 + ((state.stickers?.length || 0) % 5) * 10),
+      y: Math.min(72, 30 + ((state.stickers?.length || 0) % 5) * 9),
       scale: 1,
       rotation: 0
     };
@@ -543,7 +552,7 @@ export default function MediaStudioEditor({
     commitState({ ...state, stickers: nextList }, { recordHistory });
   };
 
-  // Audio selection & preview
+  // Audio catalog preview & select
   const togglePreviewCatalogTrack = (track) => {
     const el = previewTrackAudioRef.current;
     if (!el) return;
@@ -580,7 +589,17 @@ export default function MediaStudioEditor({
       }
     });
     onSoundTitleChange?.(label);
-    showToast?.(`Added track: ${track.title}`, "success");
+    showToast?.(`Added: ${track.title}`, "success");
+    // Auto-start music preview for photo stories so creator immediately hears the vibe
+    if (!isVideo) {
+      setTimeout(() => {
+        if (musicAudioRef.current) {
+          musicAudioRef.current.currentTime = 0;
+          musicAudioRef.current.play().catch(() => {});
+          setIsPlaying(true);
+        }
+      }, 80);
+    }
   };
 
   const clearMusicTrack = () => {
@@ -611,7 +630,7 @@ export default function MediaStudioEditor({
       id: `cap_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       start,
       end: Math.max(start + 0.5, end),
-      text: "Type caption here..."
+      text: "Type caption..."
     };
     commitState({ ...state, captions: [...(state.captions || []), cue] });
   };
@@ -635,7 +654,7 @@ export default function MediaStudioEditor({
       text
     }));
     commitState({ ...state, captions: cues });
-    showToast?.(`Generated ${cues.length} timed caption cues!`, "success");
+    showToast?.(`Created ${cues.length} timed captions`, "success");
   };
 
   const handleAiCaption = async (aiMode) => {
@@ -663,7 +682,7 @@ export default function MediaStudioEditor({
       const data = await res.json();
       if (res.ok && data.caption) {
         onCaptionChange(data.caption);
-        showToast?.("Caption updated with AI ✨", "success");
+        showToast?.("Caption polished with AI ✨", "success");
       } else {
         showToast?.(data.error || "Could not polish caption right now.", "error");
       }
@@ -674,7 +693,7 @@ export default function MediaStudioEditor({
     }
   };
 
-  // Capture Cover Frame from current video playhead
+  // Capture Cover Frame
   const handleCaptureCoverFrame = async () => {
     if (!isVideo || !videoRef.current) return;
     const blob = await captureEditedVideoFrameBlob({
@@ -684,16 +703,16 @@ export default function MediaStudioEditor({
       maxHeight: 1280
     });
     if (!blob) {
-      showToast?.("Play or scrub the video first to capture a cover frame.", "info");
+      showToast?.("Scrub video first to capture a cover frame.", "info");
       return;
     }
     const coverTimeRel = Math.max(0, currentTime - Number(state.trimStart || 0));
     commitState({ ...state, coverTime: Number(coverTimeRel.toFixed(2)) }, { recordHistory: false });
     onCoverCaptured?.(blob, URL.createObjectURL(blob));
-    showToast?.(`Cover frame set at ${formatClock(currentTime)}`, "success");
+    showToast?.(`Cover frame set (${formatClock(currentTime)})`, "success");
   };
 
-  // Save Draft (captures fresh thumbnail for draft preview card)
+  // Save Draft
   const handleTriggerSaveDraft = async () => {
     if (!onSaveDraft) return;
     let thumbBlob = null;
@@ -717,9 +736,10 @@ export default function MediaStudioEditor({
       }
     } catch (_) {}
     await onSaveDraft(thumbBlob);
+    closeSheet();
   };
 
-  // Save Edited Media to Device
+  // Save to Device
   const handleSaveToDevice = async (variant = "baked") => {
     if (!file) return;
     setSavingToDevice(true);
@@ -728,7 +748,7 @@ export default function MediaStudioEditor({
       if (!isVideo) {
         const baked = await bakeEditedPhotoToFile({ imageFile: file, studioState: state });
         triggerBlobDownload(baked, `${base}_studio.jpg`);
-        showToast?.("Edited photo saved to your device!", "success");
+        showToast?.("Edited photo saved to device!", "success");
       } else if (variant === "snapshot" && videoRef.current) {
         const snap = await captureEditedVideoFrameBlob({
           videoEl: videoRef.current,
@@ -737,21 +757,21 @@ export default function MediaStudioEditor({
           maxHeight: 1920,
           quality: 0.92
         });
-        if (!snap) throw new Error("Video frame not ready.");
+        if (!snap) throw new Error("Frame not ready.");
         triggerBlobDownload(snap, `${base}_frame.jpg`);
-        showToast?.("Edited frame saved to your device!", "success");
+        showToast?.("Edited frame saved to device!", "success");
       } else {
         triggerBlobDownload(file, file.name || `${base}.mp4`);
-        showToast?.("Video saved to your device!", "success");
+        showToast?.("Video saved to device!", "success");
       }
     } catch (err) {
-      showToast?.(err?.message || "Could not save file.", "error");
+      showToast?.(err?.message || "Could not save media.", "error");
     } finally {
       setSavingToDevice(false);
     }
   };
 
-  // Derived preview styles
+  // Derived visual preview styles
   const liveCssFilter = compareOriginal
     ? "none"
     : buildCssFilterString(state.filterPreset, state.adjustments);
@@ -762,20 +782,34 @@ export default function MediaStudioEditor({
     ? "none"
     : `rotate(${Number(state.rotate || 0)}deg) scaleX(${state.flipH ? -1 : 1})`;
 
-  const stageAspectStyle = useMemo(() => {
-    const aspectChoice = state.aspect || "original";
-    if (aspectChoice === "9:16") return { aspectRatio: "9 / 16" };
-    if (aspectChoice === "4:5") return { aspectRatio: "4 / 5" };
-    if (aspectChoice === "1:1") return { aspectRatio: "1 / 1" };
-    if (aspectChoice === "16:9") return { aspectRatio: "16 / 9" };
-    if (mode === "story") return { aspectRatio: "9 / 16" };
-    const w = naturalDims.width || 9;
-    const h = naturalDims.height || 16;
-    const clampedRatio = Math.max(9 / 16, Math.min(16 / 9, w / h));
-    return { aspectRatio: `${clampedRatio.toFixed(3)}` };
-  }, [state.aspect, mode, naturalDims]);
+  const isPortraitMedia = (naturalDims.height || 1920) >= (naturalDims.width || 1080);
 
-  // Active timed caption cue for current playhead
+  // Compute exact fullscreen media frame box so overlays align 1:1 with exported PNG
+  const stageBoxStyle = useMemo(() => {
+    const aspectChoice = state.aspect || "original";
+    if (aspectChoice === "9:16") {
+      return { aspectRatio: "9 / 16", height: "100%", maxWidth: "100%", width: !isDesktop ? "100%" : "auto" };
+    }
+    if (aspectChoice === "4:5") {
+      return { aspectRatio: "4 / 5", maxHeight: "100%", maxWidth: "100%", width: !isDesktop ? "100%" : "auto", height: isDesktop ? "94%" : "auto" };
+    }
+    if (aspectChoice === "1:1") {
+      return { aspectRatio: "1 / 1", maxHeight: "94%", maxWidth: "100%", width: !isDesktop ? "100%" : "auto", height: isDesktop ? "88%" : "auto" };
+    }
+    if (aspectChoice === "16:9") {
+      return { aspectRatio: "16 / 9", width: "100%", maxHeight: "100%" };
+    }
+    // Original aspect: edge-to-edge full height on mobile for portrait media, crisp centered full-height on desktop
+    if (!isDesktop && isPortraitMedia) {
+      return { width: "100%", height: "100%" };
+    }
+    const ratio = (naturalDims.width || 9) / (naturalDims.height || 16);
+    if (ratio >= 1) {
+      return { aspectRatio: `${ratio.toFixed(4)}`, width: "100%", maxHeight: "100%" };
+    }
+    return { aspectRatio: `${ratio.toFixed(4)}`, height: "100%", maxWidth: "100%" };
+  }, [state.aspect, isDesktop, isPortraitMedia, naturalDims]);
+
   const relPlayhead = isVideo ? Math.max(0, currentTime - Number(state.trimStart || 0)) : currentTime;
   const activeCaptionCue = useMemo(() => {
     if (compareOriginal || !Array.isArray(state.captions)) return null;
@@ -793,29 +827,67 @@ export default function MediaStudioEditor({
     [selectedOverlay, state.stickers]
   );
 
-  const tabs = [
-    { id: "edit", label: "Edit", icon: Sliders, dot: state.filterPreset !== "none" || state.rotate !== 0 || state.flipH || state.aspect !== "original" || state.speed !== 1 || Number(state.trimStart || 0) > 0.15 },
-    { id: "audio", label: "Audio", icon: Music, dot: hasMusic || Boolean(state.audio?.muteOriginal) },
-    { id: "text", label: "Text", icon: Type, dot: (state.textLayers?.length || 0) > 0 },
-    { id: "captions", label: "Captions", icon: Captions, dot: (state.captions?.length || 0) > 0 },
-    { id: "stickers", label: "Stickers", icon: Smile, dot: (state.stickers?.length || 0) > 0 },
-    { id: "save", label: "Save", icon: Bookmark, dot: false }
-  ];
-
   const srcDur = Number(state.sourceDuration || 0);
   const trimStart = Number(state.trimStart || 0);
   const trimEnd = Number(state.trimEnd || srcDur || 0);
 
+  const filterActive =
+    (state.filterPreset && state.filterPreset !== "none") ||
+    Math.abs(Number(state.adjustments?.brightness || 0)) >= 2 ||
+    Math.abs(Number(state.adjustments?.contrast || 0)) >= 2 ||
+    Math.abs(Number(state.adjustments?.saturation || 0)) >= 2 ||
+    Math.abs(Number(state.adjustments?.warmth || 0)) >= 2 ||
+    Math.abs(Number(state.adjustments?.vignette || 0)) >= 2;
+
+  const editActive =
+    state.rotate !== 0 ||
+    state.flipH ||
+    (state.aspect && state.aspect !== "original") ||
+    (isVideo && (Math.abs(Number(state.speed || 1) - 1) >= 0.04 || trimStart > 0.15 || (srcDur > 0 && trimEnd < srcDur - 0.2)));
+
+  // Vertical Top-Right Instagram Tool Rail items
+  const railTools = [
+    { id: "audio", label: "Music", icon: Music, active: hasMusic || Boolean(state.audio?.muteOriginal) },
+    { id: "text", label: "Text", icon: Type, active: (state.textLayers?.length || 0) > 0 },
+    { id: "stickers", label: "Stickers", icon: Smile, active: (state.stickers?.length || 0) > 0 },
+    { id: "captions", label: "Captions", icon: Captions, active: (state.captions?.length || 0) > 0 },
+    { id: "filters", label: "Filters", icon: Sparkles, active: filterActive },
+    { id: "edit", label: "Edit", icon: Scissors, active: editActive },
+    { id: "save", label: "Save", icon: Download, active: false }
+  ];
+
+  const sheetTitleMap = {
+    audio: { title: "Music & Audio", icon: Music },
+    text: { title: "Text Overlay", icon: Type },
+    stickers: { title: "Stickers & Emojis", icon: Smile },
+    captions: { title: "Captions & AI Assist", icon: Captions },
+    filters: { title: "Filters & Color", icon: Sparkles },
+    edit: { title: isVideo ? "Trim, Speed & Frame" : "Crop & Frame", icon: Scissors },
+    save: { title: "Save & Drafts", icon: Bookmark }
+  };
+
   return (
     <div
       style={{
-        display: "grid",
-        gridTemplateColumns: isDesktop ? "minmax(280px, 340px) minmax(0, 1fr)" : "1fr",
-        gap: "14px",
-        alignItems: "start"
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        backgroundColor: "#000000",
+        overflow: "hidden",
+        userSelect: "none",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center"
+      }}
+      onClick={() => {
+        if (activeSheet) {
+          closeSheet();
+        } else {
+          setSelectedOverlay(null);
+        }
       }}
     >
-      {/* Hidden synced Afrobeat audio elements */}
+      {/* Hidden synced Afrobeat audio players */}
       <audio
         ref={musicAudioRef}
         src={hasMusic ? `${APP_CONFIG.apiUrl}/api/creator/studio/audio/${encodeURIComponent(state.audio.trackId)}/stream` : undefined}
@@ -826,843 +898,1432 @@ export default function MediaStudioEditor({
       <audio ref={previewTrackAudioRef} onEnded={() => setPreviewingTrackId("")} style={{ display: "none" }} />
 
       {/* ===================================================
-          LEFT / TOP: INTERACTIVE LIVE PREVIEW STAGE
+          1. FULLSCREEN EDGE-TO-EDGE MEDIA PREVIEW CANVAS
       =================================================== */}
       <div
+        ref={stageFrameRef}
+        onPointerMove={moveOverlayDrag}
+        onPointerUp={endOverlayDrag}
+        onPointerCancel={endOverlayDrag}
         style={{
-          background: "#09090b",
-          border: "1px solid #27272a",
-          borderRadius: "16px",
-          padding: "10px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "10px"
+          position: "relative",
+          ...stageBoxStyle,
+          overflow: "hidden",
+          backgroundColor: "#000000",
+          touchAction: "none",
+          transition: "transform 0.22s ease"
         }}
       >
-        {/* Top Stage Bar: Undo/Redo, Compare Original, Reset */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={!undoStack.length}
-              title="Undo"
-              style={miniIconBtnStyle(!undoStack.length)}
-            >
-              <Undo2 size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={!redoStack.length}
-              title="Redo"
-              style={miniIconBtnStyle(!redoStack.length)}
-            >
-              <Redo2 size={14} />
-            </button>
-            {hasEdits && (
-              <button
-                type="button"
-                onPointerDown={() => setCompareOriginal(true)}
-                onPointerUp={() => setCompareOriginal(false)}
-                onPointerLeave={() => setCompareOriginal(false)}
-                style={{
-                  ...miniPillBtnStyle,
-                  background: compareOriginal ? "#e4e4e7" : "#18181b",
-                  color: compareOriginal ? "#09090b" : "#d4d4d8"
-                }}
-              >
-                <Eye size={12} />
-                <span>{compareOriginal ? "Original" : "Compare"}</span>
-              </button>
-            )}
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            {hasEdits && (
-              <button
-                type="button"
-                onClick={handleResetAll}
-                title="Reset all studio edits"
-                style={{ ...miniPillBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}
-              >
-                <RotateCcw size={11} />
-                <span>Reset</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Aspect-Locked Live Preview Canvas */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-            background: "#000000",
-            borderRadius: "12px",
-            overflow: "hidden",
-            minHeight: isDesktop ? "390px" : "300px",
-            maxHeight: isDesktop ? "480px" : "390px",
-            position: "relative"
-          }}
-          onClick={() => setSelectedOverlay(null)}
-        >
-          <div
-            ref={stageFrameRef}
-            onPointerMove={moveOverlayDrag}
-            onPointerUp={endOverlayDrag}
-            onPointerCancel={endOverlayDrag}
+        {isVideo ? (
+          <video
+            ref={videoRef}
+            src={previewUrl}
+            playsInline
+            loop
+            onLoadedMetadata={handleVideoLoadedMetadata}
+            onTimeUpdate={handleVideoTimeUpdate}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeSheet) {
+                closeSheet();
+                return;
+              }
+              setSelectedOverlay(null);
+              togglePlayPause();
+            }}
             style={{
-              position: "relative",
-              ...stageAspectStyle,
-              maxWidth: "100%",
-              maxHeight: isDesktop ? "470px" : "380px",
-              height: mode === "story" || state.aspect === "9:16" ? (isDesktop ? "460px" : "370px") : "auto",
-              width: state.aspect === "16:9" ? "100%" : "auto",
-              overflow: "hidden",
-              borderRadius: "8px",
-              background: "#000",
-              userSelect: "none",
-              touchAction: "none"
+              width: "100%",
+              height: "100%",
+              objectFit: state.aspect !== "original" || (!isDesktop && isPortraitMedia) ? "cover" : "contain",
+              display: "block",
+              filter: liveCssFilter,
+              transform: liveTransform,
+              transition: "filter 0.14s ease"
+            }}
+          />
+        ) : (
+          <img
+            src={previewUrl}
+            alt="Fullscreen studio preview"
+            onLoad={handleImageLoad}
+            draggable={false}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeSheet) {
+                closeSheet();
+              } else {
+                setSelectedOverlay(null);
+                if (hasMusic) togglePlayPause();
+              }
+            }}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: state.aspect !== "original" || (!isDesktop && isPortraitMedia) ? "cover" : "contain",
+              display: "block",
+              filter: liveCssFilter,
+              transform: liveTransform,
+              transition: "filter 0.14s ease"
+            }}
+          />
+        )}
+
+        {/* Live Vignette */}
+        {liveVignette > 0.02 && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              background: `radial-gradient(circle, rgba(0,0,0,0) 36%, rgba(0,0,0,${liveVignette.toFixed(2)}) 100%)`
+            }}
+          />
+        )}
+
+        {/* Center Paused Play Indicator */}
+        {isVideo && !isPlaying && !anySubModalOpen && (
+          <div
+            style={{
+              position: "absolute",
+              top: "50%",
+              left: "50%",
+              transform: "translate(-50%, -50%)",
+              width: "64px",
+              height: "64px",
+              borderRadius: "50%",
+              background: "rgba(9,9,11,0.56)",
+              backdropFilter: "blur(10px)",
+              WebkitBackdropFilter: "blur(10px)",
+              border: "1px solid rgba(255,255,255,0.2)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              pointerEvents: "none",
+              zIndex: 15
             }}
           >
-            {isVideo ? (
-              <video
-                ref={videoRef}
-                src={previewUrl}
-                playsInline
-                onLoadedMetadata={handleVideoLoadedMetadata}
-                onTimeUpdate={handleVideoTimeUpdate}
-                onEnded={() => setIsPlaying(false)}
-                onClick={(e) => {
+            <Play size={28} fill="#ffffff" color="#ffffff" style={{ marginLeft: "3px" }} />
+          </div>
+        )}
+
+        {/* Center Snap Crosshair Guides */}
+        {snapGuides.x && (
+          <div style={{ position: "absolute", top: 0, bottom: 0, left: "50%", width: "1.5px", background: "rgba(56,189,248,0.9)", pointerEvents: "none", zIndex: 34 }} />
+        )}
+        {snapGuides.y && (
+          <div style={{ position: "absolute", left: 0, right: 0, top: "50%", height: "1.5px", background: "rgba(56,189,248,0.9)", pointerEvents: "none", zIndex: 34 }} />
+        )}
+
+        {/* Draggable Sticker Layers */}
+        {!compareOriginal &&
+          (state.stickers || []).map((st) => {
+            const isSel = selectedOverlay?.type === "sticker" && selectedOverlay.id === st.id;
+            return (
+              <div
+                key={st.id}
+                onPointerDown={(e) => startOverlayDrag(e, "sticker", st)}
+                onDoubleClick={(e) => {
                   e.stopPropagation();
-                  setSelectedOverlay(null);
-                  togglePlayPause();
+                  setSelectedOverlay({ type: "sticker", id: st.id });
+                  openSheet("stickers");
                 }}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: state.aspect && state.aspect !== "original" ? "cover" : "contain",
-                  display: "block",
-                  filter: liveCssFilter,
-                  transform: liveTransform,
-                  transition: "filter 0.12s ease"
-                }}
-              />
-            ) : (
-              <img
-                src={previewUrl}
-                alt="Studio preview"
-                onLoad={handleImageLoad}
-                draggable={false}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: state.aspect && state.aspect !== "original" ? "cover" : "contain",
-                  display: "block",
-                  filter: liveCssFilter,
-                  transform: liveTransform,
-                  transition: "filter 0.12s ease"
-                }}
-              />
-            )}
-
-            {/* Live Vignette Overlay */}
-            {liveVignette > 0.02 && (
-              <div
+                onClick={(e) => e.stopPropagation()}
                 style={{
                   position: "absolute",
-                  inset: 0,
-                  pointerEvents: "none",
-                  background: `radial-gradient(circle, rgba(0,0,0,0) 38%, rgba(0,0,0,${liveVignette.toFixed(2)}) 100%)`
-                }}
-              />
-            )}
-
-            {/* Center Snap Guides during drag */}
-            {snapGuides.x && (
-              <div
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  bottom: 0,
-                  left: "50%",
-                  width: "1px",
-                  background: "rgba(56,189,248,0.85)",
-                  pointerEvents: "none",
-                  zIndex: 40
-                }}
-              />
-            )}
-            {snapGuides.y && (
-              <div
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  top: "50%",
-                  height: "1px",
-                  background: "rgba(56,189,248,0.85)",
-                  pointerEvents: "none",
-                  zIndex: 40
-                }}
-              />
-            )}
-
-            {/* Draggable Sticker Layers */}
-            {!compareOriginal &&
-              (state.stickers || []).map((st) => {
-                const isSel = selectedOverlay?.type === "sticker" && selectedOverlay.id === st.id;
-                return (
-                  <div
-                    key={st.id}
-                    onPointerDown={(e) => startOverlayDrag(e, "sticker", st)}
-                    onClick={(e) => e.stopPropagation()}
-                    style={{
-                      position: "absolute",
-                      left: `${st.x ?? 50}%`,
-                      top: `${st.y ?? 45}%`,
-                      transform: `translate(-50%, -50%) rotate(${st.rotation || 0}deg) scale(${st.scale || 1})`,
-                      cursor: "grab",
-                      touchAction: "none",
-                      zIndex: isSel ? 30 : 20,
-                      padding: isSel ? "3px" : "0",
-                      borderRadius: "999px",
-                      outline: isSel ? "1.5px dashed rgba(255,255,255,0.85)" : "none",
-                      outlineOffset: "3px"
-                    }}
-                  >
-                    {st.kind === "emoji" ? (
-                      <span style={{ fontSize: "38px", lineHeight: 1, filter: "drop-shadow(0 3px 6px rgba(0,0,0,0.45))" }}>
-                        {st.emoji || "🔥"}
-                      </span>
-                    ) : (
-                      <span
-                        style={{
-                          ...getStickerDisplayStyle(st.kind),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          padding: "5px 12px",
-                          borderRadius: "999px",
-                          fontSize: "12px",
-                          fontWeight: 800,
-                          whiteSpace: "nowrap",
-                          boxShadow: "0 4px 14px rgba(0,0,0,0.35)"
-                        }}
-                      >
-                        {st.text}
-                      </span>
-                    )}
-                    {isSel && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteOverlay("sticker", st.id);
-                        }}
-                        style={overlayDeleteDotStyle}
-                        aria-label="Delete sticker"
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-
-            {/* Draggable Text Layers */}
-            {!compareOriginal &&
-              (state.textLayers || []).map((layer) => {
-                const isSel = selectedOverlay?.type === "text" && selectedOverlay.id === layer.id;
-                const fontMeta = TEXT_FONTS.find((f) => f.id === layer.font) || TEXT_FONTS[0];
-                const col = layer.color || "#ffffff";
-                const bgMode = layer.bgMode || "solid";
-                let boxStyle = { color: col, background: "transparent", padding: "3px 8px" };
-                if (bgMode === "solid") {
-                  boxStyle = {
-                    background: col.toLowerCase() === "#ffffff" ? "rgba(9,9,11,0.86)" : col,
-                    color: col.toLowerCase() === "#ffffff" || col.toLowerCase() === "#111111" ? "#ffffff" : "#09090b",
-                    padding: "5px 11px",
-                    borderRadius: "8px"
-                  };
-                } else if (bgMode === "frosted") {
-                  boxStyle = {
-                    background: "rgba(24,24,27,0.62)",
-                    backdropFilter: "blur(8px)",
-                    border: "1px solid rgba(255,255,255,0.2)",
-                    color: col,
-                    padding: "5px 11px",
-                    borderRadius: "8px"
-                  };
-                } else if (bgMode === "outline") {
-                  boxStyle = {
-                    color: col,
-                    textShadow: "-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000",
-                    padding: "3px 8px"
-                  };
-                } else {
-                  boxStyle = {
-                    color: col,
-                    textShadow: layer.font === "neon" ? `0 0 12px ${col}, 0 0 24px ${col}` : "0 2px 8px rgba(0,0,0,0.85)",
-                    padding: "3px 8px"
-                  };
-                }
-
-                return (
-                  <div
-                    key={layer.id}
-                    onPointerDown={(e) => startOverlayDrag(e, "text", layer)}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedOverlay({ type: "text", id: layer.id });
-                      setActiveTab("text");
-                      setTimeout(() => textEditorInputRef.current?.focus(), 40);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    style={{
-                      position: "absolute",
-                      left: `${layer.x ?? 50}%`,
-                      top: `${layer.y ?? 50}%`,
-                      transform: `translate(-50%, -50%) rotate(${layer.rotation || 0}deg) scale(${layer.scale || 1})`,
-                      maxWidth: "84%",
-                      cursor: "grab",
-                      touchAction: "none",
-                      zIndex: isSel ? 32 : 22,
-                      outline: isSel ? "1.5px dashed rgba(255,255,255,0.9)" : "none",
-                      outlineOffset: "4px",
-                      borderRadius: "8px"
-                    }}
-                  >
-                    <div
-                      style={{
-                        ...boxStyle,
-                        fontFamily: fontMeta.family,
-                        fontWeight: fontMeta.weight,
-                        fontSize: "16px",
-                        lineHeight: 1.24,
-                        textAlign: "center",
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word"
-                      }}
-                    >
-                      {layer.text}
-                    </div>
-                    {isSel && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteOverlay("text", layer.id);
-                        }}
-                        style={overlayDeleteDotStyle}
-                        aria-label="Delete text"
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-
-            {/* Live Timed Captions Overlay */}
-            {activeCaptionCue && (
-              <div
-                style={{
-                  position: "absolute",
-                  left: "8%",
-                  right: "8%",
-                  top: state.captionPosition === "top" ? "12%" : state.captionPosition === "center" ? "50%" : "auto",
-                  bottom: state.captionPosition === "bottom" ? "10%" : "auto",
-                  transform: state.captionPosition === "center" ? "translateY(-50%)" : "none",
-                  display: "flex",
-                  justifyContent: "center",
-                  pointerEvents: "none",
-                  zIndex: 25
+                  left: `${st.x ?? 50}%`,
+                  top: `${st.y ?? 45}%`,
+                  transform: `translate(-50%, -50%) rotate(${st.rotation || 0}deg) scale(${st.scale || 1})`,
+                  cursor: "grab",
+                  touchAction: "none",
+                  zIndex: isSel ? 28 : 20,
+                  borderRadius: "999px",
+                  outline: isSel ? "1.5px dashed rgba(255,255,255,0.9)" : "none",
+                  outlineOffset: "5px"
                 }}
               >
-                <span
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 800,
-                    textAlign: "center",
-                    lineHeight: 1.28,
-                    padding: state.captionStyle === "classic" || state.captionStyle === "pop" ? "5px 11px" : "2px 6px",
-                    borderRadius: "8px",
-                    background:
-                      state.captionStyle === "pop"
-                        ? "#facc15"
-                        : state.captionStyle === "classic"
-                          ? "rgba(0,0,0,0.72)"
-                          : "transparent",
-                    color:
-                      state.captionStyle === "pop"
-                        ? "#111111"
-                        : state.captionStyle === "cinema"
-                          ? "#fef08a"
-                          : "#ffffff",
-                    textShadow:
-                      state.captionStyle === "cinema" || state.captionStyle === "minimal"
-                        ? "0 2px 6px rgba(0,0,0,0.95)"
-                        : "none"
-                  }}
-                >
-                  {activeCaptionCue.text}
-                </span>
+                {st.kind === "emoji" ? (
+                  <span style={{ fontSize: "48px", lineHeight: 1, filter: "drop-shadow(0 4px 10px rgba(0,0,0,0.45))" }}>
+                    {st.emoji || "🔥"}
+                  </span>
+                ) : (
+                  <span
+                    style={{
+                      ...getStickerDisplayStyle(st.kind),
+                      display: "inline-flex",
+                      alignItems: "center",
+                      padding: "7px 15px",
+                      borderRadius: "999px",
+                      fontSize: "14px",
+                      fontWeight: 800,
+                      whiteSpace: "nowrap",
+                      boxShadow: "0 6px 18px rgba(0,0,0,0.4)"
+                    }}
+                  >
+                    {st.text}
+                  </span>
+                )}
+                {isSel && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteOverlay("sticker", st.id);
+                    }}
+                    style={overlayDeleteDotStyle}
+                    aria-label="Delete sticker"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
-            )}
+            );
+          })}
 
-            {/* Selected Music Pill Badge */}
-            {hasMusic && !compareOriginal && (
+        {/* Draggable Text Layers */}
+        {!compareOriginal &&
+          (state.textLayers || []).map((layer) => {
+            const isSel = selectedOverlay?.type === "text" && selectedOverlay.id === layer.id;
+            const fontMeta = TEXT_FONTS.find((f) => f.id === layer.font) || TEXT_FONTS[0];
+            const col = layer.color || "#ffffff";
+            const bgMode = layer.bgMode || "solid";
+            let boxStyle = { color: col, background: "transparent", padding: "4px 10px" };
+            if (bgMode === "solid") {
+              boxStyle = {
+                background: col.toLowerCase() === "#ffffff" ? "rgba(9,9,11,0.88)" : col,
+                color: col.toLowerCase() === "#ffffff" || col.toLowerCase() === "#111111" ? "#ffffff" : "#09090b",
+                padding: "7px 14px",
+                borderRadius: "10px"
+              };
+            } else if (bgMode === "frosted") {
+              boxStyle = {
+                background: "rgba(24,24,27,0.62)",
+                backdropFilter: "blur(10px)",
+                WebkitBackdropFilter: "blur(10px)",
+                border: "1px solid rgba(255,255,255,0.22)",
+                color: col,
+                padding: "7px 14px",
+                borderRadius: "10px"
+              };
+            } else if (bgMode === "outline") {
+              boxStyle = {
+                color: col,
+                textShadow: "-2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000",
+                padding: "4px 10px"
+              };
+            } else {
+              boxStyle = {
+                color: col,
+                textShadow: layer.font === "neon" ? `0 0 14px ${col}, 0 0 28px ${col}` : "0 2px 10px rgba(0,0,0,0.9)",
+                padding: "4px 10px"
+              };
+            }
+
+            return (
               <div
+                key={layer.id}
+                onPointerDown={(e) => startOverlayDrag(e, "text", layer)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedOverlay({ type: "text", id: layer.id });
+                  openSheet("text");
+                  setTimeout(() => textEditorInputRef.current?.focus(), 60);
+                }}
+                onClick={(e) => e.stopPropagation()}
                 style={{
                   position: "absolute",
-                  top: "10px",
-                  left: "10px",
-                  right: "10px",
-                  display: "flex",
-                  justifyContent: "center",
-                  pointerEvents: "none",
-                  zIndex: 18
+                  left: `${layer.x ?? 50}%`,
+                  top: `${layer.y ?? 50}%`,
+                  transform: `translate(-50%, -50%) rotate(${layer.rotation || 0}deg) scale(${layer.scale || 1})`,
+                  maxWidth: "84%",
+                  cursor: "grab",
+                  touchAction: "none",
+                  zIndex: isSel ? 29 : 22,
+                  outline: isSel ? "1.5px dashed rgba(255,255,255,0.9)" : "none",
+                  outlineOffset: "5px",
+                  borderRadius: "10px"
                 }}
               >
                 <div
                   style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    padding: "4px 10px",
-                    borderRadius: "999px",
-                    background: "rgba(9,9,11,0.72)",
-                    border: "1px solid rgba(255,255,255,0.16)",
-                    color: "#fafafa",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    maxWidth: "90%"
+                    ...boxStyle,
+                    fontFamily: fontMeta.family,
+                    fontWeight: fontMeta.weight,
+                    fontSize: "20px",
+                    lineHeight: 1.24,
+                    textAlign: "center",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word"
                   }}
                 >
-                  <Music size={11} color="#f43f5e" style={{ flexShrink: 0 }} />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {state.audio.title}
-                  </span>
+                  {layer.text}
                 </div>
+                {isSel && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteOverlay("text", layer.id);
+                    }}
+                    style={overlayDeleteDotStyle}
+                    aria-label="Delete text"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
-            )}
+            );
+          })}
+
+        {/* Live Timed Captions Overlay */}
+        {activeCaptionCue && (
+          <div
+            style={{
+              position: "absolute",
+              left: "8%",
+              right: "8%",
+              top: state.captionPosition === "top" ? "15%" : state.captionPosition === "center" ? "50%" : "auto",
+              bottom: state.captionPosition === "bottom" ? "18%" : "auto",
+              transform: state.captionPosition === "center" ? "translateY(-50%)" : "none",
+              display: "flex",
+              justifyContent: "center",
+              pointerEvents: "none",
+              zIndex: 25
+            }}
+          >
+            <span
+              style={{
+                fontSize: "15px",
+                fontWeight: 800,
+                textAlign: "center",
+                lineHeight: 1.3,
+                padding: state.captionStyle === "classic" || state.captionStyle === "pop" ? "6px 13px" : "2px 6px",
+                borderRadius: "9px",
+                background:
+                  state.captionStyle === "pop"
+                    ? "#facc15"
+                    : state.captionStyle === "classic"
+                      ? "rgba(0,0,0,0.74)"
+                      : "transparent",
+                color:
+                  state.captionStyle === "pop"
+                    ? "#111111"
+                    : state.captionStyle === "cinema"
+                      ? "#fef08a"
+                      : "#ffffff",
+                textShadow:
+                  state.captionStyle === "cinema" || state.captionStyle === "minimal"
+                    ? "0 2px 8px rgba(0,0,0,0.95)"
+                    : "none"
+              }}
+            >
+              {activeCaptionCue.text}
+            </span>
           </div>
+        )}
+      </div>
+
+      {/* ===================================================
+          2. TOP FLOATING GRADIENT HEADER
+      =================================================== */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          padding: "calc(10px + env(safe-area-inset-top)) 12px 22px 12px",
+          background: "linear-gradient(180deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.22) 65%, transparent 100%)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          zIndex: 36,
+          pointerEvents: "none"
+        }}
+      >
+        {/* Left: Close (48x48 touch target) + Undo/Redo/Compare */}
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close studio"
+              style={{
+                width: "48px",
+                height: "48px",
+                minWidth: "48px",
+                minHeight: "48px",
+                borderRadius: "999px",
+                border: "1px solid rgba(255,255,255,0.16)",
+                background: "rgba(12,12,16,0.58)",
+                backdropFilter: "blur(12px)",
+                WebkitBackdropFilter: "blur(12px)",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer"
+              }}
+            >
+              <X size={21} strokeWidth={2.2} />
+            </button>
+          )}
+
+          {onReplaceMedia && (
+            <button
+              type="button"
+              onClick={onReplaceMedia}
+              title="Swap media"
+              aria-label="Swap media"
+              style={topGlassIconBtnStyle(false)}
+            >
+              <RefreshCw size={15} />
+            </button>
+          )}
+
+          {undoStack.length > 0 && (
+            <button type="button" onClick={handleUndo} title="Undo" aria-label="Undo" style={topGlassIconBtnStyle(false)}>
+              <Undo2 size={15} />
+            </button>
+          )}
+          {redoStack.length > 0 && (
+            <button type="button" onClick={handleRedo} title="Redo" aria-label="Redo" style={topGlassIconBtnStyle(false)}>
+              <Redo2 size={15} />
+            </button>
+          )}
         </div>
 
-        {/* Transport Controls: Play/Pause, Scrubber, Mute */}
+        {/* Center: Active Music Pill OR Custom Slot */}
+        <div style={{ pointerEvents: "auto", minWidth: 0, display: "flex", justifyContent: "center", flex: 1 }}>
+          {hasMusic ? (
+            <button
+              type="button"
+              onClick={() => openSheet("audio")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "7px 13px",
+                borderRadius: "999px",
+                border: "1px solid rgba(255,255,255,0.18)",
+                background: "rgba(12,12,16,0.68)",
+                backdropFilter: "blur(14px)",
+                WebkitBackdropFilter: "blur(14px)",
+                color: "#fafafa",
+                fontSize: "12px",
+                fontWeight: 600,
+                maxWidth: "230px",
+                cursor: "pointer"
+              }}
+            >
+              <Music size={12} color="#f43f5e" style={{ flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {state.audio.title}
+              </span>
+            </button>
+          ) : (
+            topCenterSlot
+          )}
+        </div>
+
+        {/* Right: Compare Original & Mute Audio */}
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}>
+          {hasEdits && (
+            <button
+              type="button"
+              onPointerDown={() => setCompareOriginal(true)}
+              onPointerUp={() => setCompareOriginal(false)}
+              onPointerLeave={() => setCompareOriginal(false)}
+              title="Hold to compare original"
+              aria-label="Hold to compare original"
+              style={{
+                ...topGlassIconBtnStyle(false),
+                background: compareOriginal ? "#e4e4e7" : "rgba(12,12,16,0.58)",
+                color: compareOriginal ? "#09090b" : "#ffffff"
+              }}
+            >
+              <Eye size={16} />
+            </button>
+          )}
+          {isVideo && (
+            <button
+              type="button"
+              onClick={() =>
+                commitState({
+                  ...state,
+                  audio: { ...state.audio, muteOriginal: !state.audio?.muteOriginal }
+                })
+              }
+              title={state.audio?.muteOriginal ? "Unmute original audio" : "Mute original audio"}
+              aria-label={state.audio?.muteOriginal ? "Unmute" : "Mute"}
+              style={topGlassIconBtnStyle(Boolean(state.audio?.muteOriginal))}
+            >
+              {state.audio?.muteOriginal ? <VolumeX size={16} color="#f43f5e" /> : <Volume2 size={16} />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* ===================================================
+          3. INSTAGRAM-STYLE RIGHT-SIDE VERTICAL TOOL RAIL
+             (Top-to-Bottom: Music, Text, Stickers, Captions, Filters, Edit, Save)
+      =================================================== */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute",
+          top: "calc(72px + env(safe-area-inset-top))",
+          right: "12px",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: "11px",
+          zIndex: 35,
+          opacity: anySubModalOpen ? 0 : 1,
+          transform: anySubModalOpen ? "translateX(14px)" : "translateX(0)",
+          pointerEvents: anySubModalOpen ? "none" : "auto",
+          transition: "opacity 0.18s ease, transform 0.2s ease"
+        }}
+      >
+        {railTools.map((tool) => {
+          const Icon = tool.icon;
+          const isOpen = activeSheet === tool.id;
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              onClick={() => openSheet(tool.id)}
+              aria-label={tool.label}
+              style={{
+                background: "transparent",
+                border: "none",
+                padding: 0,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "3px",
+                cursor: "pointer",
+                WebkitTapHighlightColor: "transparent"
+              }}
+            >
+              <div
+                style={{
+                  position: "relative",
+                  width: "44px",
+                  height: "44px",
+                  borderRadius: "999px",
+                  background: isOpen ? "#e4e4e7" : "rgba(12, 12, 16, 0.56)",
+                  backdropFilter: "blur(14px)",
+                  WebkitBackdropFilter: "blur(14px)",
+                  border: tool.active
+                    ? "1.5px solid rgba(244, 63, 94, 0.8)"
+                    : "1px solid rgba(255, 255, 255, 0.18)",
+                  color: isOpen ? "#09090b" : "#ffffff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  boxShadow: "0 4px 16px rgba(0, 0, 0, 0.38)",
+                  transition: "transform 0.12s ease, background 0.15s ease"
+                }}
+              >
+                <Icon size={19} strokeWidth={2.1} />
+                {tool.active && !isOpen && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: "2px",
+                      right: "2px",
+                      width: "8px",
+                      height: "8px",
+                      borderRadius: "999px",
+                      background: "#f43f5e",
+                      border: "1.5px solid #09090b"
+                    }}
+                  />
+                )}
+              </div>
+              <span
+                style={{
+                  fontSize: "10px",
+                  fontWeight: 600,
+                  color: "#f4f4f5",
+                  textShadow: "0 1px 4px rgba(0,0,0,0.95)",
+                  letterSpacing: "0.01em"
+                }}
+              >
+                {tool.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ===================================================
+          4. FLOATING QUICK BAR FOR SELECTED OVERLAY
+      =================================================== */}
+      {selectedOverlay && !anySubModalOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "absolute",
+            bottom: "calc(112px + env(safe-area-inset-bottom))",
+            left: "50%",
+            transform: "translateX(-50%)",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            padding: "6px 10px",
+            borderRadius: "999px",
+            background: "rgba(18,18,22,0.88)",
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            border: "1px solid rgba(255,255,255,0.16)",
+            zIndex: 35
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => openSheet(selectedOverlay.type === "text" ? "text" : "stickers")}
+            style={quickPillStyle}
+          >
+            <Sliders size={12} /> Style
+          </button>
+          {selectedOverlay.type === "text" && (
+            <button type="button" onClick={duplicateSelectedText} style={quickPillStyle}>
+              <Copy size={12} /> Copy
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => deleteOverlay(selectedOverlay.type, selectedOverlay.id)}
+            style={{ ...quickPillStyle, color: "#fda4af" }}
+          >
+            <Trash2 size={12} /> Delete
+          </button>
+        </div>
+      )}
+
+      {/* ===================================================
+          5. BOTTOM SCRUBBER & ACTION DOCK
+      =================================================== */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          padding: "24px 14px calc(14px + env(safe-area-inset-bottom)) 14px",
+          background: "linear-gradient(0deg, rgba(0,0,0,0.84) 0%, rgba(0,0,0,0.45) 68%, transparent 100%)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px",
+          zIndex: 35,
+          opacity: anySubModalOpen ? 0 : 1,
+          pointerEvents: anySubModalOpen ? "none" : "auto",
+          transition: "opacity 0.16s ease"
+        }}
+      >
+        {/* Slim Scrubber for Video or Photo+Music */}
         {(isVideo || hasMusic) && (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", maxWidth: "560px", width: "100%", margin: "0 auto" }}>
             <button
               type="button"
               onClick={togglePlayPause}
               style={{
-                width: "34px",
-                height: "34px",
+                width: "30px",
+                height: "30px",
                 borderRadius: "999px",
                 border: "none",
-                background: "#e4e4e7",
-                color: "#09090b",
+                background: "rgba(255,255,255,0.18)",
+                backdropFilter: "blur(8px)",
+                color: "#ffffff",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 cursor: "pointer",
                 flexShrink: 0
               }}
-              aria-label={isPlaying ? "Pause preview" : "Play preview"}
+              aria-label={isPlaying ? "Pause" : "Play"}
             >
-              {isPlaying ? <Pause size={15} fill="#09090b" /> : <Play size={15} fill="#09090b" style={{ marginLeft: "2px" }} />}
+              {isPlaying ? <Pause size={13} fill="#fff" /> : <Play size={13} fill="#fff" style={{ marginLeft: "2px" }} />}
             </button>
+            <input
+              type="range"
+              min={isVideo ? trimStart : 0}
+              max={isVideo ? Math.max(trimStart + 0.5, trimEnd || srcDur || 1) : Number(state.photoDuration || 10)}
+              step={0.1}
+              value={Math.min(
+                isVideo ? Math.max(trimStart + 0.5, trimEnd || srcDur || 1) : Number(state.photoDuration || 10),
+                Math.max(isVideo ? trimStart : 0, currentTime)
+              )}
+              onChange={(e) => handleScrub(e.target.value)}
+              style={{ flex: 1, accentColor: "#ffffff", height: "3px", cursor: "pointer" }}
+            />
+            <span style={{ fontSize: "11px", fontWeight: 600, color: "#e4e4e7", fontVariantNumeric: "tabular-nums", minWidth: "66px", textAlign: "right" }}>
+              {formatClock(currentTime)} / {formatClock(effectiveClipDuration)}
+            </span>
+          </div>
+        )}
 
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "3px" }}>
-              <input
-                type="range"
-                min={isVideo ? trimStart : 0}
-                max={isVideo ? Math.max(trimStart + 0.5, trimEnd || srcDur || 1) : Number(state.photoDuration || 10)}
-                step={0.1}
-                value={Math.min(
-                  isVideo ? Math.max(trimStart + 0.5, trimEnd || srcDur || 1) : Number(state.photoDuration || 10),
-                  Math.max(isVideo ? trimStart : 0, currentTime)
-                )}
-                onChange={(e) => handleScrub(e.target.value)}
-                style={{ width: "100%", accentColor: "#f43f5e", height: "4px", cursor: "pointer" }}
-              />
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", color: "#a1a1aa", fontVariantNumeric: "tabular-nums" }}>
-                <span>{formatClock(currentTime)}</span>
-                <span>
-                  {isVideo
-                    ? `${formatClock(effectiveClipDuration)} clip${state.speed !== 1 ? ` · ${state.speed}×` : ""}`
-                    : `${state.photoDuration}s photo reel`}
-                </span>
-              </div>
-            </div>
-
-            {isVideo && (
-              <button
-                type="button"
-                onClick={() =>
-                  commitState({
-                    ...state,
-                    audio: { ...state.audio, muteOriginal: !state.audio?.muteOriginal }
-                  })
-                }
-                title={state.audio?.muteOriginal ? "Unmute video audio" : "Mute video audio"}
-                style={miniIconBtnStyle(false, state.audio?.muteOriginal)}
-              >
-                {state.audio?.muteOriginal ? <VolumeX size={14} color="#f43f5e" /> : <Volume2 size={14} />}
-              </button>
-            )}
+        {/* Modal-specific Bottom Action Bar (Share / Next / Audience / Caption) */}
+        {bottomBarSlot && (
+          <div style={{ maxWidth: "620px", width: "100%", margin: "0 auto" }}>
+            {bottomBarSlot}
           </div>
         )}
       </div>
 
       {/* ===================================================
-          RIGHT / BOTTOM: INSTAGRAM STUDIO TOOL WORKSPACE
+          6. INSTAGRAM-STYLE SLIDE-UP SUB-MODAL SHEET
       =================================================== */}
-      <div
-        style={{
-          background: "#111114",
-          border: "1px solid #27272a",
-          borderRadius: "16px",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden"
-        }}
-      >
-        {/* 6-Tab Studio Dock */}
+      {activeSheet && (
         <div
+          onClick={closeSheet}
           style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(6, 1fr)",
-            borderBottom: "1px solid #27272a",
-            background: "#18181b"
+            position: "absolute",
+            inset: 0,
+            zIndex: 50,
+            background: "rgba(0, 0, 0, 0.34)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "flex-end",
+            alignItems: "center"
           }}
         >
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: "560px",
+              maxHeight: "64dvh",
+              background: "rgba(18, 18, 22, 0.96)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
+              borderTop: "1px solid rgba(255,255,255,0.12)",
+              borderLeft: isDesktop ? "1px solid rgba(255,255,255,0.1)" : "none",
+              borderRight: isDesktop ? "1px solid rgba(255,255,255,0.1)" : "none",
+              borderRadius: "24px 24px 0 0",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              boxShadow: "0 -14px 44px rgba(0, 0, 0, 0.65)",
+              animation: "nhmStudioSheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+            }}
+          >
+            {/* Drag Handle */}
+            <div style={{ display: "flex", justifyContent: "center", paddingTop: "9px", paddingBottom: "2px" }}>
+              <div style={{ width: "36px", height: "4px", borderRadius: "999px", background: "rgba(255,255,255,0.2)" }} />
+            </div>
+
+            {/* Sub-Modal Header */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "8px 16px 12px 16px",
+                borderBottom: "1px solid rgba(255,255,255,0.07)"
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14.5px", fontWeight: 700, color: "#fafafa" }}>
+                {sheetTitleMap[activeSheet]?.icon &&
+                  React.createElement(sheetTitleMap[activeSheet].icon, { size: 16, color: "#f43f5e" })}
+                <span>{sheetTitleMap[activeSheet]?.title}</span>
+              </div>
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => {
-                  stopTrackCatalogPreview();
-                  setActiveTab(tab.id);
-                }}
+                onClick={closeSheet}
                 style={{
-                  position: "relative",
-                  padding: "10px 4px",
+                  padding: "6px 15px",
+                  borderRadius: "999px",
                   border: "none",
-                  borderBottom: active ? "2px solid #f43f5e" : "2px solid transparent",
-                  background: active ? "rgba(244,63,94,0.08)" : "transparent",
-                  color: active ? "#fafafa" : "#a1a1aa",
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  gap: "4px",
-                  fontSize: "10.5px",
-                  fontWeight: active ? 700 : 600,
+                  background: "#e4e4e7",
+                  color: "#09090b",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
                   cursor: "pointer"
                 }}
               >
-                <Icon size={16} color={active ? "#f43f5e" : "#a1a1aa"} />
-                <span>{tab.label}</span>
-                {tab.dot && (
-                  <span
-                    style={{
-                      position: "absolute",
-                      top: "6px",
-                      right: "18%",
-                      width: "6px",
-                      height: "6px",
-                      borderRadius: "999px",
-                      background: "#f43f5e"
-                    }}
-                  />
-                )}
+                Done
               </button>
-            );
-          })}
-        </div>
+            </div>
 
-        {/* Active Tool Panel Body */}
-        <div style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "12px", maxHeight: isDesktop ? "445px" : "none", overflowY: isDesktop ? "auto" : "visible" }}>
-          {/* ---------- TAB 1: EDIT ---------- */}
-          {activeTab === "edit" && (
-            <>
-              {/* Edit sub-tabs */}
-              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                {[
-                  ...(isVideo ? [{ id: "trim", label: "Trim & Speed" }] : []),
-                  { id: "filters", label: "Filters" },
-                  { id: "adjust", label: "Adjust" },
-                  { id: "frame", label: "Crop & Rotate" }
-                ].map((sub) => (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => setEditSubTab(sub.id)}
-                    style={subPillStyle(editSubTab === sub.id)}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Sub-tab: Trim & Speed (Video) */}
-              {editSubTab === "trim" && isVideo && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                  <div style={panelCardStyle}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                      <span style={sectionTitleStyle}><Scissors size={13} color="#f43f5e" /> Trim Video</span>
-                      <span style={{ fontSize: "11.5px", color: "#e4e4e7", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                        {formatClock(trimStart)} → {formatClock(trimEnd)} ({formatClock(effectiveClipDuration)})
-                      </span>
-                    </div>
-
-                    {srcDur > 0 ? (
-                      <>
-                        {/* Visual Trim Track */}
-                        <div style={{ position: "relative", height: "10px", background: "#27272a", borderRadius: "999px", overflow: "hidden", marginBottom: "10px" }}>
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: `${(trimStart / srcDur) * 100}%`,
-                              width: `${Math.max(2, ((trimEnd - trimStart) / srcDur) * 100)}%`,
-                              top: 0,
-                              bottom: 0,
-                              background: "linear-gradient(90deg, #e11d48, #fb7185)",
-                              borderRadius: "999px"
-                            }}
-                          />
-                        </div>
-
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                          <label style={sliderLabelStyle}>
-                            <div style={sliderHeadStyle}><span>Start</span><span>{formatClock(trimStart)}</span></div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={Math.max(0, trimEnd - 1)}
-                              step={0.1}
-                              value={trimStart}
-                              onChange={(e) => {
-                                const val = Number(e.target.value);
-                                commitState({ ...state, trimStart: val }, { recordHistory: false });
-                                handleScrub(val);
-                              }}
-                              style={{ width: "100%", accentColor: "#f43f5e" }}
-                            />
-                          </label>
-                          <label style={sliderLabelStyle}>
-                            <div style={sliderHeadStyle}><span>End</span><span>{formatClock(trimEnd)}</span></div>
-                            <input
-                              type="range"
-                              min={Math.min(srcDur, trimStart + 1)}
-                              max={srcDur}
-                              step={0.1}
-                              value={trimEnd}
-                              onChange={(e) => {
-                                const val = Number(e.target.value);
-                                commitState({ ...state, trimEnd: val }, { recordHistory: false });
-                              }}
-                              style={{ width: "100%", accentColor: "#f43f5e" }}
-                            />
-                          </label>
-                        </div>
-
-                        {/* Quick Duration Clips */}
-                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
-                          {[15, 30, 60, 90]
-                            .filter((sec) => sec < srcDur && sec <= maxDuration)
-                            .map((sec) => (
-                              <button
-                                key={sec}
-                                type="button"
-                                onClick={() => {
-                                  const nextEnd = Math.min(srcDur, trimStart + sec);
-                                  commitState({ ...state, trimEnd: Number(nextEnd.toFixed(1)) });
-                                }}
-                                style={chipBtnStyle}
-                              >
-                                {sec}s clip
-                              </button>
-                            ))}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              commitState({
-                                ...state,
-                                trimStart: 0,
-                                trimEnd: Math.min(srcDur, maxDuration || srcDur)
-                              })
-                            }
-                            style={chipBtnStyle}
-                          >
-                            Full
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div style={{ fontSize: "12px", color: "#71717a" }}>Loading video timeline…</div>
-                    )}
-                  </div>
-
-                  {/* Playback Speed */}
-                  <div style={panelCardStyle}>
-                    <div style={{ ...sectionTitleStyle, marginBottom: "8px" }}>Playback Speed</div>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: "6px" }}>
-                      {SPEED_OPTIONS.map((sp) => {
-                        const active = Math.abs(Number(state.speed || 1) - sp) < 0.01;
-                        return (
-                          <button
-                            key={sp}
-                            type="button"
-                            onClick={() => commitState({ ...state, speed: sp })}
-                            style={gridOptionBtnStyle(active)}
-                          >
-                            {sp}×
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Cover Frame Selector (Posts & Admin) */}
-                  {onCoverCaptured && (
-                    <button
-                      type="button"
-                      onClick={handleCaptureCoverFrame}
+            {/* Sub-Modal Body */}
+            <div
+              className="custom-scrollbar"
+              style={{
+                flex: 1,
+                overflowY: "auto",
+                padding: "14px 16px calc(18px + env(safe-area-inset-bottom)) 16px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px"
+              }}
+            >
+              {/* -------- SUB-MODAL: MUSIC & AUDIO -------- */}
+              {activeSheet === "audio" && (
+                <>
+                  {hasMusic && (
+                    <div
                       style={{
-                        width: "100%",
-                        padding: "10px 12px",
-                        borderRadius: "10px",
-                        border: "1px solid #3f3f46",
-                        background: "#18181b",
-                        color: "#fafafa",
-                        fontSize: "12.5px",
-                        fontWeight: 600,
+                        ...panelCardStyle,
+                        borderColor: "rgba(244,63,94,0.45)",
+                        background: "rgba(244,63,94,0.08)",
                         display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: "7px",
-                        cursor: "pointer"
+                        flexDirection: "column",
+                        gap: "10px"
                       }}
                     >
-                      <ImageIcon size={15} color="#f43f5e" />
-                      <span>Use Current Frame ({formatClock(currentTime)}) as Cover</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Sub-tab: Filters */}
-              {editSubTab === "filters" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px" }}>
-                    {STUDIO_FILTERS.map((f) => {
-                      const active = (state.filterPreset || "none") === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => commitState({ ...state, filterPreset: f.id })}
-                          style={{
-                            padding: "6px",
-                            borderRadius: "11px",
-                            border: active ? "1.5px solid #f43f5e" : "1px solid #27272a",
-                            background: active ? "rgba(244,63,94,0.12)" : "#18181b",
-                            cursor: "pointer",
-                            display: "flex",
-                            flexDirection: "column",
-                            alignItems: "center",
-                            gap: "5px"
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: "100%",
-                              height: "36px",
-                              borderRadius: "7px",
-                              background: f.previewTint,
-                              filter: f.css || "none",
-                              border: "1px solid rgba(255,255,255,0.08)"
-                            }}
-                          />
-                          <span style={{ fontSize: "11px", fontWeight: active ? 700 : 600, color: active ? "#fafafa" : "#a1a1aa" }}>
-                            {f.label}
-                          </span>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: "13px", fontWeight: 700, color: "#fafafa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            🎵 {state.audio.title}
+                          </div>
+                          <div style={{ fontSize: "11px", color: "#a1a1aa" }}>
+                            {state.audio.artist || "Afrobeat"} · Drop at {formatClock(state.audio.startSec || 0)}
+                          </div>
+                        </div>
+                        <button type="button" onClick={clearMusicTrack} style={{ ...chipBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.4)" }}>
+                          Remove
                         </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Photo Story Duration when music is selected */}
-                  {!isVideo && hasMusic && (
-                    <div style={panelCardStyle}>
-                      <div style={{ ...sliderHeadStyle, marginBottom: "6px" }}>
-                        <span style={sectionTitleStyle}>Photo Music Story Length</span>
-                        <span style={{ color: "#f43f5e", fontWeight: 700 }}>{state.photoDuration || 10}s</span>
                       </div>
-                      <input
-                        type="range"
-                        min={5}
-                        max={20}
-                        step={1}
-                        value={state.photoDuration || 10}
-                        onChange={(e) => commitState({ ...state, photoDuration: Number(e.target.value) }, { recordHistory: false })}
-                        style={{ width: "100%", accentColor: "#f43f5e" }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
 
-              {/* Sub-tab: Fine Color Adjustments */}
-              {editSubTab === "adjust" && (
-                <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "10px" }}>
-                  {[
-                    { key: "brightness", label: "Brightness", min: -50, max: 50 },
-                    { key: "contrast", label: "Contrast", min: -50, max: 50 },
-                    { key: "saturation", label: "Saturation", min: -100, max: 100 },
-                    { key: "warmth", label: "Warmth", min: -50, max: 50 },
-                    { key: "vignette", label: "Vignette", min: 0, max: 100 }
-                  ].map((s) => {
-                    const val = Number(state.adjustments?.[s.key] || 0);
-                    return (
-                      <label key={s.key} style={sliderLabelStyle}>
+                      <label style={sliderLabelStyle}>
                         <div style={sliderHeadStyle}>
-                          <span>{s.label}</span>
-                          <span style={{ color: val !== 0 ? "#f43f5e" : "#71717a", fontWeight: 700 }}>
-                            {val > 0 ? `+${val}` : val}
-                          </span>
+                          <span>Start Point (Pick Chorus / Drop)</span>
+                          <span style={{ color: "#f43f5e", fontWeight: 700 }}>{formatClock(state.audio.startSec || 0)}</span>
                         </div>
                         <input
                           type="range"
-                          min={s.min}
-                          max={s.max}
-                          value={val}
+                          min={0}
+                          max={120}
+                          step={1}
+                          value={Number(state.audio.startSec || 0)}
+                          onChange={(e) => {
+                            const sec = Number(e.target.value);
+                            commitState({ ...state, audio: { ...state.audio, startSec: sec } }, { recordHistory: false });
+                            if (musicAudioRef.current) musicAudioRef.current.currentTime = sec;
+                          }}
+                          style={{ width: "100%", accentColor: "#f43f5e" }}
+                        />
+                      </label>
+
+                      <label style={sliderLabelStyle}>
+                        <div style={sliderHeadStyle}>
+                          <span>Music Volume</span>
+                          <span>{Math.round(Number(state.audio.musicVolume ?? 0.72) * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1.2}
+                          step={0.05}
+                          value={Number(state.audio.musicVolume ?? 0.72)}
                           onChange={(e) =>
-                            commitState(
-                              {
-                                ...state,
-                                adjustments: { ...state.adjustments, [s.key]: Number(e.target.value) }
-                              },
-                              { recordHistory: false }
-                            )
+                            commitState({ ...state, audio: { ...state.audio, musicVolume: Number(e.target.value) } }, { recordHistory: false })
                           }
                           style={{ width: "100%", accentColor: "#f43f5e" }}
                         />
                       </label>
-                    );
-                  })}
-                </div>
+
+                      {!isVideo && (
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}>
+                            <span>Photo Music Story Duration</span>
+                            <span style={{ color: "#f43f5e", fontWeight: 700 }}>{state.photoDuration || 10}s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={20}
+                            step={1}
+                            value={state.photoDuration || 10}
+                            onChange={(e) => commitState({ ...state, photoDuration: Number(e.target.value) }, { recordHistory: false })}
+                            style={{ width: "100%", accentColor: "#f43f5e" }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {isVideo && (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                        <span style={sectionTitleStyle}>Original Video Audio</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitState({
+                              ...state,
+                              audio: { ...state.audio, muteOriginal: !state.audio?.muteOriginal }
+                            })
+                          }
+                          style={subPillStyle(Boolean(state.audio?.muteOriginal))}
+                        >
+                          {state.audio?.muteOriginal ? "Muted" : "Mute Original"}
+                        </button>
+                      </div>
+                      {!state.audio?.muteOriginal && (
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}>
+                            <span>Original Volume</span>
+                            <span>{Math.round(Number(state.audio?.originalVolume ?? 1) * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1.3}
+                            step={0.05}
+                            value={Number(state.audio?.originalVolume ?? 1)}
+                            onChange={(e) =>
+                              commitState({ ...state, audio: { ...state.audio, originalVolume: Number(e.target.value) } }, { recordHistory: false })
+                            }
+                            style={{ width: "100%", accentColor: "#e4e4e7" }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Search Afrobeat Library */}
+                  <div style={{ position: "relative" }}>
+                    <Search size={14} color="#71717a" style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)" }} />
+                    <input
+                      type="text"
+                      value={audioSearch}
+                      onChange={(e) => setAudioSearch(e.target.value)}
+                      placeholder={`Search ${audioTotal > 0 ? `${audioTotal} ` : ""}Afrobeat songs & artists…`}
+                      style={{ ...studioInputStyle, paddingLeft: "34px" }}
+                    />
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
+                    {audioLoading ? (
+                      <div style={{ padding: "22px", textAlign: "center", color: "#a1a1aa", fontSize: "12.5px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
+                        <Loader2 size={15} className="spin" /> Loading Afrobeat library…
+                      </div>
+                    ) : audioTracks.length === 0 ? (
+                      <div style={{ padding: "20px", textAlign: "center", color: "#71717a", fontSize: "12.5px" }}>
+                        No tracks found for "{audioSearch}".
+                      </div>
+                    ) : (
+                      audioTracks.map((tr) => {
+                        const isSelected = state.audio?.trackId === tr.id;
+                        const isPreview = previewingTrackId === tr.id;
+                        return (
+                          <div
+                            key={tr.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "10px",
+                              padding: "9px 11px",
+                              borderRadius: "12px",
+                              background: isSelected ? "rgba(244,63,94,0.12)" : "#18181b",
+                              border: `1px solid ${isSelected ? "rgba(244,63,94,0.45)" : "#27272a"}`
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => togglePreviewCatalogTrack(tr)}
+                              style={{
+                                width: "34px",
+                                height: "34px",
+                                borderRadius: "999px",
+                                border: "1px solid #3f3f46",
+                                background: isPreview ? "#f43f5e" : "#27272a",
+                                color: "#fff",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                                flexShrink: 0
+                              }}
+                              aria-label={isPreview ? "Pause track" : "Preview track"}
+                            >
+                              {isPreview ? <Pause size={13} fill="#fff" /> : <Play size={13} fill="#fff" style={{ marginLeft: "1px" }} />}
+                            </button>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: "13px", fontWeight: 600, color: "#fafafa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {tr.title}
+                              </div>
+                              <div style={{ fontSize: "11.5px", color: "#a1a1aa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {tr.artist || "Afrobeat"}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => (isSelected ? clearMusicTrack() : selectMusicTrack(tr))}
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: "999px",
+                                border: "none",
+                                background: isSelected ? "#e4e4e7" : "#27272a",
+                                color: isSelected ? "#09090b" : "#fafafa",
+                                fontSize: "11.5px",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                flexShrink: 0
+                              }}
+                            >
+                              {isSelected ? <><Check size={12} /> Used</> : "Use"}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
               )}
 
-              {/* Sub-tab: Crop & Transform */}
-              {editSubTab === "frame" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {/* -------- SUB-MODAL: TEXT OVERLAYS -------- */}
+              {activeSheet === "text" && (
+                <>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      type="text"
+                      value={newTextInput}
+                      onChange={(e) => setNewTextInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addTextLayer();
+                        }
+                      }}
+                      placeholder="Type bold text to drop on screen…"
+                      style={{ ...studioInputStyle, flex: 1 }}
+                    />
+                    <button type="button" onClick={() => addTextLayer()} style={primarySmallBtnStyle}>
+                      <Plus size={14} /> Add
+                    </button>
+                  </div>
+
+                  {(state.textLayers || []).length > 0 && (
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {(state.textLayers || []).map((t, i) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setSelectedOverlay({ type: "text", id: t.id })}
+                          style={subPillStyle(selectedOverlay?.type === "text" && selectedOverlay.id === t.id)}
+                        >
+                          Aa {i + 1}: {t.text.slice(0, 14)}{t.text.length > 14 ? "…" : ""}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {selectedTextLayer ? (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "10px" }}>
+                      <textarea
+                        ref={textEditorInputRef}
+                        rows={2}
+                        value={selectedTextLayer.text}
+                        onChange={(e) => updateSelectedText({ text: e.target.value })}
+                        style={{ ...studioInputStyle, resize: "none", fontFamily: "inherit" }}
+                      />
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        {TEXT_FONTS.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => updateSelectedText({ font: f.id }, true)}
+                            style={{ ...chipBtnStyle, fontFamily: f.family, borderColor: selectedTextLayer.font === f.id ? "#f43f5e" : "#3f3f46", color: selectedTextLayer.font === f.id ? "#fff" : "#a1a1aa" }}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px" }}>
+                        {TEXT_BG_MODES.map((m) => (
+                          <button key={m.id} type="button" onClick={() => updateSelectedText({ bgMode: m.id }, true)} style={gridOptionBtnStyle(selectedTextLayer.bgMode === m.id)}>
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        {TEXT_COLORS.map((col) => (
+                          <button
+                            key={col}
+                            type="button"
+                            onClick={() => updateSelectedText({ color: col }, true)}
+                            style={{
+                              width: "26px",
+                              height: "26px",
+                              borderRadius: "999px",
+                              background: col,
+                              border: selectedTextLayer.color === col ? "2.5px solid #f43f5e" : "1.5px solid rgba(255,255,255,0.28)",
+                              cursor: "pointer"
+                            }}
+                            aria-label={`Color ${col}`}
+                          />
+                        ))}
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}><span>Size</span><span>{Math.round((selectedTextLayer.scale || 1) * 100)}%</span></div>
+                          <input type="range" min={0.5} max={2.4} step={0.05} value={selectedTextLayer.scale || 1} onChange={(e) => updateSelectedText({ scale: Number(e.target.value) })} style={{ width: "100%", accentColor: "#f43f5e" }} />
+                        </label>
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}><span>Rotate</span><span>{selectedTextLayer.rotation || 0}°</span></div>
+                          <input type="range" min={-45} max={45} step={1} value={selectedTextLayer.rotation || 0} onChange={(e) => updateSelectedText({ rotation: Number(e.target.value) })} style={{ width: "100%", accentColor: "#f43f5e" }} />
+                        </label>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+                        <button type="button" onClick={duplicateSelectedText} style={chipBtnStyle}><Copy size={12} /> Duplicate</button>
+                        <button type="button" onClick={() => deleteOverlay("text", selectedTextLayer.id)} style={{ ...chipBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}>
+                          <Trash2 size={12} /> Remove
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "12.5px", color: "#a1a1aa", padding: "6px 2px" }}>
+                      Add text above, then tap <strong>Done</strong> to drag it freely anywhere on your fullscreen video or photo.
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* -------- SUB-MODAL: STICKERS & EMOJIS -------- */}
+              {activeSheet === "stickers" && (
+                <>
+                  <input
+                    type="text"
+                    value={stickerTextInput}
+                    onChange={(e) => setStickerTextInput(e.target.value)}
+                    placeholder="Optional handle, city, or hashtag…"
+                    style={studioInputStyle}
+                  />
+                  <div style={{ display: "flex", gap: "7px", flexWrap: "wrap" }}>
+                    <button type="button" onClick={() => addSticker("mention")} style={stickerPresetBtnStyle("linear-gradient(90deg, #f97316, #ec4899)")}>@ Mention</button>
+                    <button type="button" onClick={() => addSticker("location")} style={stickerPresetBtnStyle("#f4f4f5", "#09090b")}>📍 Location</button>
+                    <button type="button" onClick={() => addSticker("hashtag")} style={stickerPresetBtnStyle("#0f172a", "#38bdf8")}># Hashtag</button>
+                    <button type="button" onClick={() => addSticker("vip")} style={stickerPresetBtnStyle("linear-gradient(90deg, #e11d48, #f43f5e)")}>💎 VIP Drop</button>
+                    <button type="button" onClick={() => addSticker("exclusive")} style={stickerPresetBtnStyle("#27272a")}>🔥 New Drop</button>
+                    <button type="button" onClick={() => addSticker("time")} style={stickerPresetBtnStyle("#27272a")}>🕒 Time</button>
+                    <button type="button" onClick={() => addSticker("music")} style={stickerPresetBtnStyle("#18181b", "#fda4af")}>🎵 Music</button>
+                  </div>
+
+                  <div style={panelCardStyle}>
+                    <div style={{ ...sectionTitleStyle, marginBottom: "8px" }}>Tap Emoji to Place</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: "5px" }}>
+                      {QUICK_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => addSticker("emoji", "", em)}
+                          style={{
+                            height: "38px",
+                            borderRadius: "9px",
+                            border: "1px solid #27272a",
+                            background: "#09090b",
+                            fontSize: "21px",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center"
+                          }}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedStickerItem && (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                        <span style={sectionTitleStyle}>Selected Sticker</span>
+                        <button type="button" onClick={() => deleteOverlay("sticker", selectedStickerItem.id)} style={{ ...chipBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}>
+                          <Trash2 size={12} /> Remove
+                        </button>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}><span>Scale</span><span>{Math.round((selectedStickerItem.scale || 1) * 100)}%</span></div>
+                          <input type="range" min={0.5} max={2.4} step={0.05} value={selectedStickerItem.scale || 1} onChange={(e) => updateSelectedSticker({ scale: Number(e.target.value) })} style={{ width: "100%", accentColor: "#f43f5e" }} />
+                        </label>
+                        <label style={sliderLabelStyle}>
+                          <div style={sliderHeadStyle}><span>Rotate</span><span>{selectedStickerItem.rotation || 0}°</span></div>
+                          <input type="range" min={-45} max={45} step={1} value={selectedStickerItem.rotation || 0} onChange={(e) => updateSelectedSticker({ rotation: Number(e.target.value) })} style={{ width: "100%", accentColor: "#f43f5e" }} />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* -------- SUB-MODAL: TIMED CAPTIONS + AI ASSIST -------- */}
+              {activeSheet === "captions" && (
+                <>
+                  {onCaptionChange && (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={sectionTitleStyle}><Wand2 size={13} color="#f43f5e" /> AI Caption Assist</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px" }}>
+                        {[
+                          { id: "polish", label: "✨ Polish" },
+                          { id: "hype", label: "🔥 Hype" },
+                          { id: "short", label: "⚡ Short" },
+                          { id: "flirty", label: "😉 Playful" }
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            disabled={Boolean(aiLoadingMode)}
+                            onClick={() => handleAiCaption(m.id)}
+                            style={{ ...gridOptionBtnStyle(aiLoadingMode === m.id), padding: "8px 4px" }}
+                          >
+                            {aiLoadingMode === m.id ? <Loader2 size={13} className="spin" /> : m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+                      <span style={sectionTitleStyle}><Captions size={13} color="#f43f5e" /> On-Video Subtitles</span>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button type="button" onClick={autoSplitCaptionToCues} style={chipBtnStyle}><Sparkles size={11} /> Auto-Split</button>
+                        <button type="button" onClick={addCaptionCue} style={primarySmallBtnStyle}><Plus size={12} /> Add Cue</button>
+                      </div>
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px" }}>
+                      {CAPTION_STYLES.map((st) => (
+                        <button key={st.id} type="button" onClick={() => commitState({ ...state, captionStyle: st.id })} style={gridOptionBtnStyle((state.captionStyle || "classic") === st.id)}>
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px" }}>
+                      {["top", "center", "bottom"].map((pos) => (
+                        <button key={pos} type="button" onClick={() => commitState({ ...state, captionPosition: pos })} style={gridOptionBtnStyle((state.captionPosition || "bottom") === pos)}>
+                          {pos.charAt(0).toUpperCase() + pos.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+
+                    {(state.captions || []).length === 0 ? (
+                      <div style={{ fontSize: "12px", color: "#a1a1aa" }}>
+                        Tap <strong>Add Cue</strong> to drop a timed subtitle at {formatClock(relPlayhead)}, or <strong>Auto-Split</strong> your post caption.
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "7px" }}>
+                        {(state.captions || []).map((cue) => (
+                          <div key={cue.id} style={{ display: "flex", flexDirection: "column", gap: "5px", padding: "8px", borderRadius: "10px", background: "#09090b", border: "1px solid #27272a" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                              <input
+                                type="number"
+                                min={0}
+                                step={0.5}
+                                value={cue.start}
+                                onChange={(e) => commitState({ ...state, captions: state.captions.map((c) => (c.id === cue.id ? { ...c, start: Math.max(0, Number(e.target.value) || 0) } : c)) }, { recordHistory: false })}
+                                style={{ ...studioInputStyle, width: "64px", padding: "4px 6px", fontSize: "11px" }}
+                              />
+                              <span style={{ fontSize: "11px", color: "#71717a" }}>→</span>
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                value={cue.end}
+                                onChange={(e) => commitState({ ...state, captions: state.captions.map((c) => (c.id === cue.id ? { ...c, end: Math.max(Number(c.start || 0) + 0.3, Number(e.target.value) || 1) } : c)) }, { recordHistory: false })}
+                                style={{ ...studioInputStyle, width: "64px", padding: "4px 6px", fontSize: "11px" }}
+                              />
+                              <span style={{ fontSize: "11px", color: "#71717a", flex: 1 }}>sec</span>
+                              <button type="button" onClick={() => commitState({ ...state, captions: state.captions.filter((c) => c.id !== cue.id) })} style={{ ...chipBtnStyle, color: "#fca5a5", padding: "4px 7px" }}>
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={cue.text}
+                              onChange={(e) => commitState({ ...state, captions: state.captions.map((c) => (c.id === cue.id ? { ...c, text: e.target.value } : c)) }, { recordHistory: false })}
+                              style={{ ...studioInputStyle, padding: "6px 10px", fontSize: "12.5px" }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* -------- SUB-MODAL: FILTERS & COLOR ADJUST -------- */}
+              {activeSheet === "filters" && (
+                <>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button type="button" onClick={() => setFilterSubMode("presets")} style={subPillStyle(filterSubMode === "presets")}>Filters</button>
+                    <button type="button" onClick={() => setFilterSubMode("adjust")} style={subPillStyle(filterSubMode === "adjust")}>Fine Adjust</button>
+                  </div>
+
+                  {filterSubMode === "presets" ? (
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px" }}>
+                      {STUDIO_FILTERS.map((f) => {
+                        const active = (state.filterPreset || "none") === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => commitState({ ...state, filterPreset: f.id })}
+                            style={{
+                              padding: "7px",
+                              borderRadius: "12px",
+                              border: active ? "1.5px solid #f43f5e" : "1px solid #27272a",
+                              background: active ? "rgba(244,63,94,0.14)" : "#18181b",
+                              cursor: "pointer",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              gap: "6px"
+                            }}
+                          >
+                            <div style={{ width: "100%", height: "38px", borderRadius: "8px", background: f.previewTint, filter: f.css || "none" }} />
+                            <span style={{ fontSize: "11.5px", fontWeight: active ? 700 : 600, color: active ? "#fff" : "#a1a1aa" }}>{f.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "11px" }}>
+                      {[
+                        { key: "brightness", label: "Brightness", min: -50, max: 50 },
+                        { key: "contrast", label: "Contrast", min: -50, max: 50 },
+                        { key: "saturation", label: "Saturation", min: -100, max: 100 },
+                        { key: "warmth", label: "Warmth", min: -50, max: 50 },
+                        { key: "vignette", label: "Vignette", min: 0, max: 100 }
+                      ].map((s) => {
+                        const val = Number(state.adjustments?.[s.key] || 0);
+                        return (
+                          <label key={s.key} style={sliderLabelStyle}>
+                            <div style={sliderHeadStyle}>
+                              <span>{s.label}</span>
+                              <span style={{ color: val !== 0 ? "#f43f5e" : "#71717a", fontWeight: 700 }}>{val > 0 ? `+${val}` : val}</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={s.min}
+                              max={s.max}
+                              value={val}
+                              onChange={(e) =>
+                                commitState({ ...state, adjustments: { ...state.adjustments, [s.key]: Number(e.target.value) } }, { recordHistory: false })
+                              }
+                              style={{ width: "100%", accentColor: "#f43f5e" }}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* -------- SUB-MODAL: EDIT (TRIM, SPEED, CROP, ROTATE, COVER) -------- */}
+              {activeSheet === "edit" && (
+                <>
+                  {isVideo && (
+                    <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "10px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={sectionTitleStyle}><Scissors size={13} color="#f43f5e" /> Trim Clip</span>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#fafafa", fontVariantNumeric: "tabular-nums" }}>
+                          {formatClock(trimStart)} → {formatClock(trimEnd)} ({formatClock(effectiveClipDuration)})
+                        </span>
+                      </div>
+
+                      {srcDur > 0 && (
+                        <>
+                          <div style={{ position: "relative", height: "8px", background: "#27272a", borderRadius: "999px", overflow: "hidden" }}>
+                            <div
+                              style={{
+                                position: "absolute",
+                                left: `${(trimStart / srcDur) * 100}%`,
+                                width: `${Math.max(2, ((trimEnd - trimStart) / srcDur) * 100)}%`,
+                                top: 0,
+                                bottom: 0,
+                                background: "linear-gradient(90deg, #e11d48, #fb7185)",
+                                borderRadius: "999px"
+                              }}
+                            />
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                            <label style={sliderLabelStyle}>
+                              <div style={sliderHeadStyle}><span>Start</span><span>{formatClock(trimStart)}</span></div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={Math.max(0, trimEnd - 1)}
+                                step={0.1}
+                                value={trimStart}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  commitState({ ...state, trimStart: val }, { recordHistory: false });
+                                  handleScrub(val);
+                                }}
+                                style={{ width: "100%", accentColor: "#f43f5e" }}
+                              />
+                            </label>
+                            <label style={sliderLabelStyle}>
+                              <div style={sliderHeadStyle}><span>End</span><span>{formatClock(trimEnd)}</span></div>
+                              <input
+                                type="range"
+                                min={Math.min(srcDur, trimStart + 1)}
+                                max={srcDur}
+                                step={0.1}
+                                value={trimEnd}
+                                onChange={(e) => commitState({ ...state, trimEnd: Number(e.target.value) }, { recordHistory: false })}
+                                style={{ width: "100%", accentColor: "#f43f5e" }}
+                              />
+                            </label>
+                          </div>
+
+                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                            {[15, 30, 60, 90]
+                              .filter((sec) => sec < srcDur && sec <= maxDuration)
+                              .map((sec) => (
+                                <button
+                                  key={sec}
+                                  type="button"
+                                  onClick={() => commitState({ ...state, trimEnd: Number(Math.min(srcDur, trimStart + sec).toFixed(1)) })}
+                                  style={chipBtnStyle}
+                                >
+                                  {sec}s
+                                </button>
+                              ))}
+                            <button
+                              type="button"
+                              onClick={() => commitState({ ...state, trimStart: 0, trimEnd: Math.min(srcDur, maxDuration || srcDur) })}
+                              style={chipBtnStyle}
+                            >
+                              Full
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {isVideo && (
+                    <div style={panelCardStyle}>
+                      <div style={{ ...sectionTitleStyle, marginBottom: "8px" }}>Playback Speed</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: "6px" }}>
+                        {SPEED_OPTIONS.map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            onClick={() => commitState({ ...state, speed: sp })}
+                            style={gridOptionBtnStyle(Math.abs(Number(state.speed || 1) - sp) < 0.01)}
+                          >
+                            {sp}×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div style={panelCardStyle}>
                     <div style={{ ...sectionTitleStyle, marginBottom: "8px" }}>Aspect Ratio Crop</div>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "6px" }}>
@@ -1686,7 +2347,7 @@ export default function MediaStudioEditor({
                       style={actionCardBtnStyle(Number(state.rotate || 0) !== 0)}
                     >
                       <RotateCw size={15} />
-                      <span>Rotate 90° {state.rotate ? `(${state.rotate}°)` : ""}</span>
+                      <span>Rotate {state.rotate ? `${state.rotate}°` : "90°"}</span>
                     </button>
                     <button
                       type="button"
@@ -1694,780 +2355,122 @@ export default function MediaStudioEditor({
                       style={actionCardBtnStyle(Boolean(state.flipH))}
                     >
                       <FlipHorizontal2 size={15} />
-                      <span>{state.flipH ? "Flipped" : "Flip Horizontal"}</span>
+                      <span>{state.flipH ? "Flipped" : "Flip"}</span>
                     </button>
                   </div>
-                </div>
-              )}
-            </>
-          )}
 
-          {/* ---------- TAB 2: AUDIO (485+ Afrobeat Library + Mixer) ---------- */}
-          {activeTab === "audio" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {/* Active Track Mixer */}
-              {hasMusic && (
-                <div
-                  style={{
-                    ...panelCardStyle,
-                    borderColor: "rgba(244,63,94,0.45)",
-                    background: "rgba(244,63,94,0.06)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "9px"
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#fafafa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        🎵 {state.audio.title}
-                      </div>
-                      <div style={{ fontSize: "11px", color: "#a1a1aa" }}>
-                        {state.audio.artist || "Afrobeat"} · Starts at {formatClock(state.audio.startSec || 0)}
-                      </div>
-                    </div>
+                  {isVideo && onCoverCaptured && (
                     <button
                       type="button"
-                      onClick={clearMusicTrack}
-                      style={{ ...miniPillBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}
+                      onClick={handleCaptureCoverFrame}
+                      style={{ ...actionCardBtnStyle(false), width: "100%" }}
                     >
-                      Remove
+                      <ImageIcon size={15} color="#f43f5e" />
+                      <span>Set Current Frame ({formatClock(currentTime)}) as Cover</span>
                     </button>
-                  </div>
-
-                  {/* Pick chorus / start offset */}
-                  <label style={sliderLabelStyle}>
-                    <div style={sliderHeadStyle}>
-                      <span>Track Start Point (Chorus / Drop)</span>
-                      <span style={{ color: "#f43f5e", fontWeight: 700 }}>{formatClock(state.audio.startSec || 0)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={120}
-                      step={1}
-                      value={Number(state.audio.startSec || 0)}
-                      onChange={(e) => {
-                        const sec = Number(e.target.value);
-                        commitState({ ...state, audio: { ...state.audio, startSec: sec } }, { recordHistory: false });
-                        if (musicAudioRef.current) musicAudioRef.current.currentTime = sec;
-                      }}
-                      style={{ width: "100%", accentColor: "#f43f5e" }}
-                    />
-                  </label>
-
-                  <label style={sliderLabelStyle}>
-                    <div style={sliderHeadStyle}>
-                      <span>Music Volume</span>
-                      <span>{Math.round(Number(state.audio.musicVolume ?? 0.72) * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.1}
-                      max={1.2}
-                      step={0.05}
-                      value={Number(state.audio.musicVolume ?? 0.72)}
-                      onChange={(e) =>
-                        commitState(
-                          { ...state, audio: { ...state.audio, musicVolume: Number(e.target.value) } },
-                          { recordHistory: false }
-                        )
-                      }
-                      style={{ width: "100%", accentColor: "#f43f5e" }}
-                    />
-                  </label>
-                </div>
-              )}
-
-              {/* Original Video Volume Controls */}
-              {isVideo && (
-                <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={sectionTitleStyle}>Original Video Audio</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        commitState({
-                          ...state,
-                          audio: { ...state.audio, muteOriginal: !state.audio?.muteOriginal }
-                        })
-                      }
-                      style={subPillStyle(Boolean(state.audio?.muteOriginal))}
-                    >
-                      {state.audio?.muteOriginal ? "Muted" : "Mute Original"}
-                    </button>
-                  </div>
-                  {!state.audio?.muteOriginal && (
-                    <label style={sliderLabelStyle}>
-                      <div style={sliderHeadStyle}>
-                        <span>Original Volume</span>
-                        <span>{Math.round(Number(state.audio?.originalVolume ?? 1) * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1.3}
-                        step={0.05}
-                        value={Number(state.audio?.originalVolume ?? 1)}
-                        onChange={(e) =>
-                          commitState(
-                            { ...state, audio: { ...state.audio, originalVolume: Number(e.target.value) } },
-                            { recordHistory: false }
-                          )
-                        }
-                        style={{ width: "100%", accentColor: "#e4e4e7" }}
-                      />
-                    </label>
                   )}
-                </div>
+                </>
               )}
 
-              {/* Afrobeat Catalog Search */}
-              <div style={{ position: "relative" }}>
-                <Search size={14} color="#71717a" style={{ position: "absolute", left: "11px", top: "50%", transform: "translateY(-50%)" }} />
-                <input
-                  type="text"
-                  value={audioSearch}
-                  onChange={(e) => setAudioSearch(e.target.value)}
-                  placeholder={`Search ${audioTotal > 0 ? `${audioTotal} ` : ""}Afrobeat tracks & artists…`}
-                  style={{ ...studioInputStyle, paddingLeft: "32px" }}
-                />
-              </div>
-
-              {/* Track List */}
-              <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "230px", overflowY: "auto" }}>
-                {audioLoading ? (
-                  <div style={{ padding: "20px", textAlign: "center", color: "#a1a1aa", fontSize: "12px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
-                    <Loader2 size={14} className="spin" /> Loading Afrobeat library…
-                  </div>
-                ) : audioTracks.length === 0 ? (
-                  <div style={{ padding: "18px", textAlign: "center", color: "#71717a", fontSize: "12px" }}>
-                    No tracks matched "{audioSearch}".
-                  </div>
-                ) : (
-                  audioTracks.map((tr) => {
-                    const isSelected = state.audio?.trackId === tr.id;
-                    const isPreview = previewingTrackId === tr.id;
-                    return (
-                      <div
-                        key={tr.id}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "9px",
-                          padding: "8px 10px",
-                          borderRadius: "10px",
-                          background: isSelected ? "rgba(244,63,94,0.12)" : "#18181b",
-                          border: `1px solid ${isSelected ? "rgba(244,63,94,0.45)" : "#27272a"}`
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => togglePreviewCatalogTrack(tr)}
-                          style={{
-                            width: "30px",
-                            height: "30px",
-                            borderRadius: "999px",
-                            border: "1px solid #3f3f46",
-                            background: isPreview ? "#f43f5e" : "#27272a",
-                            color: "#fff",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            cursor: "pointer",
-                            flexShrink: 0
-                          }}
-                          aria-label={isPreview ? "Stop preview" : "Preview track"}
-                        >
-                          {isPreview ? <Pause size={12} fill="#fff" /> : <Play size={12} fill="#fff" style={{ marginLeft: "1px" }} />}
-                        </button>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#fafafa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {tr.title}
-                          </div>
-                          <div style={{ fontSize: "11px", color: "#a1a1aa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {tr.artist || "Afrobeat"}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => (isSelected ? clearMusicTrack() : selectMusicTrack(tr))}
-                          style={{
-                            padding: "5px 10px",
-                            borderRadius: "999px",
-                            border: "none",
-                            background: isSelected ? "#e4e4e7" : "#27272a",
-                            color: isSelected ? "#09090b" : "#fafafa",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            flexShrink: 0
-                          }}
-                        >
-                          {isSelected ? <><Check size={11} /> Used</> : "Use"}
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* ---------- TAB 3: TEXT OVERLAYS ---------- */}
-          {activeTab === "text" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {/* Quick Add Text */}
-              <div style={{ display: "flex", gap: "6px" }}>
-                <input
-                  type="text"
-                  value={newTextInput}
-                  onChange={(e) => setNewTextInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addTextLayer();
-                    }
-                  }}
-                  placeholder="Add bold text onto preview…"
-                  style={{ ...studioInputStyle, flex: 1 }}
-                />
-                <button
-                  type="button"
-                  onClick={() => addTextLayer()}
-                  style={primarySmallBtnStyle}
-                >
-                  <Plus size={14} /> Add
-                </button>
-              </div>
-
-              {/* Layer Pills */}
-              {(state.textLayers || []).length > 0 && (
-                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                  {(state.textLayers || []).map((t, i) => {
-                    const active = selectedOverlay?.type === "text" && selectedOverlay.id === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setSelectedOverlay({ type: "text", id: t.id })}
-                        style={subPillStyle(active)}
-                      >
-                        Aa {i + 1}: {t.text.slice(0, 14)}{t.text.length > 14 ? "…" : ""}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Selected Text Inspector */}
-              {selectedTextLayer ? (
-                <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <textarea
-                    ref={textEditorInputRef}
-                    rows={2}
-                    value={selectedTextLayer.text}
-                    onChange={(e) => updateSelectedText({ text: e.target.value })}
-                    placeholder="Edit text…"
-                    style={{ ...studioInputStyle, resize: "none", fontFamily: "inherit" }}
-                  />
-
-                  {/* Fonts */}
-                  <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
-                    {TEXT_FONTS.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => updateSelectedText({ font: f.id }, true)}
-                        style={{ ...chipBtnStyle, fontFamily: f.family, borderColor: selectedTextLayer.font === f.id ? "#f43f5e" : "#3f3f46", color: selectedTextLayer.font === f.id ? "#fff" : "#a1a1aa" }}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Backdrop Style */}
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "5px" }}>
-                    {TEXT_BG_MODES.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => updateSelectedText({ bgMode: m.id }, true)}
-                        style={gridOptionBtnStyle(selectedTextLayer.bgMode === m.id)}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Color Swatches */}
-                  <div style={{ display: "flex", gap: "7px", flexWrap: "wrap" }}>
-                    {TEXT_COLORS.map((col) => (
-                      <button
-                        key={col}
-                        type="button"
-                        onClick={() => updateSelectedText({ color: col }, true)}
-                        style={{
-                          width: "24px",
-                          height: "24px",
-                          borderRadius: "999px",
-                          background: col,
-                          border: selectedTextLayer.color === col ? "2.5px solid #f43f5e" : "1.5px solid rgba(255,255,255,0.28)",
-                          cursor: "pointer"
-                        }}
-                        aria-label={`Color ${col}`}
-                      />
-                    ))}
-                  </div>
-
-                  {/* Size & Rotation */}
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                    <label style={sliderLabelStyle}>
-                      <div style={sliderHeadStyle}><span>Size</span><span>{Math.round((selectedTextLayer.scale || 1) * 100)}%</span></div>
-                      <input
-                        type="range"
-                        min={0.5}
-                        max={2.4}
-                        step={0.05}
-                        value={selectedTextLayer.scale || 1}
-                        onChange={(e) => updateSelectedText({ scale: Number(e.target.value) })}
-                        style={{ width: "100%", accentColor: "#f43f5e" }}
-                      />
-                    </label>
-                    <label style={sliderLabelStyle}>
-                      <div style={sliderHeadStyle}><span>Rotate</span><span>{selectedTextLayer.rotation || 0}°</span></div>
-                      <input
-                        type="range"
-                        min={-45}
-                        max={45}
-                        step={1}
-                        value={selectedTextLayer.rotation || 0}
-                        onChange={(e) => updateSelectedText({ rotation: Number(e.target.value) })}
-                        style={{ width: "100%", accentColor: "#f43f5e" }}
-                      />
-                    </label>
-                  </div>
-
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
-                    <button type="button" onClick={duplicateSelectedText} style={chipBtnStyle}>
-                      <Copy size={12} /> Duplicate
-                    </button>
+              {/* -------- SUB-MODAL: SAVE & DRAFTS -------- */}
+              {activeSheet === "save" && (
+                <>
+                  {onSaveDraft && (
                     <button
                       type="button"
-                      onClick={() => deleteOverlay("text", selectedTextLayer.id)}
-                      style={{ ...chipBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}
-                    >
-                      <Trash2 size={12} /> Remove Text
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ fontSize: "12px", color: "#71717a", padding: "8px 4px" }}>
-                  Tip: Add text above, then drag it anywhere on the preview stage. Center guides snap automatically.
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ---------- TAB 4: TIMED CAPTIONS + AI CAPTION ASSIST ---------- */}
-          {activeTab === "captions" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {/* AI Caption Assist for Post/Story Caption */}
-              {onCaptionChange && (
-                <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={sectionTitleStyle}>
-                    <Wand2 size={13} color="#f43f5e" /> AI Caption Assist
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px" }}>
-                    {[
-                      { id: "polish", label: "✨ Polish" },
-                      { id: "hype", label: "🔥 Hype" },
-                      { id: "short", label: "⚡ Short" },
-                      { id: "flirty", label: "😉 Playful" }
-                    ].map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={Boolean(aiLoadingMode)}
-                        onClick={() => handleAiCaption(m.id)}
-                        style={{
-                          ...gridOptionBtnStyle(aiLoadingMode === m.id),
-                          padding: "7px 4px"
-                        }}
-                      >
-                        {aiLoadingMode === m.id ? <Loader2 size={12} className="spin" /> : m.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Timed On-Video Subtitles */}
-              <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "9px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
-                  <span style={sectionTitleStyle}><Captions size={13} color="#f43f5e" /> On-Video Timed Captions</span>
-                  <div style={{ display: "flex", gap: "5px" }}>
-                    <button type="button" onClick={autoSplitCaptionToCues} style={chipBtnStyle}>
-                      <Sparkles size={11} /> Auto-Split Caption
-                    </button>
-                    <button type="button" onClick={addCaptionCue} style={primarySmallBtnStyle}>
-                      <Plus size={12} /> Add Cue
-                    </button>
-                  </div>
-                </div>
-
-                {/* Style & Position */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "5px" }}>
-                  {CAPTION_STYLES.map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => commitState({ ...state, captionStyle: st.id })}
-                      style={gridOptionBtnStyle((state.captionStyle || "classic") === st.id)}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "5px" }}>
-                  {["top", "center", "bottom"].map((pos) => (
-                    <button
-                      key={pos}
-                      type="button"
-                      onClick={() => commitState({ ...state, captionPosition: pos })}
-                      style={gridOptionBtnStyle((state.captionPosition || "bottom") === pos)}
-                    >
-                      {pos.charAt(0).toUpperCase() + pos.slice(1)}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Cue List */}
-                {(state.captions || []).length === 0 ? (
-                  <div style={{ fontSize: "12px", color: "#71717a", padding: "6px 2px" }}>
-                    No timed captions yet. Tap <strong>Add Cue</strong> or <strong>Auto-Split Caption</strong> to burn crisp Instagram-style subtitles right onto your video.
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflowY: "auto" }}>
-                    {(state.captions || []).map((cue) => (
-                      <div
-                        key={cue.id}
-                        style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "5px",
-                          padding: "8px",
-                          borderRadius: "9px",
-                          background: "#09090b",
-                          border: "1px solid #27272a"
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <input
-                            type="number"
-                            min={0}
-                            step={0.5}
-                            value={cue.start}
-                            onChange={(e) => {
-                              const val = Math.max(0, Number(e.target.value) || 0);
-                              commitState(
-                                {
-                                  ...state,
-                                  captions: state.captions.map((c) => (c.id === cue.id ? { ...c, start: val } : c))
-                                },
-                                { recordHistory: false }
-                              );
-                            }}
-                            style={{ ...studioInputStyle, width: "64px", padding: "4px 6px", fontSize: "11px" }}
-                            title="Start seconds"
-                          />
-                          <span style={{ fontSize: "11px", color: "#71717a" }}>→</span>
-                          <input
-                            type="number"
-                            min={0.5}
-                            step={0.5}
-                            value={cue.end}
-                            onChange={(e) => {
-                              const val = Math.max(Number(cue.start || 0) + 0.3, Number(e.target.value) || 1);
-                              commitState(
-                                {
-                                  ...state,
-                                  captions: state.captions.map((c) => (c.id === cue.id ? { ...c, end: val } : c))
-                                },
-                                { recordHistory: false }
-                              );
-                            }}
-                            style={{ ...studioInputStyle, width: "64px", padding: "4px 6px", fontSize: "11px" }}
-                            title="End seconds"
-                          />
-                          <span style={{ fontSize: "10.5px", color: "#71717a", flex: 1 }}>sec</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              commitState({
-                                ...state,
-                                captions: state.captions.filter((c) => c.id !== cue.id)
-                              })
-                            }
-                            style={{ ...miniIconBtnStyle(false), width: "26px", height: "26px", color: "#fca5a5" }}
-                            aria-label="Delete caption cue"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={cue.text}
-                          onChange={(e) =>
-                            commitState(
-                              {
-                                ...state,
-                                captions: state.captions.map((c) => (c.id === cue.id ? { ...c, text: e.target.value } : c))
-                              },
-                              { recordHistory: false }
-                            )
-                          }
-                          placeholder="Subtitle text…"
-                          style={{ ...studioInputStyle, padding: "6px 9px", fontSize: "12px" }}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* ---------- TAB 5: STICKERS ---------- */}
-          {activeTab === "stickers" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {/* Custom text input for Mention / Location / Hashtag */}
-              <input
-                type="text"
-                value={stickerTextInput}
-                onChange={(e) => setStickerTextInput(e.target.value)}
-                placeholder="Optional custom handle, city, or hashtag…"
-                style={studioInputStyle}
-              />
-
-              {/* Interactive Social Stickers */}
-              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                <button type="button" onClick={() => addSticker("mention")} style={stickerPresetBtnStyle("linear-gradient(90deg, #f97316, #ec4899)")}>
-                  @ Mention
-                </button>
-                <button type="button" onClick={() => addSticker("location")} style={stickerPresetBtnStyle("#f4f4f5", "#09090b")}>
-                  📍 Location
-                </button>
-                <button type="button" onClick={() => addSticker("hashtag")} style={stickerPresetBtnStyle("#0f172a", "#38bdf8")}>
-                  # Hashtag
-                </button>
-                <button type="button" onClick={() => addSticker("vip")} style={stickerPresetBtnStyle("linear-gradient(90deg, #e11d48, #f43f5e)")}>
-                  💎 VIP Drop
-                </button>
-                <button type="button" onClick={() => addSticker("exclusive")} style={stickerPresetBtnStyle("#27272a")}>
-                  🔥 New Drop
-                </button>
-                <button type="button" onClick={() => addSticker("time")} style={stickerPresetBtnStyle("#27272a")}>
-                  🕒 Time
-                </button>
-                <button type="button" onClick={() => addSticker("music")} style={stickerPresetBtnStyle("#18181b", "#fda4af")}>
-                  🎵 Music
-                </button>
-              </div>
-
-              {/* Emoji Grid */}
-              <div style={panelCardStyle}>
-                <div style={{ ...sectionTitleStyle, marginBottom: "8px" }}>Tap Emoji to Place</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: "4px" }}>
-                  {QUICK_EMOJIS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => addSticker("emoji", "", em)}
+                      disabled={savingDraft}
+                      onClick={handleTriggerSaveDraft}
                       style={{
-                        height: "34px",
-                        borderRadius: "8px",
-                        border: "1px solid #27272a",
-                        background: "#09090b",
-                        fontSize: "19px",
-                        cursor: "pointer",
+                        width: "100%",
+                        padding: "13px 16px",
+                        borderRadius: "14px",
+                        border: "none",
+                        background: "#e4e4e7",
+                        color: "#09090b",
+                        fontSize: "13.5px",
+                        fontWeight: 700,
                         display: "flex",
                         alignItems: "center",
-                        justifyContent: "center"
+                        justifyContent: "center",
+                        gap: "8px",
+                        cursor: savingDraft ? "not-allowed" : "pointer"
                       }}
                     >
-                      {em}
+                      {savingDraft ? <Loader2 size={15} className="spin" /> : <Bookmark size={15} />}
+                      <span>{savingDraft ? "Saving Draft…" : "Save to Drafts"}</span>
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Selected Sticker Scale / Rotate */}
-              {selectedStickerItem && (
-                <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={sectionTitleStyle}>Selected Sticker</span>
-                    <button
-                      type="button"
-                      onClick={() => deleteOverlay("sticker", selectedStickerItem.id)}
-                      style={{ ...chipBtnStyle, color: "#fca5a5", borderColor: "rgba(244,63,94,0.35)" }}
-                    >
-                      <Trash2 size={12} /> Remove
-                    </button>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                    <label style={sliderLabelStyle}>
-                      <div style={sliderHeadStyle}><span>Scale</span><span>{Math.round((selectedStickerItem.scale || 1) * 100)}%</span></div>
-                      <input
-                        type="range"
-                        min={0.5}
-                        max={2.4}
-                        step={0.05}
-                        value={selectedStickerItem.scale || 1}
-                        onChange={(e) => updateSelectedSticker({ scale: Number(e.target.value) })}
-                        style={{ width: "100%", accentColor: "#f43f5e" }}
-                      />
-                    </label>
-                    <label style={sliderLabelStyle}>
-                      <div style={sliderHeadStyle}><span>Rotate</span><span>{selectedStickerItem.rotation || 0}°</span></div>
-                      <input
-                        type="range"
-                        min={-45}
-                        max={45}
-                        step={1}
-                        value={selectedStickerItem.rotation || 0}
-                        onChange={(e) => updateSelectedSticker({ rotation: Number(e.target.value) })}
-                        style={{ width: "100%", accentColor: "#f43f5e" }}
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ---------- TAB 6: SAVE (DRAFTS & DEVICE EXPORT) ---------- */}
-          {activeTab === "save" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {onSaveDraft && (
-                <button
-                  type="button"
-                  disabled={savingDraft}
-                  onClick={handleTriggerSaveDraft}
-                  style={{
-                    width: "100%",
-                    padding: "12px 14px",
-                    borderRadius: "12px",
-                    border: "1px solid #3f3f46",
-                    background: "#e4e4e7",
-                    color: "#09090b",
-                    fontSize: "13px",
-                    fontWeight: 700,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "8px",
-                    cursor: savingDraft ? "not-allowed" : "pointer"
-                  }}
-                >
-                  {savingDraft ? <Loader2 size={15} className="spin" /> : <Bookmark size={15} />}
-                  <span>{savingDraft ? "Saving Draft…" : "Save to Drafts (Resume Later)"}</span>
-                </button>
-              )}
-
-              <div style={{ ...panelCardStyle, display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={sectionTitleStyle}>
-                  <Download size={13} color="#f43f5e" /> Save to Device
-                </div>
-                {!isVideo ? (
-                  <button
-                    type="button"
-                    disabled={savingToDevice}
-                    onClick={() => handleSaveToDevice("baked")}
-                    style={actionCardBtnStyle(false)}
-                  >
-                    {savingToDevice ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-                    <span>Download Edited Photo (.jpg)</span>
-                  </button>
-                ) : (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
-                    <button
-                      type="button"
-                      disabled={savingToDevice}
-                      onClick={() => handleSaveToDevice("snapshot")}
-                      style={actionCardBtnStyle(false)}
-                    >
-                      <ImageIcon size={14} />
-                      <span>Save Edited Frame</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingToDevice}
-                      onClick={() => handleSaveToDevice("video")}
-                      style={actionCardBtnStyle(false)}
-                    >
-                      <Download size={14} />
-                      <span>Save Video Copy</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Active Edits Summary */}
-              <div style={panelCardStyle}>
-                <div style={{ ...sectionTitleStyle, marginBottom: "6px" }}>Active Studio Effects</div>
-                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", fontSize: "11px" }}>
-                  {!hasEdits ? (
-                    <span style={{ color: "#71717a" }}>Original media (zero re-encode fast upload!)</span>
-                  ) : (
-                    <>
-                      {state.filterPreset !== "none" && <span style={summaryTagStyle}>Filter: {state.filterPreset}</span>}
-                      {state.aspect !== "original" && <span style={summaryTagStyle}>Crop: {state.aspect}</span>}
-                      {state.rotate !== 0 && <span style={summaryTagStyle}>Rotate: {state.rotate}°</span>}
-                      {state.flipH && <span style={summaryTagStyle}>Flipped</span>}
-                      {isVideo && state.speed !== 1 && <span style={summaryTagStyle}>Speed: {state.speed}×</span>}
-                      {hasMusic && <span style={summaryTagStyle}>🎵 {state.audio.title}</span>}
-                      {(state.textLayers?.length || 0) > 0 && <span style={summaryTagStyle}>{state.textLayers.length} Text</span>}
-                      {(state.stickers?.length || 0) > 0 && <span style={summaryTagStyle}>{state.stickers.length} Stickers</span>}
-                      {(state.captions?.length || 0) > 0 && <span style={summaryTagStyle}>{state.captions.length} Captions</span>}
-                    </>
                   )}
-                </div>
-              </div>
+
+                  {!isVideo ? (
+                    <button type="button" disabled={savingToDevice} onClick={() => handleSaveToDevice("baked")} style={actionCardBtnStyle(false)}>
+                      {savingToDevice ? <Loader2 size={15} className="spin" /> : <Download size={15} />}
+                      <span>Download Edited Photo (.jpg)</span>
+                    </button>
+                  ) : (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                      <button type="button" disabled={savingToDevice} onClick={() => handleSaveToDevice("snapshot")} style={actionCardBtnStyle(false)}>
+                        <ImageIcon size={15} />
+                        <span>Save Edited Frame</span>
+                      </button>
+                      <button type="button" disabled={savingToDevice} onClick={() => handleSaveToDevice("video")} style={actionCardBtnStyle(false)}>
+                        <Download size={15} />
+                        <span>Save Video Copy</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {hasEdits && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleResetAll();
+                        closeSheet();
+                      }}
+                      style={{ ...actionCardBtnStyle(false), color: "#fda4af", borderColor: "rgba(244,63,94,0.35)" }}
+                    >
+                      <RotateCcw size={15} />
+                      <span>Reset All Studio Edits</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
+
+      <style>{`
+        @keyframes nhmStudioSheetUp {
+          from { opacity: 0; transform: translateY(36px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+      `}</style>
     </div>
   );
 }
 
-const miniIconBtnStyle = (disabled = false, highlighted = false) => ({
-  width: "30px",
-  height: "30px",
-  borderRadius: "8px",
-  border: `1px solid ${highlighted ? "rgba(244,63,94,0.45)" : "#27272a"}`,
-  background: highlighted ? "rgba(244,63,94,0.14)" : "#18181b",
-  color: disabled ? "#52525b" : "#e4e4e7",
-  display: "inline-flex",
+const topGlassIconBtnStyle = (highlighted = false) => ({
+  width: "40px",
+  height: "40px",
+  borderRadius: "999px",
+  border: `1px solid ${highlighted ? "rgba(244,63,94,0.65)" : "rgba(255,255,255,0.16)"}`,
+  background: highlighted ? "rgba(244,63,94,0.2)" : "rgba(12,12,16,0.58)",
+  backdropFilter: "blur(12px)",
+  WebkitBackdropFilter: "blur(12px)",
+  color: "#ffffff",
+  display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  cursor: disabled ? "not-allowed" : "pointer",
-  opacity: disabled ? 0.5 : 1
+  cursor: "pointer"
 });
 
-const miniPillBtnStyle = {
-  height: "28px",
-  padding: "0 9px",
-  borderRadius: "999px",
-  border: "1px solid #27272a",
-  background: "#18181b",
-  color: "#d4d4d8",
-  fontSize: "11px",
+const quickPillStyle = {
+  background: "transparent",
+  border: "none",
+  color: "#f4f4f5",
+  fontSize: "12px",
   fontWeight: 600,
+  padding: "4px 8px",
   display: "inline-flex",
   alignItems: "center",
   gap: "4px",
@@ -2478,13 +2481,13 @@ const overlayDeleteDotStyle = {
   position: "absolute",
   top: "-10px",
   right: "-10px",
-  width: "20px",
-  height: "20px",
+  width: "22px",
+  height: "22px",
   borderRadius: "999px",
   border: "1.5px solid #09090b",
   background: "#f43f5e",
   color: "#fff",
-  fontSize: "13px",
+  fontSize: "14px",
   fontWeight: 800,
   lineHeight: 1,
   display: "flex",
@@ -2496,12 +2499,12 @@ const overlayDeleteDotStyle = {
 const panelCardStyle = {
   background: "#18181b",
   border: "1px solid #27272a",
-  borderRadius: "12px",
-  padding: "10px 11px"
+  borderRadius: "14px",
+  padding: "11px 12px"
 };
 
 const sectionTitleStyle = {
-  fontSize: "11.5px",
+  fontSize: "12px",
   fontWeight: 700,
   color: "#e4e4e7",
   display: "inline-flex",
@@ -2510,23 +2513,23 @@ const sectionTitleStyle = {
 };
 
 const subPillStyle = (active) => ({
-  padding: "5px 11px",
+  padding: "6px 13px",
   borderRadius: "999px",
   border: `1px solid ${active ? "#f43f5e" : "#27272a"}`,
-  background: active ? "rgba(244,63,94,0.14)" : "#18181b",
+  background: active ? "rgba(244,63,94,0.16)" : "#18181b",
   color: active ? "#fafafa" : "#a1a1aa",
-  fontSize: "11.5px",
+  fontSize: "12px",
   fontWeight: 600,
   cursor: "pointer"
 });
 
 const gridOptionBtnStyle = (active) => ({
-  padding: "7px 5px",
-  borderRadius: "8px",
+  padding: "8px 5px",
+  borderRadius: "9px",
   border: `1px solid ${active ? "#f43f5e" : "#27272a"}`,
   background: active ? "rgba(244,63,94,0.16)" : "#09090b",
   color: active ? "#fafafa" : "#a1a1aa",
-  fontSize: "11.5px",
+  fontSize: "12px",
   fontWeight: 700,
   cursor: "pointer",
   display: "inline-flex",
@@ -2536,12 +2539,12 @@ const gridOptionBtnStyle = (active) => ({
 });
 
 const chipBtnStyle = {
-  padding: "5px 9px",
+  padding: "5px 10px",
   borderRadius: "999px",
   border: "1px solid #3f3f46",
   background: "#09090b",
   color: "#d4d4d8",
-  fontSize: "11px",
+  fontSize: "11.5px",
   fontWeight: 600,
   display: "inline-flex",
   alignItems: "center",
@@ -2550,12 +2553,12 @@ const chipBtnStyle = {
 };
 
 const primarySmallBtnStyle = {
-  padding: "6px 11px",
-  borderRadius: "9px",
+  padding: "7px 13px",
+  borderRadius: "10px",
   border: "none",
   background: "#e4e4e7",
   color: "#09090b",
-  fontSize: "11.5px",
+  fontSize: "12px",
   fontWeight: 700,
   display: "inline-flex",
   alignItems: "center",
@@ -2565,29 +2568,29 @@ const primarySmallBtnStyle = {
 };
 
 const actionCardBtnStyle = (active) => ({
-  padding: "9px 10px",
-  borderRadius: "10px",
+  padding: "11px 12px",
+  borderRadius: "12px",
   border: `1px solid ${active ? "#f43f5e" : "#3f3f46"}`,
-  background: active ? "rgba(244,63,94,0.14)" : "#18181b",
+  background: active ? "rgba(244,63,94,0.16)" : "#18181b",
   color: "#fafafa",
-  fontSize: "12px",
+  fontSize: "12.5px",
   fontWeight: 600,
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  gap: "6px",
+  gap: "7px",
   cursor: "pointer"
 });
 
 const studioInputStyle = {
   width: "100%",
   boxSizing: "border-box",
-  padding: "8px 11px",
-  borderRadius: "10px",
+  padding: "10px 12px",
+  borderRadius: "12px",
   border: "1px solid #3f3f46",
   background: "#09090b",
   color: "#fafafa",
-  fontSize: "12.5px",
+  fontSize: "13px",
   outline: "none"
 };
 
@@ -2595,7 +2598,7 @@ const sliderLabelStyle = {
   display: "flex",
   flexDirection: "column",
   gap: "4px",
-  fontSize: "11.5px",
+  fontSize: "12px",
   color: "#d4d4d8"
 };
 
@@ -2603,25 +2606,17 @@ const sliderHeadStyle = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
-  fontSize: "11.5px",
+  fontSize: "12px",
   color: "#a1a1aa"
 };
 
 const stickerPresetBtnStyle = (bg, color = "#ffffff") => ({
-  padding: "6px 11px",
+  padding: "7px 12px",
   borderRadius: "999px",
-  border: "1px solid rgba(255,255,255,0.16)",
+  border: "1px solid rgba(255,255,255,0.18)",
   background: bg,
   color,
-  fontSize: "11.5px",
+  fontSize: "12px",
   fontWeight: 700,
   cursor: "pointer"
 });
-
-const summaryTagStyle = {
-  padding: "3px 8px",
-  borderRadius: "999px",
-  background: "#27272a",
-  color: "#e4e4e7",
-  fontWeight: 600
-};

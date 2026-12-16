@@ -14,7 +14,9 @@ import {
   VolumeOff,
   Clock,
   Bookmark,
-  RefreshCw
+  RefreshCw,
+  ChevronRight,
+  MessageSquareText
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { promptEmailVerification, openFeedbackSheet, showToast } from "../utils/toast";
@@ -99,6 +101,7 @@ export default function StoryComposerModal({
   const [mediaDims, setMediaDims] = useState({ width: 1080, height: 1920 });
   const [draftsList, setDraftsList] = useState([]);
   const [showDrafts, setShowDrafts] = useState(false);
+  const [showDetailsSheet, setShowDetailsSheet] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState(null);
   const [savingDraft, setSavingDraft] = useState(false);
 
@@ -112,7 +115,7 @@ export default function StoryComposerModal({
     sheetRef,
     backdropRef,
     scrollRef: scrollAreaRef,
-    enabled: Boolean(!isDesktop && isOpen && !isPreparing && !pickerMediaType),
+    enabled: Boolean(!isDesktop && isOpen && !isPreparing && !pickerMediaType && !previewUrl),
     onDismiss: handleSafeClose
   });
 
@@ -200,6 +203,7 @@ export default function StoryComposerModal({
       setStudioState(createDefaultStudioState());
       setActiveDraftId(null);
       setShowDrafts(false);
+      setShowDetailsSheet(false);
       setIsPreparing(false);
       setErrorMessage("");
       setPickerMediaType(null);
@@ -558,101 +562,434 @@ export default function StoryComposerModal({
       style={{
         position: "fixed",
         inset: 0,
+        width: "100vw",
+        height: "100dvh",
         zIndex: modalZIndex,
-        backgroundColor: "rgba(0, 0, 0, 0.56)",
+        backgroundColor: "#000000",
         display: "flex",
-        alignItems: isDesktop ? "center" : "flex-end",
-        justifyContent: "center",
-        padding: isDesktop ? "18px" : "0",
-        boxSizing: "border-box"
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPreparing) handleSafeClose();
+        flexDirection: "column",
+        overflow: "hidden",
+        color: "#e4e4e7"
       }}
     >
-      <div
-        ref={sheetRef}
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "100%",
-          maxWidth: isDesktop ? (previewUrl ? "880px" : "540px") : "600px",
-          maxHeight: isDesktop ? "92dvh" : "94dvh",
-          backgroundColor: "#09090b",
-          transition: "max-width 0.22s ease",
-          border: isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : "none",
-          borderTop: !isDesktop ? "1px solid rgba(255, 255, 255, 0.08)" : undefined,
-          borderRadius: isDesktop ? "24px" : "24px 24px 0 0",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          color: "#e4e4e7",
-          boxShadow: isDesktop ? "0 18px 44px rgba(0, 0, 0, 0.52)" : "0 -8px 28px rgba(0, 0, 0, 0.4)",
-          animation: isDesktop
-            ? "nhmAuthFadeUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
-            : "nhmSheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1)"
+      {/* Hidden desktop native pickers */}
+      <input
+        ref={desktopVideoInputRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,.mp4,.mov,.webm,.m4v,.mkv"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) handleFileSelect(f);
         }}
-      >
-        {!isDesktop && (
-          <div style={{ display: "flex", justifyContent: "center", paddingTop: "10px", paddingBottom: "2px" }}>
-            <div style={{ width: "36px", height: "3.5px", borderRadius: "9999px", backgroundColor: "rgba(255, 255, 255, 0.16)" }} />
-          </div>
-        )}
+      />
+      <input
+        ref={desktopImageInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) handleFileSelect(f);
+        }}
+      />
 
-        {isAdminTargetMode && user?.username && (
-          <div style={{
-            padding: "8px 16px",
-            backgroundColor: "#14161b",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
-            fontSize: "12px",
-            fontWeight: "600",
-            color: "#d4d4d8",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: "6px"
-          }}>
-            <ShieldCheck size={14} color="#a1a1aa" />
-            <span>Admin story · Posting as @{user.username}</span>
-          </div>
-        )}
+      {/* ===================================================
+          STAGE 1: FULLSCREEN INSTAGRAM STORY PREVIEW & STUDIO
+      =================================================== */}
+      {previewUrl && isCreatorAllowed ? (
+        <div style={{ position: "relative", width: "100%", height: "100%", overflow: "hidden", backgroundColor: "#000000" }}>
+          <MediaStudioEditor
+            file={mediaFile}
+            previewUrl={previewUrl}
+            mediaType={mediaType}
+            mode="story"
+            studioState={studioState}
+            onChange={setStudioState}
+            caption={caption}
+            onCaptionChange={setCaption}
+            onSoundTitleChange={(label) => setSoundTitle(label || (mediaType === "image" ? "Photo Story" : "Original Sound"))}
+            onCoverCaptured={mediaType === "video" ? (blob) => setThumbBlob(blob) : undefined}
+            onSaveDraft={handleSaveDraft}
+            savingDraft={savingDraft}
+            onClose={() => !isPreparing && handleSafeClose()}
+            onReplaceMedia={() => {
+              if (isPreparing) return;
+              setMediaFile(null);
+              setNewPreviewUrl(null);
+              setThumbBlob(null);
+              setWasPhotoCompressed(false);
+              setStudioState(createDefaultStudioState());
+              setActiveDraftId(null);
+              setShowDetailsSheet(false);
+            }}
+            onDurationReady={(dur, dims) => {
+              if (dims?.width && dims?.height) setMediaDims(dims);
+              if (dur > 0) setDurationSec(Math.min(90, Math.round(dur * 10) / 10));
+            }}
+            externalSheetOpen={showDetailsSheet}
+            creatorUsername={user?.username || ""}
+            category="story"
+            maxDuration={90}
+            showToast={showToast}
+            topCenterSlot={
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "6px 12px",
+                  borderRadius: "999px",
+                  background: "rgba(12,12,16,0.56)",
+                  backdropFilter: "blur(12px)",
+                  WebkitBackdropFilter: "blur(12px)",
+                  border: "1px solid rgba(255,255,255,0.14)",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "#f4f4f5"
+                }}
+              >
+                <img
+                  src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
+                  onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
+                  alt=""
+                  style={{ width: "18px", height: "18px", borderRadius: "50%", objectFit: "cover" }}
+                />
+                <span>{isAdminTargetMode ? `@${user?.username}` : "Your Story"}</span>
+              </div>
+            }
+            bottomBarSlot={
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                {/* Caption + Highlight Sub-Modal Trigger */}
+                <button
+                  type="button"
+                  onClick={() => setShowDetailsSheet(true)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: "11px 14px",
+                    borderRadius: "999px",
+                    border: "1px solid rgba(255,255,255,0.18)",
+                    background: "rgba(18,18,22,0.68)",
+                    backdropFilter: "blur(14px)",
+                    WebkitBackdropFilter: "blur(14px)",
+                    color: "#f4f4f5",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    cursor: "pointer"
+                  }}
+                >
+                  <MessageSquareText size={15} color="#a1a1aa" style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left", color: caption.trim() ? "#fafafa" : "#a1a1aa" }}>
+                    {caption.trim()
+                      ? caption.trim()
+                      : pinMode !== "none"
+                        ? `Pinned to ${pinMode === "new" ? (newHighlightTitle || "New Highlight") : (highlightsList.find((h) => Number(h.id) === Number(selectedHighlightId))?.title || "Highlight")}`
+                        : "Add note or pin highlight…"}
+                  </span>
+                  {pinMode !== "none" && <Sparkles size={13} color="#f43f5e" style={{ flexShrink: 0 }} />}
+                </button>
 
-        {/* Header */}
+                {/* Primary Share Story Pill */}
+                <button
+                  type="button"
+                  className="nhm-tactile"
+                  disabled={!canPublish}
+                  onClick={handlePublish}
+                  style={{
+                    padding: "11px 20px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: canPublish ? "#e4e4e7" : "#27272a",
+                    color: canPublish ? "#09090b" : "#71717a",
+                    fontSize: "13.5px",
+                    fontWeight: 700,
+                    cursor: canPublish ? "pointer" : "not-allowed",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    flexShrink: 0,
+                    boxShadow: "0 6px 20px rgba(0,0,0,0.4)"
+                  }}
+                >
+                  {isPreparing ? (
+                    <>
+                      <Loader2 size={15} className="spin-animation" />
+                      <span>Sharing</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Share</span>
+                      <ChevronRight size={16} strokeWidth={2.5} />
+                    </>
+                  )}
+                </button>
+              </div>
+            }
+          />
+
+          {/* Floating Error / Cooldown Toast Pill */}
+          {(errorMessage || emailUnverified || cooldownSec > 0 || quotaExhausted) && (
+            <div
+              style={{
+                position: "absolute",
+                top: "calc(68px + env(safe-area-inset-top))",
+                left: "14px",
+                right: "68px",
+                zIndex: 42,
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "9px 12px",
+                borderRadius: "14px",
+                background: errorMessage ? "rgba(136, 19, 55, 0.9)" : "rgba(24, 24, 27, 0.9)",
+                backdropFilter: "blur(12px)",
+                border: "1px solid rgba(255,255,255,0.16)",
+                fontSize: "12px",
+                color: "#fafafa"
+              }}
+            >
+              <AlertCircle size={15} color="#fda4af" style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1, lineHeight: 1.35 }}>
+                {errorMessage || (emailUnverified ? "Verify your email to share Stories." : cooldownSec > 0 ? `Ready to share in ${cooldownSec}s.` : "Daily story limit reached.")}
+              </span>
+              {errorMessage && (
+                <button
+                  type="button"
+                  onClick={() => setErrorMessage("")}
+                  style={{ background: "none", border: "none", color: "#fda4af", cursor: "pointer", padding: "2px" }}
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Story Details Sub-Modal (Caption, Sound Label, Highlight Pin) */}
+          {showDetailsSheet && (
+            <div
+              onClick={() => setShowDetailsSheet(false)}
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 55,
+                background: "rgba(0,0,0,0.42)",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "flex-end",
+                alignItems: "center"
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: "100%",
+                  maxWidth: "560px",
+                  maxHeight: "74dvh",
+                  background: "rgba(18, 18, 22, 0.97)",
+                  backdropFilter: "blur(24px)",
+                  WebkitBackdropFilter: "blur(24px)",
+                  borderTop: "1px solid rgba(255,255,255,0.12)",
+                  borderRadius: "24px 24px 0 0",
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                  animation: "nhmStudioSheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "center", paddingTop: "9px", paddingBottom: "2px" }}>
+                  <div style={{ width: "36px", height: "4px", borderRadius: "999px", background: "rgba(255,255,255,0.2)" }} />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 16px 12px 16px", borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
+                  <span style={{ fontSize: "15px", fontWeight: 700, color: "#fafafa" }}>Story Details</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowDetailsSheet(false)}
+                    style={{ padding: "6px 15px", borderRadius: "999px", border: "none", background: "#e4e4e7", color: "#09090b", fontSize: "12.5px", fontWeight: 700, cursor: "pointer" }}
+                  >
+                    Done
+                  </button>
+                </div>
+
+                <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", padding: "14px 16px calc(20px + env(safe-area-inset-bottom)) 16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                      <label style={{ fontSize: "12px", fontWeight: 600, color: "#a1a1aa" }}>Story Note / Caption</label>
+                      {caption.length > 0 && <span style={{ fontSize: "11px", color: "#71717a" }}>{220 - caption.length}</span>}
+                    </div>
+                    <textarea
+                      rows={3}
+                      maxLength={220}
+                      disabled={isPreparing}
+                      value={caption}
+                      onChange={(e) => setCaption(e.target.value)}
+                      placeholder="Add a caption or tease…"
+                      style={{
+                        width: "100%",
+                        backgroundColor: "#27272a",
+                        border: "none",
+                        borderRadius: "14px",
+                        padding: "11px 13px",
+                        color: "#f4f4f5",
+                        fontSize: "13.5px",
+                        outline: "none",
+                        resize: "none",
+                        fontFamily: "inherit",
+                        boxSizing: "border-box"
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: 600, color: "#a1a1aa", marginBottom: "6px" }}>
+                      <Music size={12} color={studioState?.audio?.trackId ? "#f43f5e" : "#a1a1aa"} />
+                      <span>Audio / Vibe label</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      disabled={isPreparing}
+                      value={soundTitle}
+                      onChange={(e) => setSoundTitle(e.target.value)}
+                      placeholder={mediaType === "image" ? "Photo Story" : "Original Sound"}
+                      style={{
+                        width: "100%",
+                        backgroundColor: "#27272a",
+                        border: "none",
+                        borderRadius: "14px",
+                        padding: "10px 13px",
+                        color: "#f4f4f5",
+                        fontSize: "13.5px",
+                        outline: "none",
+                        boxSizing: "border-box"
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ backgroundColor: "#18181b", border: "1px solid #27272a", borderRadius: "16px", padding: "12px", display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: 600, color: "#e4e4e7" }}>
+                      <Sparkles size={14} color="#f43f5e" />
+                      <span>Pin to Profile Highlight</span>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                      <button
+                        type="button"
+                        disabled={isPreparing}
+                        onClick={() => { setPinMode("none"); setSelectedHighlightId(null); }}
+                        style={{ padding: "7px 13px", borderRadius: "9999px", border: "none", backgroundColor: pinMode === "none" ? "#e4e4e7" : "#27272a", color: pinMode === "none" ? "#09090b" : "#d4d4d8", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                      >
+                        24h Story Only
+                      </button>
+                      {highlightsList.map((hl) => {
+                        const active = pinMode === "existing" && Number(selectedHighlightId) === Number(hl.id);
+                        return (
+                          <button
+                            key={hl.id}
+                            type="button"
+                            disabled={isPreparing}
+                            onClick={() => { setPinMode("existing"); setSelectedHighlightId(Number(hl.id)); }}
+                            style={{ padding: "7px 13px", borderRadius: "9999px", border: "none", backgroundColor: active ? "#e4e4e7" : "#27272a", color: active ? "#09090b" : "#d4d4d8", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                          >
+                            {hl.title}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={isPreparing}
+                        onClick={() => { setPinMode("new"); setSelectedHighlightId(null); }}
+                        style={{ padding: "7px 13px", borderRadius: "9999px", border: "none", backgroundColor: pinMode === "new" ? "#e4e4e7" : "#27272a", color: pinMode === "new" ? "#09090b" : "#d4d4d8", fontSize: "12px", fontWeight: 600, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                      >
+                        <Plus size={13} /> New Highlight
+                      </button>
+                    </div>
+                    {pinMode === "new" && (
+                      <input
+                        type="text"
+                        maxLength={40}
+                        disabled={isPreparing}
+                        value={newHighlightTitle}
+                        onChange={(e) => setNewHighlightTitle(e.target.value)}
+                        placeholder="Highlight title (e.g. Behind the scenes, VIP)..."
+                        style={{ width: "100%", backgroundColor: "#27272a", border: "none", borderRadius: "12px", padding: "10px 13px", color: "#f4f4f5", fontSize: "13px", outline: "none", boxSizing: "border-box" }}
+                      />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!canPublish}
+                    onClick={() => {
+                      setShowDetailsSheet(false);
+                      handlePublish();
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: "13px 18px",
+                      borderRadius: "999px",
+                      border: "none",
+                      background: canPublish ? "#e4e4e7" : "#27272a",
+                      color: canPublish ? "#09090b" : "#71717a",
+                      fontSize: "14px",
+                      fontWeight: 700,
+                      cursor: canPublish ? "pointer" : "not-allowed",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px"
+                    }}
+                  >
+                    {isPreparing ? <><Loader2 size={15} className="spin-animation" /> Sharing…</> : "Share to Story"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* ===================================================
+           STAGE 0: FULLSCREEN MEDIA PICKER (EMPTY STATE)
+        =================================================== */
         <div
+          ref={sheetRef}
           style={{
+            width: "100%",
+            height: "100%",
+            backgroundColor: "#09090b",
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: isDesktop ? "14px 18px" : "10px 16px 12px 16px",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.06)"
+            flexDirection: "column",
+            overflow: "hidden"
           }}
         >
-          <button
-            type="button"
-            className="nhm-tactile"
-            disabled={isPreparing}
-            onClick={handleSafeClose}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#a1a1aa",
-              minWidth: "48px",
-              minHeight: "48px",
-              margin: "-8px 0 -8px -10px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: isPreparing ? "default" : "pointer"
-            }}
-            aria-label="Close story composer"
-          >
-            <X size={21} strokeWidth={2} />
-          </button>
+          {isAdminTargetMode && user?.username && (
+            <div style={{ padding: "8px 16px", backgroundColor: "#14161b", borderBottom: "1px solid rgba(255, 255, 255, 0.06)", fontSize: "12px", fontWeight: 600, color: "#d4d4d8", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
+              <ShieldCheck size={14} color="#a1a1aa" />
+              <span>Admin story · Posting as @{user.username}</span>
+            </div>
+          )}
 
-          <div style={{ fontSize: "15.5px", fontWeight: "700", letterSpacing: "-0.015em", color: "#f4f4f5" }}>
-            Story Studio
-          </div>
+          {/* Fullscreen Picker Header */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "calc(8px + env(safe-area-inset-top)) 16px 10px 16px", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
+            <button
+              type="button"
+              className="nhm-tactile"
+              disabled={isPreparing}
+              onClick={handleSafeClose}
+              style={{ background: "transparent", border: "none", color: "#e4e4e7", minWidth: "48px", minHeight: "48px", margin: "-6px 0 -6px -10px", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+              aria-label="Close story composer"
+            >
+              <X size={22} strokeWidth={2} />
+            </button>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ fontSize: "16px", fontWeight: 700, letterSpacing: "-0.015em", color: "#f4f4f5" }}>
+              New Story
+            </div>
+
             <button
               type="button"
               onClick={() => setShowDrafts((v) => !v)}
@@ -661,9 +998,9 @@ export default function StoryComposerModal({
                 color: "#e4e4e7",
                 border: "1px solid #27272a",
                 borderRadius: "9999px",
-                padding: "7px 12px",
+                padding: "7px 13px",
                 fontSize: "12px",
-                fontWeight: "600",
+                fontWeight: 600,
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
@@ -673,252 +1010,49 @@ export default function StoryComposerModal({
               <Bookmark size={13} color={draftsList.length > 0 ? "#f43f5e" : "#a1a1aa"} />
               <span>Drafts{draftsList.length > 0 ? ` (${draftsList.length})` : ""}</span>
             </button>
-
-            <button
-              type="button"
-              className="nhm-tactile"
-              disabled={!canPublish}
-              onClick={handlePublish}
-              style={{
-                backgroundColor: canPublish ? "#e4e4e7" : "#27272a",
-                color: canPublish ? "#09090b" : "#71717a",
-                border: "none",
-                borderRadius: "9999px",
-                padding: "8px 18px",
-                fontSize: "13px",
-                fontWeight: "700",
-                cursor: canPublish ? "pointer" : "not-allowed",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                transition: "background-color 0.18s ease, color 0.18s ease"
-              }}
-            >
-              {isPreparing ? (
-                <>
-                  <Loader2 size={14} className="spin-animation" />
-                  <span>Sharing</span>
-                </>
-              ) : (
-                <span>Share</span>
-              )}
-            </button>
           </div>
-        </div>
 
-        {/* Hidden desktop native pickers for zero extra modal friction */}
-        <input
-          ref={desktopVideoInputRef}
-          type="file"
-          accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,.mp4,.mov,.webm,.m4v,.mkv"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = "";
-            if (f) handleFileSelect(f);
-          }}
-        />
-        <input
-          ref={desktopImageInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = "";
-            if (f) handleFileSelect(f);
-          }}
-        />
-
-        <div
-          ref={scrollAreaRef}
-          className="custom-scrollbar"
-          style={{
-            flex: 1,
-            overflowY: "auto",
-            padding: isDesktop ? "14px 20px 22px 20px" : "12px 16px calc(22px + env(safe-area-inset-bottom)) 16px"
-          }}
-        >
-          {emailUnverified && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                backgroundColor: "#18181b",
-                border: "1px solid rgba(255,255,255,0.08)",
-                borderRadius: "14px",
-                padding: "10px 14px",
-                marginBottom: "12px"
-              }}
-            >
-              <ShieldCheck size={16} color="#e4e4e7" style={{ flexShrink: 0 }} />
-              <span style={{ flex: 1, fontSize: "12.5px", color: "#d4d4d8" }}>
-                Verify your email once before sharing 24h Stories.
-              </span>
-              <button
-                type="button"
-                onClick={() => promptEmailVerification({ reason: "story", email: user?.email || "" })}
-                style={{
-                  backgroundColor: "#e4e4e7",
-                  color: "#09090b",
-                  border: "none",
-                  borderRadius: "9999px",
-                  padding: "6px 12px",
-                  fontSize: "12px",
-                  fontWeight: "700",
-                  cursor: "pointer"
-                }}
-              >
-                Verify
-              </button>
-            </div>
-          )}
-
-          {!emailUnverified && (cooldownSec > 0 || quotaExhausted) && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                backgroundColor: "#18181b",
-                border: "1px solid rgba(255,255,255,0.08)",
-                borderRadius: "14px",
-                padding: "10px 14px",
-                marginBottom: "12px",
-                fontSize: "12.5px",
-                color: "#e4e4e7"
-              }}
-            >
-              <Clock size={15} color="#fbbf24" style={{ flexShrink: 0 }} />
-              <span>
-                {cooldownSec > 0
-                  ? `Ready to share next story in ${cooldownSec}s.`
-                  : `Daily story limit reached (${quotaInfo?.story?.daily_used}/${quotaInfo?.story?.daily_limit} in 24h).`}
-              </span>
-            </div>
-          )}
-
-          {errorMessage && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                backgroundColor: "rgba(244, 63, 94, 0.12)",
-                border: "1px solid rgba(244, 63, 94, 0.28)",
-                borderRadius: "14px",
-                padding: "11px 14px",
-                fontSize: "12.5px",
-                color: "#fda4af",
-                marginBottom: "14px"
-              }}
-            >
-              <AlertCircle size={16} style={{ flexShrink: 0 }} />
-              <span style={{ flex: 1, lineHeight: "1.4" }}>{errorMessage}</span>
-              <button
-                type="button"
-                className="nhm-tactile"
-                onClick={() => openFeedbackSheet({ category: "upload", summary: errorMessage })}
-                style={{
-                  backgroundColor: "rgba(255, 255, 255, 0.08)",
-                  color: "#f4f4f5",
-                  border: "none",
-                  borderRadius: "9999px",
-                  padding: "5px 11px",
-                  fontSize: "11.5px",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                  flexShrink: 0
-                }}
-              >
-                Report
-              </button>
-            </div>
-          )}
-
-          {!isCreatorAllowed ? (
-            <div
-              style={{
-                backgroundColor: "#18181b",
-                borderRadius: "20px",
-                padding: "28px 20px",
-                textAlign: "center",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: "12px"
-              }}
-            >
-              <div
-                style={{
-                  width: "52px",
-                  height: "52px",
-                  borderRadius: "50%",
-                  backgroundColor: "#27272a",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center"
-                }}
-              >
-                <ShieldCheck size={23} color="#e4e4e7" strokeWidth={1.8} />
-              </div>
-              <div style={{ fontSize: "16px", fontWeight: "700", color: "#f4f4f5" }}>
-                Creator Verification Required
-              </div>
-              <p style={{ margin: 0, fontSize: "13px", color: "#a1a1aa", lineHeight: "1.5", maxWidth: "320px" }}>
-                Verified creators can post 24-hour status stories to the Explore bar and curate permanent Profile Highlights.
-              </p>
-              <button
-                type="button"
-                className="nhm-tactile"
-                onClick={() => {
-                  handleSafeClose();
-                  window.dispatchEvent(new CustomEvent("openCreatorSetup"));
-                }}
-                style={{
-                  marginTop: "6px",
-                  backgroundColor: "#e4e4e7",
-                  color: "#09090b",
-                  border: "none",
-                  borderRadius: "9999px",
-                  padding: "11px 22px",
-                  fontSize: "13.5px",
-                  fontWeight: "700",
-                  cursor: "pointer"
-                }}
-              >
-                Complete Creator Setup
-              </button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              {/* Creator identity row */}
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
-                  <img
-                    src={resolveAvatar(user?.avatar_url, user?.display_name || user?.username, user?.id || user?.username)}
-                    onError={(e) => handleAvatarError(e, user?.display_name || user?.username, user?.id || user?.username)}
-                    alt=""
-                    style={{ width: "36px", height: "36px", flexShrink: 0, borderRadius: "50%", objectFit: "cover", backgroundColor: "#18181b" }}
-                  />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: "14px", fontWeight: "700", color: "#f4f4f5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {user?.display_name || user?.username}
-                    </div>
-                    <div style={{ fontSize: "12px", color: "#a1a1aa" }}>
-                      @{user?.username} · Live 24h &amp; auto-archived
-                    </div>
-                  </div>
+          <div
+            ref={scrollAreaRef}
+            className="custom-scrollbar"
+            style={{
+              flex: 1,
+              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: isCreatorAllowed && !showDrafts ? "center" : "flex-start",
+              padding: "20px 16px calc(28px + env(safe-area-inset-bottom)) 16px"
+            }}
+          >
+            <div style={{ width: "100%", maxWidth: "520px", display: "flex", flexDirection: "column", gap: "14px" }}>
+              {emailUnverified && (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", backgroundColor: "#18181b", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "14px", padding: "10px 14px" }}>
+                  <ShieldCheck size={16} color="#e4e4e7" style={{ flexShrink: 0 }} />
+                  <span style={{ flex: 1, fontSize: "12.5px", color: "#d4d4d8" }}>Verify your email once before sharing 24h Stories.</span>
+                  <button type="button" onClick={() => promptEmailVerification({ reason: "story", email: user?.email || "" })} style={{ backgroundColor: "#e4e4e7", color: "#09090b", border: "none", borderRadius: "9999px", padding: "6px 12px", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}>
+                    Verify
+                  </button>
                 </div>
-                {quotaRemaining !== null && quotaInfo?.story?.daily_limit < 999 && (
-                  <span style={{ fontSize: "11.5px", color: "#71717a", fontWeight: "600", flexShrink: 0 }}>
-                    {quotaRemaining} left today
-                  </span>
-                )}
-              </div>
+              )}
 
-              {/* Saved Drafts Drawer */}
+              {!emailUnverified && (cooldownSec > 0 || quotaExhausted) && (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", backgroundColor: "#18181b", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "14px", padding: "10px 14px", fontSize: "12.5px", color: "#e4e4e7" }}>
+                  <Clock size={15} color="#fbbf24" style={{ flexShrink: 0 }} />
+                  <span>{cooldownSec > 0 ? `Ready to share next story in ${cooldownSec}s.` : `Daily story limit reached (${quotaInfo?.story?.daily_used}/${quotaInfo?.story?.daily_limit} in 24h).`}</span>
+                </div>
+              )}
+
+              {errorMessage && (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", backgroundColor: "rgba(244, 63, 94, 0.12)", border: "1px solid rgba(244, 63, 94, 0.28)", borderRadius: "14px", padding: "11px 14px", fontSize: "12.5px", color: "#fda4af" }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  <span style={{ flex: 1 }}>{errorMessage}</span>
+                  <button type="button" onClick={() => openFeedbackSheet({ category: "upload", summary: errorMessage })} style={{ backgroundColor: "rgba(255,255,255,0.08)", color: "#f4f4f5", border: "none", borderRadius: "9999px", padding: "5px 11px", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}>
+                    Report
+                  </button>
+                </div>
+              )}
+
               {showDrafts && (
                 <StudioDraftsSheet
                   title="Story Drafts"
@@ -929,13 +1063,22 @@ export default function StoryComposerModal({
                 />
               )}
 
-              {/* Media Picker OR Full Instagram Story Studio */}
-              {!previewUrl ? (
+              {!isCreatorAllowed ? (
+                <div style={{ backgroundColor: "#18181b", borderRadius: "22px", padding: "32px 22px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: "12px" }}>
+                  <div style={{ width: "56px", height: "56px", borderRadius: "50%", backgroundColor: "#27272a", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <ShieldCheck size={25} color="#e4e4e7" strokeWidth={1.8} />
+                  </div>
+                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#f4f4f5" }}>Creator Verification Required</div>
+                  <p style={{ margin: 0, fontSize: "13px", color: "#a1a1aa", lineHeight: 1.5, maxWidth: "320px" }}>
+                    Verified creators can post 24-hour status stories and curate permanent Profile Highlights.
+                  </p>
+                  <button type="button" onClick={() => { handleSafeClose(); window.dispatchEvent(new CustomEvent("openCreatorSetup")); }} style={{ marginTop: "6px", backgroundColor: "#e4e4e7", color: "#09090b", border: "none", borderRadius: "9999px", padding: "12px 24px", fontSize: "13.5px", fontWeight: 700, cursor: "pointer" }}>
+                    Complete Creator Setup
+                  </button>
+                </div>
+              ) : (
                 <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragOver(true);
-                  }}
+                  onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
                   onDragLeave={() => setIsDragOver(false)}
                   onDrop={(e) => {
                     e.preventDefault();
@@ -944,348 +1087,57 @@ export default function StoryComposerModal({
                   }}
                   style={{
                     backgroundColor: isDragOver ? "#27272a" : "#18181b",
-                    border: isDragOver ? "1.5px dashed #e4e4e7" : "1.5px dashed rgba(255,255,255,0.1)",
-                    borderRadius: "20px",
-                    padding: "30px 20px",
+                    border: isDragOver ? "1.5px dashed #e4e4e7" : "1.5px dashed rgba(255,255,255,0.12)",
+                    borderRadius: "24px",
+                    padding: "40px 24px",
                     textAlign: "center",
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "center",
-                    gap: "12px",
+                    gap: "14px",
                     transition: "background-color 0.2s ease, border-color 0.2s ease"
                   }}
                 >
-                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#f4f4f5" }}>
-                    Choose a clip or photo
+                  <div style={{ width: "58px", height: "58px", borderRadius: "50%", backgroundColor: "#27272a", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <Sparkles size={24} color="#f43f5e" />
                   </div>
-                  <div style={{ fontSize: "12.5px", color: "#a1a1aa", maxWidth: "290px", lineHeight: "1.48" }}>
-                    Videos up to 90s or crisp photos. Vertical 9:16 fills the screen cleanly.
+                  <div style={{ fontSize: "18px", fontWeight: 700, color: "#fafafa", letterSpacing: "-0.02em" }}>
+                    Create a 24h Story
                   </div>
-                  <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "4px" }}>
+                  <div style={{ fontSize: "13px", color: "#a1a1aa", maxWidth: "320px", lineHeight: 1.5 }}>
+                    Pick a video or photo to open fullscreen preview with Music, Text, Stickers, Captions, Filters & Trim.
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", width: "100%", maxWidth: "320px", marginTop: "6px" }}>
                     <button
                       type="button"
                       className="nhm-tactile"
                       onClick={() => triggerPick("video")}
-                      style={{
-                        backgroundColor: "#e4e4e7",
-                        color: "#09090b",
-                        border: "none",
-                        borderRadius: "9999px",
-                        padding: "10px 18px",
-                        fontSize: "13px",
-                        fontWeight: "700",
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "7px"
-                      }}
+                      style={{ backgroundColor: "#e4e4e7", color: "#09090b", border: "none", borderRadius: "9999px", padding: "12px 18px", fontSize: "13.5px", fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "7px" }}
                     >
-                      <Film size={15} />
-                      <span>Video Clip</span>
+                      <Film size={16} />
+                      <span>Video</span>
                     </button>
                     <button
                       type="button"
                       className="nhm-tactile"
                       onClick={() => triggerPick("image")}
-                      style={{
-                        backgroundColor: "#27272a",
-                        color: "#f4f4f5",
-                        border: "none",
-                        borderRadius: "9999px",
-                        padding: "10px 18px",
-                        fontSize: "13px",
-                        fontWeight: "600",
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "7px"
-                      }}
+                      style={{ backgroundColor: "#27272a", color: "#f4f4f5", border: "none", borderRadius: "9999px", padding: "12px 18px", fontSize: "13.5px", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "7px" }}
                     >
-                      <ImageIcon size={15} />
+                      <ImageIcon size={16} />
                       <span>Photo</span>
                     </button>
                   </div>
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                  {/* Quick file header strip + Change Media button */}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "8px",
-                      padding: "8px 12px",
-                      background: "#18181b",
-                      border: "1px solid #27272a",
-                      borderRadius: "12px"
-                    }}
-                  >
-                    <div style={{ fontSize: "12px", color: "#d4d4d8", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {mediaType === "video" ? "🎬 Video Story" : (studioState?.audio?.trackId ? "🎵 Photo Music Story" : "📸 Photo Story")}
-                      {" · "}
-                      <span style={{ color: "#a1a1aa", fontWeight: 500 }}>
-                        {formatSizeShort(mediaFile?.size)}
-                        {wasPhotoCompressed ? " · HD Optimized" : ""}
-                      </span>
+                  {quotaRemaining !== null && quotaInfo?.story?.daily_limit < 999 && (
+                    <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "4px" }}>
+                      {quotaRemaining} stories left today · Drag & drop supported
                     </div>
-                    {!isPreparing && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMediaFile(null);
-                          setNewPreviewUrl(null);
-                          setThumbBlob(null);
-                          setWasPhotoCompressed(false);
-                          setStudioState(createDefaultStudioState());
-                          setActiveDraftId(null);
-                        }}
-                        style={{
-                          padding: "5px 10px",
-                          borderRadius: "999px",
-                          border: "1px solid #3f3f46",
-                          background: "#27272a",
-                          color: "#fafafa",
-                          fontSize: "11.5px",
-                          fontWeight: 600,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "5px",
-                          cursor: "pointer",
-                          flexShrink: 0
-                        }}
-                      >
-                        <RefreshCw size={12} />
-                        <span>Change Media</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Full Instagram-Grade Interactive Media Studio */}
-                  <MediaStudioEditor
-                    file={mediaFile}
-                    previewUrl={previewUrl}
-                    mediaType={mediaType}
-                    mode="story"
-                    studioState={studioState}
-                    onChange={setStudioState}
-                    caption={caption}
-                    onCaptionChange={setCaption}
-                    onSoundTitleChange={(label) => setSoundTitle(label || (mediaType === "image" ? "Photo Story" : "Original Sound"))}
-                    onCoverCaptured={mediaType === "video" ? (blob) => setThumbBlob(blob) : undefined}
-                    onSaveDraft={handleSaveDraft}
-                    savingDraft={savingDraft}
-                    onDurationReady={(dur, dims) => {
-                      if (dims?.width && dims?.height) setMediaDims(dims);
-                      if (dur > 0) setDurationSec(Math.min(90, Math.round(dur * 10) / 10));
-                    }}
-                    creatorUsername={user?.username || ""}
-                    category="story"
-                    maxDuration={90}
-                    showToast={showToast}
-                  />
-
-                  {/* Caption + Sound Label Grid */}
-                  <div
-                    style={{
-                      backgroundColor: "#18181b",
-                      borderRadius: "16px",
-                      padding: "12px 14px",
-                      display: "grid",
-                      gridTemplateColumns: isDesktop ? "1.4fr 1fr" : "1fr",
-                      gap: "12px"
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#a1a1aa" }}>
-                          Story Note / Caption (optional)
-                        </label>
-                        {caption.length > 0 && (
-                          <span style={{ fontSize: "11px", color: "#71717a", fontVariantNumeric: "tabular-nums" }}>
-                            {220 - caption.length}
-                          </span>
-                        )}
-                      </div>
-                      <textarea
-                        rows={2}
-                        maxLength={220}
-                        disabled={isPreparing}
-                        value={caption}
-                        onChange={(e) => setCaption(e.target.value)}
-                        placeholder="Add a note, link tease, or tap Captions → AI Polish..."
-                        style={{
-                          width: "100%",
-                          backgroundColor: "#27272a",
-                          border: "none",
-                          borderRadius: "12px",
-                          padding: "9px 12px",
-                          color: "#f4f4f5",
-                          fontSize: "13px",
-                          outline: "none",
-                          resize: "none",
-                          fontFamily: "inherit",
-                          boxSizing: "border-box"
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px" }}>
-                      <div>
-                        <label style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "12px", fontWeight: "600", color: "#a1a1aa", marginBottom: "6px" }}>
-                          <Music size={12} color={studioState?.audio?.trackId ? "#f43f5e" : "#a1a1aa"} />
-                          <span>Audio / Vibe label</span>
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={80}
-                          disabled={isPreparing}
-                          value={soundTitle}
-                          onChange={(e) => setSoundTitle(e.target.value)}
-                          placeholder={mediaType === "image" ? "Photo Story" : "Original Sound"}
-                          style={{
-                            width: "100%",
-                            backgroundColor: "#27272a",
-                            border: "none",
-                            borderRadius: "12px",
-                            padding: "9px 12px",
-                            color: "#f4f4f5",
-                            fontSize: "13px",
-                            outline: "none",
-                            boxSizing: "border-box"
-                          }}
-                        />
-                      </div>
-                      <div style={{ fontSize: "11px", color: "#71717a", lineHeight: "1.35" }}>
-                        {hasActiveStudioEdits(studioState, { mediaType })
-                          ? "Studio edits render smoothly in the background while you keep browsing."
-                          : "Shares directly in the background so you can keep browsing immediately."}
-                      </div>
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
-
-              {/* Pin directly to a Profile Highlight Reel */}
-              <div
-                style={{
-                  backgroundColor: "#18181b",
-                  borderRadius: "18px",
-                  padding: "14px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "10px"
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: "600", color: "#e4e4e7" }}>
-                  <Sparkles size={14} color="#a1a1aa" />
-                  <span>Pin to Profile Highlight</span>
-                </div>
-
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                  <button
-                    type="button"
-                    className="nhm-tactile"
-                    disabled={isPreparing}
-                    onClick={() => {
-                      setPinMode("none");
-                      setSelectedHighlightId(null);
-                    }}
-                    style={{
-                      padding: "7px 13px",
-                      borderRadius: "9999px",
-                      border: "none",
-                      backgroundColor: pinMode === "none" ? "#e4e4e7" : "#27272a",
-                      color: pinMode === "none" ? "#09090b" : "#d4d4d8",
-                      fontSize: "12px",
-                      fontWeight: "600",
-                      cursor: "pointer"
-                    }}
-                  >
-                    24h Story Only
-                  </button>
-
-                  {highlightsList.map((hl) => {
-                    const active = pinMode === "existing" && Number(selectedHighlightId) === Number(hl.id);
-                    return (
-                      <button
-                        key={hl.id}
-                        type="button"
-                        className="nhm-tactile"
-                        disabled={isPreparing}
-                        onClick={() => {
-                          setPinMode("existing");
-                          setSelectedHighlightId(Number(hl.id));
-                        }}
-                        style={{
-                          padding: "7px 13px",
-                          borderRadius: "9999px",
-                          border: "none",
-                          backgroundColor: active ? "#e4e4e7" : "#27272a",
-                          color: active ? "#09090b" : "#d4d4d8",
-                          fontSize: "12px",
-                          fontWeight: "600",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {hl.title}
-                      </button>
-                    );
-                  })}
-
-                  <button
-                    type="button"
-                    className="nhm-tactile"
-                    disabled={isPreparing}
-                    onClick={() => {
-                      setPinMode("new");
-                      setSelectedHighlightId(null);
-                    }}
-                    style={{
-                      padding: "7px 13px",
-                      borderRadius: "9999px",
-                      border: "none",
-                      backgroundColor: pinMode === "new" ? "#e4e4e7" : "#27272a",
-                      color: pinMode === "new" ? "#09090b" : "#d4d4d8",
-                      fontSize: "12px",
-                      fontWeight: "600",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px"
-                    }}
-                  >
-                    <Plus size={13} />
-                    <span>New Highlight</span>
-                  </button>
-                </div>
-
-                {pinMode === "new" && (
-                  <input
-                    type="text"
-                    maxLength={40}
-                    disabled={isPreparing}
-                    value={newHighlightTitle}
-                    onChange={(e) => setNewHighlightTitle(e.target.value)}
-                    placeholder="Highlight title (e.g. Behind the scenes, VIP)..."
-                    style={{
-                      width: "100%",
-                      backgroundColor: "#27272a",
-                      border: "none",
-                      borderRadius: "12px",
-                      padding: "10px 13px",
-                      color: "#f4f4f5",
-                      fontSize: "13px",
-                      outline: "none",
-                      boxSizing: "border-box"
-                    }}
-                  />
-                )}
-              </div>
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {pickerMediaType && (
         <MediaPickerSheet
@@ -1294,7 +1146,7 @@ export default function StoryComposerModal({
           onSelectFile={handleFileSelect}
           mediaType={pickerMediaType}
           title={pickerMediaType === "video" ? "Choose Story Video" : "Choose Story Photo"}
-          subtitle={pickerMediaType === "video" ? "Clips up to 90s work best for 24h Stories" : "Select a photo for your 24h Story"}
+          subtitle={pickerMediaType === "video" ? "Videos auto-trim cleanly up to 90s for Stories" : "Select a photo for your 24h Story"}
         />
       )}
     </div>,

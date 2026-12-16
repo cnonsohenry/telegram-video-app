@@ -495,6 +495,7 @@ export default function AdminUpload({ onClose }) {
 
   // Media Studio & Drafts Vault for Local Uploads
   const [studioState, setStudioState] = useState(() => createDefaultStudioState());
+  const [showFullscreenStudio, setShowFullscreenStudio] = useState(false);
   const [draftsList, setDraftsList] = useState([]);
   const [showDrafts, setShowDrafts] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState(null);
@@ -632,6 +633,7 @@ export default function AdminUpload({ onClose }) {
       setStudioState(createDefaultStudioState());
       setActiveDraftId(null);
       setShowDrafts(false);
+      setShowFullscreenStudio(true);
     }
   };
 
@@ -678,6 +680,7 @@ export default function AdminUpload({ onClose }) {
       setActiveDraftId(draft.id);
       setShowDrafts(false);
       setUploadMode("local");
+      setShowFullscreenStudio(true);
       showToast("Admin draft restored!", "success");
     } catch {
       showToast("Failed to load draft.", "error");
@@ -1235,6 +1238,110 @@ export default function AdminUpload({ onClose }) {
 
   return (
     <div style={fullscreenContainerStyle}>
+      {/* FULLSCREEN INSTAGRAM MEDIA STUDIO OVERLAY (LOCAL UPLOAD) */}
+      {showFullscreenStudio && file && previewUrl && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            width: "100vw",
+            height: "100dvh",
+            zIndex: 100020,
+            backgroundColor: "#000000"
+          }}
+        >
+          <MediaStudioEditor
+            file={file}
+            previewUrl={previewUrl}
+            mediaType="video"
+            mode="admin"
+            studioState={studioState}
+            onChange={setStudioState}
+            caption={caption}
+            onCaptionChange={setCaption}
+            onSaveDraft={handleSaveAdminDraft}
+            savingDraft={savingDraft}
+            onClose={() => setShowFullscreenStudio(false)}
+            onDurationReady={(dur, dims) => {
+              if (dur > 0) setVideoDuration(dur);
+              if (dims?.width && dims?.height) setVideoDims(dims);
+            }}
+            creatorUsername={creatorUsername || "naijaxxx"}
+            category={category}
+            maxDuration={3600}
+            showToast={showToast}
+            topCenterSlot={
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "6px 12px",
+                  borderRadius: "999px",
+                  background: "rgba(12,12,16,0.58)",
+                  backdropFilter: "blur(12px)",
+                  WebkitBackdropFilter: "blur(12px)",
+                  border: "1px solid rgba(255,255,255,0.16)",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  color: "#f4f4f5"
+                }}
+              >
+                <span>@{creatorUsername || "naijaxxx"} · {category.toUpperCase()}</span>
+              </div>
+            }
+            bottomBarSlot={
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowFullscreenStudio(false)}
+                  style={{
+                    flex: 1,
+                    padding: "11px 14px",
+                    borderRadius: "999px",
+                    border: "1px solid rgba(255,255,255,0.18)",
+                    background: "rgba(18,18,22,0.72)",
+                    backdropFilter: "blur(14px)",
+                    WebkitBackdropFilter: "blur(14px)",
+                    color: "#f4f4f5",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap"
+                  }}
+                >
+                  {caption.trim() ? caption.trim() : "Done editing · Back to creator & category"}
+                </button>
+                <button
+                  type="button"
+                  disabled={status === "uploading"}
+                  onClick={(ev) => {
+                    setShowFullscreenStudio(false);
+                    handleUpload(ev);
+                  }}
+                  style={{
+                    padding: "11px 20px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "#e4e4e7",
+                    color: "#09090b",
+                    fontSize: "13.5px",
+                    fontWeight: 700,
+                    cursor: status === "uploading" ? "not-allowed" : "pointer",
+                    flexShrink: 0
+                  }}
+                >
+                  {status === "uploading" ? "Uploading…" : "Upload Now"}
+                </button>
+              </div>
+            }
+          />
+        </div>
+      )}
+
       {/* Top Navigation Bar (Enterprise Cloudflare Console Header) */}
       <div style={topNavStyle}>
         <button onClick={onClose} style={navBackBtnStyle} aria-label="Back">
@@ -1273,8 +1380,7 @@ export default function AdminUpload({ onClose }) {
         <div
           style={{
             ...innerContentStyle,
-            maxWidth: uploadMode === "local" && previewUrl ? "920px" : "560px",
-            transition: "max-width 0.22s ease"
+            maxWidth: "560px"
           }}
         >
           {showDrafts && (
@@ -1770,11 +1876,47 @@ export default function AdminUpload({ onClose }) {
             </div>
 
             {file && previewUrl && (
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px", color: CF.textSecondary }}>
-                  <span style={{ fontWeight: 700, color: CF.textPrimary }}>
-                    ✨ Interactive Media Studio (Preview · Edit · Audio · Text · Captions · Stickers · Save)
+              <div
+                style={{
+                  background: CF.bgSurface,
+                  border: `1px solid ${CF.borderStrong}`,
+                  borderRadius: "16px",
+                  padding: "12px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  flexWrap: "wrap"
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0 }}>
+                  <span style={{ fontSize: "13px", fontWeight: 700, color: CF.textPrimary }}>
+                    {hasActiveStudioEdits(studioState, { mediaType: "video" }) ? "✨ Studio Edits Ready" : "🎬 Video Ready"}
                   </span>
+                  <span style={{ fontSize: "11.5px", color: CF.textMuted }}>
+                    Edit fullscreen with Music, Text, Stickers, Captions, Filters & Trim
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullscreenStudio(true)}
+                    style={{
+                      padding: "8px 14px",
+                      borderRadius: "999px",
+                      border: "none",
+                      background: "#e4e4e7",
+                      color: "#09090b",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    <Sparkles size={13} /> Open Fullscreen Studio
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1783,14 +1925,15 @@ export default function AdminUpload({ onClose }) {
                       setPreviewUrl(null);
                       setStudioState(createDefaultStudioState());
                       setActiveDraftId(null);
+                      setShowFullscreenStudio(false);
                     }}
                     style={{
                       background: "transparent",
                       border: `1px solid ${CF.borderStrong}`,
                       borderRadius: "999px",
-                      padding: "4px 10px",
+                      padding: "7px 11px",
                       color: CF.textSecondary,
-                      fontSize: "11px",
+                      fontSize: "11.5px",
                       fontWeight: 600,
                       display: "inline-flex",
                       alignItems: "center",
@@ -1798,31 +1941,9 @@ export default function AdminUpload({ onClose }) {
                       cursor: "pointer"
                     }}
                   >
-                    <RefreshCw size={11} /> Clear Video
+                    <RefreshCw size={11} /> Clear
                   </button>
                 </div>
-
-                <MediaStudioEditor
-                  file={file}
-                  previewUrl={previewUrl}
-                  mediaType="video"
-                  mode="admin"
-                  studioState={studioState}
-                  onChange={setStudioState}
-                  caption={caption}
-                  onCaptionChange={setCaption}
-                  onSaveDraft={handleSaveAdminDraft}
-                  savingDraft={savingDraft}
-                  onDurationReady={(dur, dims) => {
-                    if (dur > 0) setVideoDuration(dur);
-                    if (dims?.width && dims?.height) setVideoDims(dims);
-                  }}
-                  creatorUsername={creatorUsername || "naijaxxx"}
-                  isVip={category === "premium"}
-                  category={category}
-                  maxDuration={3600}
-                  showToast={showToast}
-                />
               </div>
             )}
 
