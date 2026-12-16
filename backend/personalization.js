@@ -163,6 +163,7 @@ export async function ensurePersonalizationSchema(pool) {
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_notif_unread ON user_notifications(user_id, is_read, created_at DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_notif_recent ON user_notifications(user_id, created_at DESC)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_user_notif_unread_type ON user_notifications(user_id, type) WHERE is_read = FALSE`);
 }
 
 function sanitizeViewerId(raw) {
