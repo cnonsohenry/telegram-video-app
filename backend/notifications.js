@@ -171,6 +171,36 @@ export function notifyFollowersOfNewDrop(
 }
 
 /**
+ * Helper: fast unread breakdown using idx_user_notif_unread (user_id, is_read, created_at DESC).
+ */
+async function getUnreadBreakdown(pool, userId) {
+  const res = await pool.query(
+    `SELECT
+       COUNT(*)::INT AS all,
+       COUNT(*) FILTER (WHERE type = 'follow')::INT AS follows,
+       COUNT(*) FILTER (WHERE type IN ('like', 'repost'))::INT AS likes,
+       COUNT(*) FILTER (WHERE type IN ('comment', 'comment_reply'))::INT AS comments,
+       COUNT(*) FILTER (WHERE type = 'new_drop')::INT AS drops,
+       COUNT(*) FILTER (WHERE type IN ('subscribe', 'tip', 'gift', 'star_topup'))::INT AS vip
+     FROM user_notifications
+     WHERE user_id = $1 AND is_read = FALSE`,
+    [userId]
+  );
+  const row = res.rows[0] || {};
+  return {
+    unread_count: Number(row.all || 0),
+    unread_by_filter: {
+      all: Number(row.all || 0),
+      follows: Number(row.follows || 0),
+      likes: Number(row.likes || 0),
+      comments: Number(row.comments || 0),
+      drops: Number(row.drops || 0),
+      vip: Number(row.vip || 0)
+    }
+  };
+}
+
+/**
  * Create Express router for `/api/notifications`.
  */
 export function createNotificationsRouter(pool) {
@@ -178,46 +208,124 @@ export function createNotificationsRouter(pool) {
 
   router.get("/", authenticateToken, async (req, res) => {
     try {
-      const userId = req.user.id;
+      const userId = Number(req.user.id);
       const filter = String(req.query.filter || "all").toLowerCase().trim();
       const page = Math.max(1, Number(req.query.page || 1));
-      const limit = Math.min(50, Math.max(1, Number(req.query.limit || 25)));
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit || 60)));
       const offset = (page - 1) * limit;
 
       let typeClause = "";
       if (filter === "drops") {
         typeClause = "AND n.type = 'new_drop'";
+      } else if (filter === "follows") {
+        typeClause = "AND n.type = 'follow'";
+      } else if (filter === "likes") {
+        typeClause = "AND n.type IN ('like', 'repost')";
+      } else if (filter === "comments") {
+        typeClause = "AND n.type IN ('comment', 'comment_reply')";
       } else if (filter === "interactions") {
-        typeClause = "AND n.type IN ('like', 'comment', 'comment_reply', 'follow')";
+        typeClause = "AND n.type IN ('like', 'repost', 'comment', 'comment_reply', 'follow')";
       } else if (filter === "vip") {
-        typeClause = "AND n.type IN ('subscribe', 'tip')";
+        typeClause = "AND n.type IN ('subscribe', 'tip', 'gift', 'star_topup')";
       }
 
-      const [rowsRes, unreadRes] = await Promise.all([
+      const [rowsRes, unreadMeta] = await Promise.all([
         pool.query(
-          `SELECT n.*,
+          `SELECT n.id, n.user_id, n.actor_id, n.type, n.title, n.body, n.entity_id,
+                  n.creator_username, n.thumbnail_url, n.is_read, n.created_at,
                   COALESCE(au.username, n.creator_username) AS actor_username,
                   COALESCE(au.display_name, au.username, n.creator_username) AS actor_display_name,
                   au.avatar_url AS actor_avatar_url,
-                  COALESCE(au.is_verified, FALSE) AS actor_is_verified
+                  COALESCE(au.is_verified, FALSE) AS actor_is_verified,
+                  au.telegram_user_id AS actor_telegram_user_id
            FROM user_notifications n
-           LEFT JOIN app_users au ON n.actor_id = au.id
+           LEFT JOIN app_users au ON au.id = n.actor_id
            WHERE n.user_id = $1 ${typeClause}
            ORDER BY n.created_at DESC
            LIMIT $2 OFFSET $3`,
           [userId, limit, offset]
         ),
-        pool.query(
-          "SELECT COUNT(*)::INT AS unread_count FROM user_notifications WHERE user_id = $1 AND is_read = FALSE",
-          [userId]
-        )
+        getUnreadBreakdown(pool, userId)
       ]);
+
+      const rawRows = rowsRes.rows || [];
+
+      // Collect bounded sets of actor IDs (follow-back enrichment) and missing-thumb video entity_ids
+      const actorTargetIdsSet = new Set();
+      const missingThumbMsgIdsSet = new Set();
+      const postThumbTypes = new Set(["like", "repost", "comment", "comment_reply", "new_drop"]);
+
+      for (const r of rawRows) {
+        if (r.actor_id && Number.isFinite(Number(r.actor_id))) {
+          actorTargetIdsSet.add(String(Number(r.actor_id)));
+        }
+        if (r.actor_telegram_user_id && Number.isFinite(Number(r.actor_telegram_user_id))) {
+          actorTargetIdsSet.add(String(Number(r.actor_telegram_user_id)));
+        }
+        if (!r.thumbnail_url && r.entity_id && postThumbTypes.has(r.type)) {
+          missingThumbMsgIdsSet.add(String(r.entity_id));
+        }
+      }
+
+      const actorTargetIds = Array.from(actorTargetIdsSet);
+      const missingThumbMsgIds = Array.from(missingThumbMsgIdsSet);
+
+      const [followRes, thumbRes] = await Promise.all([
+        actorTargetIds.length > 0
+          ? pool.query(
+              `SELECT creator_id
+               FROM creator_follows
+               WHERE follower_id = $1 AND creator_id = ANY($2::BIGINT[])`,
+              [userId, actorTargetIds]
+            )
+          : Promise.resolve({ rows: [] }),
+        missingThumbMsgIds.length > 0
+          ? pool.query(
+              `SELECT message_id, chat_id, LEFT(caption, 100) AS caption
+               FROM videos
+               WHERE message_id = ANY($1::TEXT[])`,
+              [missingThumbMsgIds]
+            )
+          : Promise.resolve({ rows: [] })
+      ]);
+
+      const followedIdSet = new Set((followRes.rows || []).map((f) => String(f.creator_id)));
+      const videoMetaMap = new Map();
+      for (const v of thumbRes.rows || []) {
+        if (!v?.message_id) continue;
+        const resolvedThumb =
+          v.chat_id === "internal"
+            ? `https://bucket.naijahomemade.com/thumbs/internal_${v.message_id}.jpg`
+            : v.chat_id
+              ? `/api/thumbnail?chat_id=${encodeURIComponent(v.chat_id)}&message_id=${encodeURIComponent(v.message_id)}`
+              : null;
+        videoMetaMap.set(String(v.message_id), {
+          thumb: resolvedThumb,
+          caption: v.caption || null
+        });
+      }
+
+      const notifications = rawRows.map((r) => {
+        const isFollowingActor = Boolean(
+          (r.actor_id && followedIdSet.has(String(r.actor_id))) ||
+          (r.actor_telegram_user_id && followedIdSet.has(String(r.actor_telegram_user_id)))
+        );
+        const vMeta = r.entity_id ? videoMetaMap.get(String(r.entity_id)) : null;
+        const { actor_telegram_user_id, ...cleanRow } = r;
+        return {
+          ...cleanRow,
+          thumbnail_url: cleanRow.thumbnail_url || vMeta?.thumb || null,
+          post_caption: vMeta?.caption || null,
+          viewer_follows_actor: isFollowingActor
+        };
+      });
 
       return res.json({
         success: true,
-        notifications: rowsRes.rows,
-        unread_count: Number(unreadRes.rows[0]?.unread_count || 0),
-        hasMore: rowsRes.rows.length === limit,
+        notifications,
+        unread_count: unreadMeta.unread_count,
+        unread_by_filter: unreadMeta.unread_by_filter,
+        hasMore: rawRows.length === limit,
         page
       });
     } catch (err) {
@@ -240,12 +348,21 @@ export function createNotificationsRouter(pool) {
 
   router.post("/read", authenticateToken, async (req, res) => {
     try {
-      const userId = req.user.id;
-      const notificationId = req.body?.id ? Number(req.body.id) : null;
-      if (notificationId && Number.isFinite(notificationId)) {
+      const userId = Number(req.user.id);
+      const rawIds = Array.isArray(req.body?.ids)
+        ? req.body.ids.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
+        : [];
+      const singleId = req.body?.id ? Number(req.body.id) : null;
+
+      if (rawIds.length > 0) {
+        await pool.query(
+          "UPDATE user_notifications SET is_read = TRUE WHERE id = ANY($1::INT[]) AND user_id = $2",
+          [rawIds.slice(0, 200), userId]
+        );
+      } else if (singleId && Number.isFinite(singleId)) {
         await pool.query(
           "UPDATE user_notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2",
-          [notificationId, userId]
+          [singleId, userId]
         );
       } else {
         await pool.query(
@@ -253,16 +370,69 @@ export function createNotificationsRouter(pool) {
           [userId]
         );
       }
-      const unreadRes = await pool.query(
-        "SELECT COUNT(*)::INT AS unread_count FROM user_notifications WHERE user_id = $1 AND is_read = FALSE",
-        [userId]
-      );
+
+      const unreadMeta = await getUnreadBreakdown(pool, userId);
       return res.json({
         success: true,
-        unread_count: Number(unreadRes.rows[0]?.unread_count || 0)
+        unread_count: unreadMeta.unread_count,
+        unread_by_filter: unreadMeta.unread_by_filter
       });
     } catch (err) {
+      console.error("[MARK NOTIFICATIONS READ ERROR]", err.message);
       return res.status(500).json({ error: "Failed to mark notifications as read" });
+    }
+  });
+
+  router.post("/delete", authenticateToken, async (req, res) => {
+    try {
+      const userId = Number(req.user.id);
+      const rawIds = Array.isArray(req.body?.ids)
+        ? req.body.ids.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
+        : [];
+      const singleId = req.body?.id ? Number(req.body.id) : null;
+      const targetIds = rawIds.length > 0 ? rawIds.slice(0, 200) : (singleId && Number.isFinite(singleId) ? [singleId] : []);
+
+      if (targetIds.length === 0) {
+        return res.status(400).json({ error: "No notification IDs provided" });
+      }
+
+      const delRes = await pool.query(
+        "DELETE FROM user_notifications WHERE id = ANY($1::INT[]) AND user_id = $2",
+        [targetIds, userId]
+      );
+      const unreadMeta = await getUnreadBreakdown(pool, userId);
+      return res.json({
+        success: true,
+        deleted_count: delRes.rowCount || 0,
+        unread_count: unreadMeta.unread_count,
+        unread_by_filter: unreadMeta.unread_by_filter
+      });
+    } catch (err) {
+      console.error("[DELETE NOTIFICATIONS ERROR]", err.message);
+      return res.status(500).json({ error: "Failed to remove notification" });
+    }
+  });
+
+  router.delete("/:id", authenticateToken, async (req, res) => {
+    try {
+      const userId = Number(req.user.id);
+      const notifId = Number(req.params.id);
+      if (!Number.isFinite(notifId) || notifId <= 0) {
+        return res.status(400).json({ error: "Invalid notification ID" });
+      }
+      const delRes = await pool.query(
+        "DELETE FROM user_notifications WHERE id = $1 AND user_id = $2",
+        [notifId, userId]
+      );
+      const unreadMeta = await getUnreadBreakdown(pool, userId);
+      return res.json({
+        success: true,
+        deleted_count: delRes.rowCount || 0,
+        unread_count: unreadMeta.unread_count,
+        unread_by_filter: unreadMeta.unread_by_filter
+      });
+    } catch (err) {
+      return res.status(500).json({ error: "Failed to remove notification" });
     }
   });
 

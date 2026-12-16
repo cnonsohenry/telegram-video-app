@@ -2511,6 +2511,7 @@ export default function App() {
             isExiting={notificationsPresence.isExiting}
             onClose={() => setShowNotificationsModal(false)}
             zIndex={notificationsZIndex}
+            user={user}
           />
         </Suspense>
       )}
