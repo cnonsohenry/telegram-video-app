@@ -569,8 +569,10 @@ function FeedPost({
     return ratio >= 0.92 ? 0 : Math.min(0.95, Math.max(0.04, ratio));
   }, [detectedDuration, video.duration, video.message_id, video.last_position_seconds]);
   
-  // Track vertical vs landscape orientation. Default to true (portrait card).
-  const [isPortrait, setIsPortrait] = useState(true);
+  // Track vertical vs square vs landscape orientation. Default to portrait card.
+  const [mediaOrientation, setMediaOrientation] = useState("portrait");
+  const isPortrait = mediaOrientation === "portrait";
+  const isSquare = mediaOrientation === "square";
 
   const resolveVideoThumbUrl = useCallback((target) => {
     if (!target) return "/assets/default-thumbnail.jpg";
@@ -2037,7 +2039,14 @@ function FeedPost({
     const w = e.target.naturalWidth || e.target.videoWidth;
     const h = e.target.naturalHeight || e.target.videoHeight;
     if (w && h) {
-      setIsPortrait(h > w);
+      const ratio = w / h;
+      if (ratio >= 0.92 && ratio <= 1.08) {
+        setMediaOrientation("square");
+      } else if (h > w) {
+        setMediaOrientation("portrait");
+      } else {
+        setMediaOrientation("landscape");
+      }
       cacheVideoDimensions(targetVideo, w, h);
       if (thumbSrc && targetVideo === video) cacheVideoDimensions(thumbSrc, w, h);
     }
@@ -2524,8 +2533,8 @@ function FeedPost({
             style={{ 
               ...videoContainerStyle, 
               width: "100%",
-              maxWidth: isPortrait ? "min(380px, 100%)" : "100%",
-              aspectRatio: isPortrait ? "4 / 5" : "16 / 9",
+              maxWidth: isPortrait ? "min(380px, 100%)" : isSquare ? "min(440px, 100%)" : "100%",
+              aspectRatio: isPortrait ? "4 / 5" : isSquare ? "1 / 1" : "16 / 9",
               transition: "aspect-ratio 0.2s ease, max-width 0.2s ease"
             }} 
             onClick={(e) => {
@@ -2755,7 +2764,7 @@ function FeedPost({
             data-feed-action-bar="true"
             style={{
               ...actionBarStyle,
-              maxWidth: (!isAlbum && isPortrait) ? "min(380px, 100%)" : "100%",
+              maxWidth: !isAlbum ? (isPortrait ? "min(380px, 100%)" : isSquare ? "min(440px, 100%)" : "100%") : "100%",
               transition: "max-width 0.2s ease"
             }}
           >

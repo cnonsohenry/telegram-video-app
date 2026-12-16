@@ -803,7 +803,7 @@ export default function MediaStudioEditor({
     : getEffectiveVignette(state.filterPreset, state.adjustments);
   const liveTransform = compareOriginal
     ? "none"
-    : `rotate(${Number(state.rotate || 0)}deg) scaleX(${state.flipH ? -1 : 1})`;
+    : `scaleX(${state.flipH ? -1 : 1}) rotate(${Number(state.rotate || 0)}deg)`;
 
   const isPortraitMedia = (naturalDims.height || 1920) >= (naturalDims.width || 1080);
 
