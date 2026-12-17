@@ -196,7 +196,7 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
               AND COALESCE(u.is_userbot, FALSE) = FALSE
               AND COALESCE(u.settings->>'private_profile', 'false') != 'true'
               AND (u.is_creator = TRUE OR u.is_managed = TRUE)
-              AND u.bio IS NOT NULL AND LENGTH(TRIM(u.bio)) >= 20
+              AND u.creator_bio IS NOT NULL AND LENGTH(TRIM(u.creator_bio)) >= 20
           )::int AS creators_with_bio,
           COUNT(*) FILTER (
             WHERE u.username IS NOT NULL AND TRIM(u.username) != ''
