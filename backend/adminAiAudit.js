@@ -39,6 +39,12 @@ export const ADMIN_AI_DOMAINS = {
     group: "Operations",
     defaultWindow: "24h",
   },
+  ai_ops: {
+    key: "ai_ops",
+    label: "AI Operations, Models & Spend",
+    group: "Operations",
+    defaultWindow: "7d",
+  },
   overview: {
     key: "overview",
     label: "Platform Overview",
@@ -2246,10 +2252,244 @@ async function collectCookiesAudit(win) {
   return { metrics, digest, fallback };
 }
 
+async function fetchAiOpsOverviewSnapshot(windowKey = "7d") {
+  const { baseUrl, apiKey } = getEngineClientConfig();
+  if (!apiKey) {
+    throw new Error("Engine API key not configured on web backend.");
+  }
+  const winParam = ["24h", "7d", "30d"].includes(windowKey) ? windowKey : "7d";
+  const res = await axios.get(`${baseUrl}/api/admin-ai/overview`, {
+    params: { window: winParam },
+    headers: { "X-Watermark-Key": apiKey, "x-api-key": apiKey },
+    timeout: 22000,
+  });
+  return res.data;
+}
+
+async function collectAiOpsAudit(win) {
+  let snap = null;
+  let fetchErr = null;
+  try {
+    const wKey = win.key === "24h" || win.key === "30d" ? win.key : "7d";
+    snap = await fetchAiOpsOverviewSnapshot(wKey);
+  } catch (err) {
+    fetchErr = err;
+  }
+
+  let reportCounts = { total_all_time: 0, total_7d: 0 };
+  try {
+    const r = await pool.query(
+      `SELECT COUNT(*)::int AS total_all_time,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS total_7d
+       FROM admin_ai_reports`
+    );
+    if (r.rows?.[0]) {
+      reportCounts = {
+        total_all_time: toNum(r.rows[0].total_all_time),
+        total_7d: toNum(r.rows[0].total_7d),
+      };
+    }
+  } catch {}
+
+  if (!snap) {
+    const errMsg = cleanStr(fetchErr?.response?.data?.detail || fetchErr?.message || "Engine AI Ops API unreachable", 220);
+    return {
+      metrics: [
+        { label: "AI Ops Status", value: "Unreachable", tone: "bad" },
+        { label: "OpenRouter Balance", value: "Unknown", tone: "bad" },
+        { label: "Tracked Calls", value: "0", tone: "neutral" },
+        { label: "Audit Reports (7d)", value: String(reportCounts.total_7d), tone: "neutral" },
+      ],
+      digest: { error: errMsg, window: win.label, audit_reports: reportCounts },
+      fallback: {
+        health_score: 25,
+        health_grade: "Action Needed",
+        headline: "AI Operations Telemetry Unreachable",
+        executive_summary: `Failed to query live AI billing, models, and token telemetry from /api/admin-ai/overview: ${errMsg}.`,
+        key_findings: [`Engine AI Ops endpoint error: ${errMsg}`, `Historical AI audit reports saved: ${reportCounts.total_all_time}`],
+        audit_findings: ["Unable to inspect OpenRouter credit balance, Groq availability, or model deprecation status."],
+        risks_and_bottlenecks: ["Blind to credit depletion, 404 retired models, and token spend spikes while engine AI Ops endpoint is offline."],
+        opportunities: ["Verify fastapi-twitter is online on 94.72.109.109 and rerun the AI Ops audit."],
+        recommended_actions: [
+          {
+            priority: "HIGH",
+            area: "Engine",
+            action: "Verify fastapi-twitter service health on 94.72.109.109.",
+            expected_impact: "Restores live billing telemetry, model routing controls, and cost monitoring.",
+          },
+        ],
+        confidence_note: "Degraded sample — engine AI Ops overview endpoint failed.",
+      },
+    };
+  }
+
+  const summary = snap.summary || {};
+  const providers = snap.providers || {};
+  const orProv = providers.openrouter || {};
+  const groqProv = providers.groq || {};
+  const budget = snap.budget || {};
+  const alerts = Array.isArray(snap.alerts) ? snap.alerts : [];
+  const tasks = Array.isArray(snap.tasks) ? snap.tasks : [];
+  const models = Array.isArray(snap.models_breakdown) ? snap.models_breakdown : [];
+  const deadModels = Array.isArray(snap.deprecated_models) ? snap.deprecated_models : [];
+
+  const score = clampScore(summary.overall_health_score, 80);
+  const remUsd = toNum(orProv.remaining_credits_usd);
+  const totalCred = toNum(orProv.total_credits_usd);
+  const dailyUsd = toNum(orProv.usage_daily_usd);
+  const weeklyUsd = toNum(orProv.usage_weekly_usd);
+  const monthlyUsd = toNum(orProv.usage_monthly_usd);
+  const runwayDays = orProv.projected_runway_days != null ? Number(orProv.projected_runway_days) : null;
+  const totalCalls = toNum(summary.total_calls);
+  const totalTokens = toNum(summary.total_tokens);
+  const errRate = toNum(summary.error_rate_pct);
+  const refRate = toNum(summary.refusal_rate_pct);
+
+  const metrics = [
+    {
+      label: "OpenRouter Balance",
+      value: totalCred > 0 ? `$${remUsd.toFixed(2)} / $${totalCred.toFixed(0)}` : `$${remUsd.toFixed(2)}`,
+      tone: remUsd <= toNum(budget.low_credit_alert_usd, 5) ? "bad" : remUsd <= 12 ? "warn" : "good",
+    },
+    {
+      label: "Burn (24h / 30d)",
+      value: `$${dailyUsd.toFixed(3)} / $${monthlyUsd.toFixed(2)}`,
+      tone: budget.budget_status === "exceeded" ? "bad" : budget.budget_status === "warning" ? "warn" : "good",
+    },
+    {
+      label: "Tracked Tokens",
+      value: totalTokens >= 1_000_000 ? `${(totalTokens / 1_000_000).toFixed(2)}M` : totalTokens >= 1000 ? `${(totalTokens / 1000).toFixed(1)}K` : String(totalTokens),
+      tone: "neutral",
+    },
+    {
+      label: "Dead Models / Alerts",
+      value: `${deadModels.length} dead • ${alerts.length} alerts`,
+      tone: deadModels.length > 0 ? "bad" : alerts.length > 0 ? "warn" : "good",
+    },
+  ];
+
+  const digest = {
+    window: win.label,
+    summary,
+    providers: {
+      openrouter: {
+        status: orProv.status,
+        total_credits_usd: totalCred,
+        total_usage_usd: toNum(orProv.total_usage_usd),
+        remaining_credits_usd: remUsd,
+        usage_daily_usd: dailyUsd,
+        usage_weekly_usd: weeklyUsd,
+        usage_monthly_usd: monthlyUsd,
+        projected_runway_days: runwayDays,
+        free_daily_remaining: toNum(orProv.free_daily_remaining),
+      },
+      groq: {
+        configured: Boolean(groqProv.configured),
+        status: groqProv.status,
+        live_catalog_count: toNum(groqProv.live_catalog_count),
+        window_calls: toNum(groqProv.window_calls),
+      },
+    },
+    budget,
+    audit_reports: reportCounts,
+    alerts: alerts.slice(0, 12),
+    deprecated_models: deadModels,
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      label: t.label,
+      group: t.group,
+      service: t.service,
+      enabled: t.enabled,
+      models: t.models,
+      deprecated_count: t.deprecated_count,
+      stats: t.stats,
+    })),
+    top_models: models.slice(0, 15).map((m) => ({
+      model: m.model,
+      provider: m.provider,
+      is_live: m.is_live,
+      prompt_per_m: m.prompt_per_m,
+      completion_per_m: m.completion_per_m,
+      calls: m.calls,
+      total_tokens: m.total_tokens,
+      cost_usd: m.cost_usd,
+      avg_latency_ms: m.avg_latency_ms,
+      errors: m.errors,
+      refusals: m.refusals,
+    })),
+  };
+
+  const fallbackActions = [];
+  if (deadModels.length > 0) {
+    fallbackActions.push({
+      priority: "HIGH",
+      area: "Reliability",
+      action: `Repair ${deadModels.length} deprecated model reference(s): ${deadModels.map((d) => `${d.model} -> ${d.suggested_replacement}`).slice(0, 4).join("; ")}.`,
+      expected_impact: "Eliminates 404 model failures and cuts wasted fallback latency across caption and classification pipelines.",
+    });
+  }
+  if (remUsd <= toNum(budget.low_credit_alert_usd, 5) || (runwayDays !== null && runwayDays < 20)) {
+    fallbackActions.push({
+      priority: "HIGH",
+      area: "Finance",
+      action: `Top up OpenRouter balance ($${remUsd.toFixed(2)} left; ~${runwayDays ?? "?"}d runway at $${toNum(orProv.avg_daily_burn_usd).toFixed(3)}/day).`,
+      expected_impact: "Prevents hard outages across captioning, category routing, payment verification, and admin AI audits.",
+    });
+  }
+  if (refRate >= 5) {
+    fallbackActions.push({
+      priority: "MEDIUM",
+      area: "Quality",
+      action: `Safety refusals hit ${refRate}% (${toNum(summary.refusal_count)} calls). Shift creative caption weights toward llama-3.3-70b-instruct, deepseek-chat, and hermes-4-405b.`,
+      expected_impact: "Reduces double-billed retry overhead and speeds up publishing.",
+    });
+  }
+  if (fallbackActions.length === 0) {
+    fallbackActions.push({
+      priority: "LOW",
+      area: "Optimization",
+      action: "Route high-volume classification and highlight tasks primarily through sub-$0.50/M models (gpt-4o-mini, qwen3.8-flash, deepseek-chat, Groq) while reserving Opus/Astra for deep audits.",
+      expected_impact: "Extends OpenRouter credit runway while maintaining top analytical depth.",
+    });
+  }
+
+  const fallback = {
+    health_score: score,
+    health_grade: gradeForScore(score),
+    headline: `AI Fleet Audit: $${remUsd.toFixed(2)} OpenRouter Balance • $${monthlyUsd.toFixed(2)}/30d Burn • ${toNum(summary.active_tasks_count)}/${toNum(summary.total_tasks)} Tasks Active`,
+    executive_summary: `OpenRouter holds $${remUsd.toFixed(2)} remaining of $${totalCred.toFixed(2)} total credits ($${dailyUsd.toFixed(3)} today, $${weeklyUsd.toFixed(2)} 7d, $${monthlyUsd.toFixed(2)} 30d; ~${runwayDays ?? "∞"}d projected runway). Across ${toNum(summary.total_tasks)} managed AI pipelines (${toNum(summary.active_tasks_count)} active), tracked telemetry logged ${totalCalls.toLocaleString()} calls (${totalTokens.toLocaleString()} tokens, ${errRate}% error rate, ${refRate}% refusal rate) with ${deadModels.length} deprecated model alert(s).`,
+    key_findings: [
+      `Live OpenRouter credits: $${remUsd.toFixed(2)} remaining (${toNum(orProv.credits_used_pct)}% of $${totalCred.toFixed(2)} used); projected runway ~${runwayDays ?? "∞"} days.`,
+      `Burn pace vs guardrails: $${dailyUsd.toFixed(3)}/$${toNum(budget.daily_budget_usd, 2).toFixed(2)} daily cap and $${monthlyUsd.toFixed(2)}/$${toNum(budget.monthly_budget_usd, 25).toFixed(2)} monthly cap.`,
+      `Provider health: OpenRouter (${orProv.status || "ok"}, ${toNum(orProv.live_catalog_count)} live models) & Groq (${groqProv.status || "ok"}, ${toNum(groqProv.live_catalog_count)} live models).`,
+      `Admin AI Audits: ${reportCounts.total_7d} reports generated in the past 7d (${reportCounts.total_all_time} all-time).`,
+    ],
+    audit_findings: [
+      deadModels.length > 0
+        ? `Deprecated model alert: ${deadModels.length} configured model slot(s) are no longer served by live provider catalogs.`
+        : "Model catalog hygiene: 100% of configured models across all 9 pipelines are verified live.",
+      `Telemetry reliability (${win.label}): ${toNum(summary.success_rate_pct)}% success, ${toNum(summary.fallback_count)} fallback(s), ${toNum(summary.refusal_count)} refusal(s), avg latency ${toNum(summary.avg_latency_ms)}ms.`,
+    ],
+    risks_and_bottlenecks:
+      alerts.length > 0
+        ? alerts.slice(0, 4).map((a) => `${a.title} — ${a.detail}`)
+        : ["No critical AI spend, deprecation, or reliability bottlenecks detected."],
+    opportunities: [
+      "Use Live Model Probes in AI Operations to benchmark latency and cost before promoting new models.",
+      "Keep Auto-Pause Non-Essential AI configured as a spend circuit breaker when testing high-volume ingestion bursts.",
+    ],
+    recommended_actions: fallbackActions,
+    confidence_note: `Grounded in live OpenRouter credits/key API, live provider model catalogs, engine AI telemetry (${win.label}), and PostgreSQL admin_ai_reports.`,
+  };
+
+  return { metrics, digest, fallback };
+}
+
 function buildCollectorMap(ctx) {
   return {
     engine_tasks: (win) => collectEngineTasks(win),
     cookies: (win) => collectCookiesAudit(win),
+    ai_ops: (win) => collectAiOpsAudit(win),
     overview: (win) => collectOverview(win, ctx),
     stories: (win) => collectStories(win),
     downloads: (win, q) => collectDownloads(win, q),

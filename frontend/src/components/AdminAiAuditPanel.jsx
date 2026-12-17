@@ -37,6 +37,11 @@ const DOMAIN_META = {
     group: "Operations",
     defaultWindow: "24h",
   },
+  ai_ops: {
+    title: "AI Operations, Models & Spend AI Overview & Audit",
+    group: "Operations",
+    defaultWindow: "7d",
+  },
   overview: {
     title: "Executive Platform AI Overview & Audit",
     group: "Telemetry",

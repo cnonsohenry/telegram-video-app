@@ -18,6 +18,7 @@ import AdminExportModal from "./AdminExportModal";
 import AdminKycTab from "./AdminKycTab";
 import AdminTasksTab from "./AdminTasksTab";
 import AdminCookiesTab from "./AdminCookiesTab";
+import AdminAiOpsTab from "./AdminAiOpsTab";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
 import AdminCreatorMonetizationPanel from "./AdminCreatorMonetizationPanel";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
@@ -46,6 +47,7 @@ const ADMIN_TAB_META = {
   userbots: { section: "Operations", title: "Autonomous Userbots" },
   tasks: { section: "Operations", title: "Engine Tasks" },
   cookies: { section: "Operations", title: "Cookies & Sessions" },
+  ai_ops: { section: "Operations", title: "AI Models & Spend" },
   videos: { section: "Operations", title: "Content Catalog" },
   users: { section: "Operations", title: "User Accounts" },
   transactions: { section: "Finance & Trust", title: "Transactions" },
@@ -142,6 +144,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [tasksRefreshSignal, setTasksRefreshSignal] = useState(0);
   const [cookiesMeta, setCookiesMeta] = useState(null);
   const [cookiesRefreshSignal, setCookiesRefreshSignal] = useState(0);
+  const [aiOpsMeta, setAiOpsMeta] = useState(null);
+  const [aiOpsRefreshSignal, setAiOpsRefreshSignal] = useState(0);
   const handleKycPendingCountChange = useCallback((nextCount) => {
     setStatsData((prev) => {
       if (!prev?.overview) return prev;
@@ -377,6 +381,8 @@ export default function AdminDashboard({ user, onLogout }) {
         setTasksRefreshSignal((n) => n + 1);
       } else if (activeTab === "cookies") {
         setCookiesRefreshSignal((n) => n + 1);
+      } else if (activeTab === "ai_ops") {
+        setAiOpsRefreshSignal((n) => n + 1);
       }
     } catch (err) {
       setError(err.message);
@@ -1815,6 +1821,25 @@ export default function AdminDashboard({ user, onLogout }) {
                   badgeTone={cookiesMeta?.critical_count > 0 ? "danger" : "warning"}
                   count={cookiesMeta ? `${cookiesMeta.healthy_count}/${cookiesMeta.total_slots}` : null}
                 />
+                <SidebarBtn
+                  active={activeTab === "ai_ops" && !searchQuery}
+                  onClick={() => handleTabSwitch("ai_ops")}
+                  icon={<Brain size={15} />}
+                  label="AI Models & Spend"
+                  badge={
+                    aiOpsMeta?.deprecated_models_count > 0
+                      ? `${aiOpsMeta.deprecated_models_count} Dead`
+                      : aiOpsMeta?.alerts_count > 0
+                        ? `${aiOpsMeta.alerts_count} Alert`
+                        : null
+                  }
+                  badgeTone={aiOpsMeta?.deprecated_models_count > 0 ? "danger" : "warning"}
+                  count={
+                    aiOpsMeta?.remaining_credits_usd != null
+                      ? `$${Number(aiOpsMeta.remaining_credits_usd).toFixed(2)}`
+                      : null
+                  }
+                />
                 <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={15} />} label="Content Catalog" count={overview.total_videos} />
                 <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={15} />} label="User Accounts" count={overview.total_users} />
               </div>
@@ -2118,7 +2143,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
               <div key={activeTab} className="admin-calm-tab-panel">
-              {activeTab !== "behavior" && activeTab !== "tasks" && activeTab !== "cookies" && (
+              {activeTab !== "behavior" && activeTab !== "tasks" && activeTab !== "cookies" && activeTab !== "ai_ops" && (
                 <div style={{ marginBottom: "20px" }}>
                   <AdminAiAuditPanel
                     key={activeTab}
@@ -3347,6 +3372,14 @@ export default function AdminDashboard({ user, onLogout }) {
                   refreshSignal={cookiesRefreshSignal}
                   onCookiesMetaChange={setCookiesMeta}
                   onOpenTasksTab={() => handleTabSwitch("tasks")}
+                />
+              )}
+
+              {/* 🧠 DEDICATED AI MODELS, TOKENS, SPEND & OPS COMMAND CENTER */}
+              {activeTab === "ai_ops" && (
+                <AdminAiOpsTab
+                  refreshSignal={aiOpsRefreshSignal}
+                  onAiOpsMetaChange={setAiOpsMeta}
                 />
               )}
 

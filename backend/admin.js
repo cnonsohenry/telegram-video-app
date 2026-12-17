@@ -4651,6 +4651,125 @@ router.post("/cookies/clear", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/clear", data: req.body })
 );
 
+// ==========================================
+// 🤖 DEDICATED AI MODELS, TOKENS, SPEND & OPS COMMAND CENTER
+// ==========================================
+router.get("/ai-ops/overview", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { baseUrl, apiKey } = getEngineClientConfig();
+    if (!apiKey) {
+      return res.status(500).json({ error: "Engine API key not configured on web backend." });
+    }
+    const winRaw = String(req.query.window || "7d").trim().toLowerCase();
+    const winParam = ["24h", "7d", "30d"].includes(winRaw) ? winRaw : "7d";
+    const intervalSql = winParam === "24h" ? "24 hours" : winParam === "30d" ? "30 days" : "7 days";
+    const refreshParam = req.query.refresh === "1" || req.query.refresh === "true" ? "true" : "false";
+
+    const [engineRes, dbStatsRes, dbRecentRes] = await Promise.all([
+      axios.get(`${baseUrl}/api/admin-ai/overview`, {
+        params: { window: winParam, refresh: refreshParam },
+        headers: { "X-Watermark-Key": apiKey, "x-api-key": apiKey },
+        timeout: 25000,
+      }),
+      pool
+        .query(
+          `SELECT
+             COUNT(*)::int AS total_all_time,
+             COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '${intervalSql}')::int AS total_window,
+             COUNT(DISTINCT focus_area) FILTER (WHERE created_at >= NOW() - INTERVAL '${intervalSql}')::int AS domains_audited_window
+           FROM admin_ai_reports`
+        )
+        .catch(() => ({ rows: [{ total_all_time: 0, total_window: 0, domains_audited_window: 0 }] })),
+      pool
+        .query(
+          `SELECT id, scope, focus_area AS domain, time_window, model_used, headline, created_by_username, created_at,
+                  (analysis_json->>'health_score') AS health_score,
+                  (analysis_json->>'health_grade') AS health_grade
+           FROM admin_ai_reports
+           ORDER BY created_at DESC
+           LIMIT 25`
+        )
+        .catch(() => ({ rows: [] })),
+    ]);
+
+    const [byDomainRes, byModelRes] = await Promise.all([
+      pool
+        .query(
+          `SELECT focus_area AS domain, COUNT(*)::int AS runs, MAX(created_at) AS last_run
+           FROM admin_ai_reports
+           WHERE created_at >= NOW() - INTERVAL '${intervalSql}'
+           GROUP BY focus_area
+           ORDER BY runs DESC
+           LIMIT 20`
+        )
+        .catch(() => ({ rows: [] })),
+      pool
+        .query(
+          `SELECT COALESCE(model_used, 'deterministic') AS model, COUNT(*)::int AS runs
+           FROM admin_ai_reports
+           WHERE created_at >= NOW() - INTERVAL '${intervalSql}'
+           GROUP BY COALESCE(model_used, 'deterministic')
+           ORDER BY runs DESC
+           LIMIT 12`
+        )
+        .catch(() => ({ rows: [] })),
+    ]);
+
+    const payload = engineRes.data || {};
+    const statsRow = dbStatsRes.rows?.[0] || {};
+    return res.json({
+      ...payload,
+      audit_reports: {
+        total_all_time: Number(statsRow.total_all_time || 0),
+        total_window: Number(statsRow.total_window || 0),
+        domains_audited_window: Number(statsRow.domains_audited_window || 0),
+        by_domain: byDomainRes.rows || [],
+        by_model: byModelRes.rows || [],
+        recent: (dbRecentRes.rows || []).map((r) => ({
+          id: r.id,
+          scope: r.scope,
+          domain: r.domain,
+          time_window: r.time_window,
+          model_used: r.model_used,
+          headline: r.headline,
+          health_score: r.health_score != null ? Number(r.health_score) : null,
+          health_grade: r.health_grade || null,
+          created_by_username: r.created_by_username || null,
+          created_at: r.created_at,
+        })),
+      },
+    });
+  } catch (err) {
+    const status = err.response?.status || 502;
+    const msg = err.response?.data?.detail || err.response?.data?.error || err.message || "AI Ops overview failed";
+    return res.status(status).json({ error: msg });
+  }
+});
+
+router.post("/ai-ops/task/update", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/task/update", data: req.body })
+);
+
+router.post("/ai-ops/budget/update", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/budget/update", data: req.body })
+);
+
+router.post("/ai-ops/probe-model", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/probe-model", data: req.body, timeout: 30000 })
+);
+
+router.post("/ai-ops/repair-deprecated", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/repair-deprecated", data: req.body || {}, timeout: 25000 })
+);
+
+router.post("/ai-ops/config/reset", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/config/reset", data: req.body || {} })
+);
+
+router.post("/ai-ops/activity/clear", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/activity/clear", data: req.body || {} })
+);
+
 router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })
 );
