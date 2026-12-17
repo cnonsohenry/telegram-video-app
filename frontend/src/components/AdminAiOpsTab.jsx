@@ -197,7 +197,7 @@ function AiTaskConfigModal({ task, catalog, onClose, onSaved }) {
         });
         payload.weights = cleanW;
       }
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/task/update`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/task/update`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify(payload),
@@ -600,7 +600,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
       if (forceRefresh) setRefreshing(true);
       try {
         const res = await fetch(
-          `${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/overview?window=${encodeURIComponent(windowKey)}&refresh=${forceRefresh ? "1" : "0"}`,
+          `${APP_CONFIG.apiUrl}/api/admin/ai-ops/overview?window=${encodeURIComponent(windowKey)}&refresh=${forceRefresh ? "1" : "0"}`,
           { headers: getAuthHeaders() }
         );
         const json = await res.json();
@@ -664,7 +664,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     }
     setTogglingTaskId(task.id);
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/task/update`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/task/update`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({ task_id: task.id, enabled: nextEnabled }),
@@ -688,7 +688,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     });
     if (!ok) return;
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/config/reset`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/config/reset`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({ task_id: task.id }),
@@ -704,7 +704,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
   const handleRepairDeprecated = async () => {
     setRepairing(true);
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/repair-deprecated`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/repair-deprecated`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({}),
@@ -730,7 +730,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     if (!clean) return;
     setProbingModel(clean);
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/probe-model`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/probe-model`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({ model: clean }),
@@ -754,7 +754,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     e.preventDefault();
     setSavingBudget(true);
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/budget/update`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/budget/update`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({
@@ -784,7 +784,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     });
     if (!ok) return;
     try {
-      const res = await fetch(`${APP_CONFIG.API_BASE_URL}/api/admin/ai-ops/activity/clear`, {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/activity/clear`, {
         method: "POST",
         headers: getAuthHeaders(true),
         body: JSON.stringify({}),
