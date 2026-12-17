@@ -33,6 +33,12 @@ export const ADMIN_AI_DOMAINS = {
     group: "Operations",
     defaultWindow: "24h",
   },
+  cookies: {
+    key: "cookies",
+    label: "Session Cookies & Auth Fleet",
+    group: "Operations",
+    defaultWindow: "24h",
+  },
   overview: {
     key: "overview",
     label: "Platform Overview",
@@ -2035,9 +2041,215 @@ async function collectModeration(win) {
   return { metrics, digest, fallback };
 }
 
+async function fetchCookiesOverviewSnapshot() {
+  const { baseUrl, apiKey } = getEngineClientConfig();
+  if (!apiKey) {
+    throw new Error("Engine API key is not configured on backend.");
+  }
+  const resp = await axios.get(`${baseUrl}/api/admin-tasks/cookies/overview`, {
+    headers: {
+      "Content-Type": "application/json",
+      "X-Watermark-Key": apiKey,
+    },
+    timeout: 20000,
+  });
+  return resp.data || {};
+}
+
+async function collectCookiesAudit(win) {
+  let snap;
+  try {
+    snap = await fetchCookiesOverviewSnapshot();
+  } catch (err) {
+    const errMsg = cleanStr(err.response?.data?.detail || err.message, 200) || "Engine cookies telemetry unreachable";
+    return {
+      metrics: [
+        { label: "Session Fleet", value: "Unreachable", tone: "bad" },
+        { label: "Health Score", value: "20 / 100", tone: "bad" },
+      ],
+      digest: { error: errMsg, window: win.label },
+      fallback: {
+        health_score: 20,
+        health_grade: "Action Needed",
+        headline: "Session Cookies Telemetry Unreachable",
+        executive_summary: `Failed to fetch live session telemetry from /api/admin-tasks/cookies/overview: ${errMsg}.`,
+        key_findings: [`Engine cookies endpoint error: ${errMsg}`],
+        audit_findings: ["Could not verify live session validity, expiry forecasts, or request pressure."],
+        risks_and_bottlenecks: ["Blind to suspended, rate-limited, or expiring cookies while engine API is unreachable."],
+        opportunities: ["Verify fastapi-twitter health on 94.72.109.109 and rerun the audit."],
+        recommended_actions: [
+          {
+            priority: "HIGH",
+            area: "Engine",
+            action: "Check fastapi-twitter service status on 94.72.109.109.",
+            expected_impact: "Restores real-time cookie health, live probing, and audit visibility.",
+          },
+        ],
+        confidence_note: "Degraded sample — cookies overview endpoint failed.",
+      },
+    };
+  }
+
+  const summary = snap.summary || {};
+  const slots = Array.isArray(snap.slots) ? snap.slots : [];
+  const alerts = Array.isArray(snap.alerts) ? snap.alerts : [];
+  const timeline = Array.isArray(snap.activity_timeline) ? snap.activity_timeline : [];
+
+  const score = clampScore(summary.overall_health_score, 75);
+  const healthyCount = toNum(summary.healthy_count);
+  const totalSlots = toNum(summary.total_slots, slots.length);
+  const criticalCount = toNum(summary.critical_count);
+  const expiringSoon = toNum(summary.expiring_soon_count);
+  const dupTwids = toNum(summary.duplicate_twid_count);
+  const runs24h = toNum(summary.total_runs_24h);
+  const estDaily = toNum(summary.total_estimated_daily_runs);
+  const rateLimits24h = toNum(summary.rate_limit_hits_24h);
+
+  const unhealthyActiveSlots = slots.filter(
+    (s) =>
+      ["suspended", "challenged", "logged_out", "expired", "invalid", "missing"].includes(s.session_status) &&
+      toNum(s.active_task_count) > 0
+  );
+  const highPressureSlots = slots.filter((s) => ["high", "critical"].includes(s.pressure_level));
+  const expiringSlots = slots.filter((s) => s.expiring_soon || s.expired);
+
+  const metrics = [
+    {
+      label: "Healthy Sessions",
+      value: `${healthyCount} / ${totalSlots}`,
+      tone: criticalCount > 0 ? "bad" : healthyCount === totalSlots ? "good" : "warn",
+    },
+    {
+      label: "24h Request Load",
+      value: `${runs24h.toLocaleString()} (~${estDaily}/d)`,
+      tone: highPressureSlots.length > 0 ? "warn" : "good",
+    },
+    {
+      label: "Expiring <=14d",
+      value: String(expiringSoon),
+      tone: expiringSoon > 0 ? "warn" : "good",
+    },
+    {
+      label: "Active Alerts",
+      value: String(alerts.length),
+      tone: criticalCount > 0 ? "bad" : alerts.length > 0 ? "warn" : "good",
+    },
+  ];
+
+  const digest = {
+    window: win.label,
+    summary,
+    alerts: alerts.slice(0, 12),
+    slots: slots.map((s) => ({
+      filename: s.filename,
+      platform: s.platform,
+      role: s.role,
+      session_status: s.session_status,
+      session_reason: cleanStr(s.session_reason, 160),
+      twid: s.twid || null,
+      duplicate_twid_with: s.duplicate_twid_with || [],
+      cookie_count: s.cookie_count,
+      days_until_expiry: s.days_until_expiry,
+      age_days: s.age_days,
+      active_task_count: s.active_task_count,
+      paused_task_count: s.paused_task_count,
+      error_task_count: s.error_task_count,
+      runs_24h: s.runs_24h,
+      estimated_daily_runs: s.estimated_daily_runs,
+      pressure_level: s.pressure_level,
+      successes_24h: s.successes_24h,
+      failures_24h: s.failures_24h,
+      rate_limits_24h: s.rate_limits_24h,
+      success_rate_pct: s.success_rate_pct,
+      cooldown_remaining_sec: s.cooldown_remaining_sec,
+    })),
+    recent_error_events: timeline.filter((e) => e.status === "error" || e.status === "warning").slice(0, 12),
+  };
+
+  const fallbackActions = [];
+  if (unhealthyActiveSlots.length > 0) {
+    fallbackActions.push({
+      priority: "HIGH",
+      area: "Sessions",
+      action: `Replace or pause tasks on unhealthy active slot(s): ${unhealthyActiveSlots
+        .map((s) => `${s.filename} (${s.session_status}, ${s.active_task_count} active tasks)`)
+        .join("; ")}.`,
+      expected_impact: "Restores blocked scraping/posting pipelines immediately and stops wasted retries.",
+    });
+  }
+  if (dupTwids > 0) {
+    fallbackActions.push({
+      priority: "HIGH",
+      area: "Isolation",
+      action: "Assign separate X accounts to scraper vs poster cookie files so no two slots share a twid.",
+      expected_impact: "Prevents a single account lock from taking down multiple automation roles simultaneously.",
+    });
+  }
+  if (expiringSlots.length > 0) {
+    fallbackActions.push({
+      priority: "MEDIUM",
+      area: "Expiry",
+      action: `Rotate expiring session cookies proactively: ${expiringSlots
+        .map((s) => `${s.filename} (${s.days_until_expiry ?? 0}d left)`)
+        .join(", ")}.`,
+      expected_impact: "Avoids unscheduled authentication drops.",
+    });
+  }
+  if (highPressureSlots.length > 0 || rateLimits24h > 0) {
+    fallbackActions.push({
+      priority: "MEDIUM",
+      area: "Pacing",
+      action: `Reduce load on busy cookie slot(s) (${highPressureSlots.map((s) => s.filename).join(", ") || "X scraper"}) by pausing low-yield handles or widening scrape intervals.`,
+      expected_impact: "Lowers X/social rate-limit exposure and extends session lifespan.",
+    });
+  }
+  if (fallbackActions.length === 0) {
+    fallbackActions.push({
+      priority: "LOW",
+      area: "Maintenance",
+      action: "Run periodic live probes on primary X slots and keep at least one fresh backup cookie ready.",
+      expected_impact: "Keeps ingestion pipelines resilient with zero unplanned downtime.",
+    });
+  }
+
+  const fallback = {
+    health_score: score,
+    health_grade: gradeForScore(score),
+    headline: `Session Fleet Audit: ${healthyCount}/${totalSlots} Healthy • ${criticalCount} Critical • ${runs24h.toLocaleString()} Runs (24h)`,
+    executive_summary: `Across ${totalSlots} managed session cookie slots, ${healthyCount} are healthy, ${toNum(summary.warning_count)} need watch/verification, and ${criticalCount} are in a critical state. Bound automation ran ${runs24h.toLocaleString()} times in the last 24h (~${estDaily}/day projected) with ${rateLimits24h} rate-limit event(s) and ${alerts.length} active risk alert(s).`,
+    key_findings: [
+      `Active fleet coverage: ${healthyCount}/${totalSlots} slots healthy across X, Instagram, TikTok, and Web.`,
+      `Projected daily request volume: ~${estDaily.toLocaleString()} runs/day across ${toNum(summary.total_active_bound_tasks)} active bound tasks.`,
+      unhealthyActiveSlots.length > 0
+        ? `${unhealthyActiveSlots.length} active slot(s) blocked: ${unhealthyActiveSlots.map((s) => `${s.filename} (${s.session_status})`).join(", ")}.`
+        : "Zero active slots currently blocked by suspension or expiry.",
+    ],
+    audit_findings: [
+      dupTwids > 0
+        ? `Account isolation warning: ${dupTwids} shared X twid detected across multiple cookie slots.`
+        : "Clean account isolation: no duplicate X twid conflicts across active slots.",
+      expiringSoon > 0
+        ? `Expiry forecast: ${expiringSoon} slot(s) expiring within 14 days.`
+        : "Expiry forecast healthy: no critical auth cookies expiring in the next 14 days.",
+    ],
+    risks_and_bottlenecks: alerts.length > 0
+      ? alerts.slice(0, 4).map((a) => `${a.title} — ${a.detail}`)
+      : ["No critical session risks detected in the current window."],
+    opportunities: [
+      "Use per-cookie Live Probe before rotating accounts and Pause Bound Tasks during maintenance to eliminate wasted retry spikes.",
+      "Keep scraper and poster roles strictly isolated on separate accounts with staggered intervals.",
+    ],
+    recommended_actions: fallbackActions,
+    confidence_note: `Audited live against all ${totalSlots} managed cookie slots and recent engine telemetry (${win.label}).`,
+  };
+
+  return { metrics, digest, fallback };
+}
+
 function buildCollectorMap(ctx) {
   return {
     engine_tasks: (win) => collectEngineTasks(win),
+    cookies: (win) => collectCookiesAudit(win),
     overview: (win) => collectOverview(win, ctx),
     stories: (win) => collectStories(win),
     downloads: (win, q) => collectDownloads(win, q),

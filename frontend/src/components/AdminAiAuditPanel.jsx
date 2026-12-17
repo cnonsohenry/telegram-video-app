@@ -32,6 +32,11 @@ const DOMAIN_META = {
     group: "Operations",
     defaultWindow: "24h",
   },
+  cookies: {
+    title: "Session Cookies & Auth Fleet AI Overview & Audit",
+    group: "Operations",
+    defaultWindow: "24h",
+  },
   overview: {
     title: "Executive Platform AI Overview & Audit",
     group: "Telemetry",

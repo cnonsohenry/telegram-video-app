@@ -4624,6 +4624,33 @@ router.post("/engine-tasks/x-cookies/update", authenticateToken, isAdmin, (req, 
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/x-cookies/update", data: req.body })
 );
 
+// ==========================================
+// 🍪 DEDICATED COOKIES & SESSIONS COMMAND CENTER
+// ==========================================
+router.get("/cookies/overview", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "GET", enginePath: "/api/admin-tasks/cookies/overview" })
+);
+
+router.post("/cookies/update", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/update", data: req.body })
+);
+
+router.post("/cookies/probe", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/probe", data: req.body, timeout: 55000 })
+);
+
+router.post("/cookies/reset-cooldown", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/reset-cooldown", data: req.body })
+);
+
+router.post("/cookies/pause-tasks", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/pause-tasks", data: req.body })
+);
+
+router.post("/cookies/clear", authenticateToken, isAdmin, (req, res) =>
+  forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/cookies/clear", data: req.body })
+);
+
 router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })
 );

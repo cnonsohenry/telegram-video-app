@@ -6,7 +6,7 @@ import {
   Flag, ShieldAlert, BarChart3, Database, Layers, ArrowUpRight, Check,
   Radio, Music, Calendar, Play, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRightLeft,
   FileText, MessageSquare, Send, Zap, Tag, Loader2, Download, FileDown, Bot, Brain,
-  PanelLeftClose, PanelLeftOpen
+  PanelLeftClose, PanelLeftOpen, KeyRound
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
@@ -17,6 +17,7 @@ import AdminSupportTab from "./AdminSupportTab";
 import AdminExportModal from "./AdminExportModal";
 import AdminKycTab from "./AdminKycTab";
 import AdminTasksTab from "./AdminTasksTab";
+import AdminCookiesTab from "./AdminCookiesTab";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
 import AdminCreatorMonetizationPanel from "./AdminCreatorMonetizationPanel";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
@@ -44,6 +45,7 @@ const ADMIN_TAB_META = {
   creators: { section: "Operations", title: "Creators & CRM" },
   userbots: { section: "Operations", title: "Autonomous Userbots" },
   tasks: { section: "Operations", title: "Engine Tasks" },
+  cookies: { section: "Operations", title: "Cookies & Sessions" },
   videos: { section: "Operations", title: "Content Catalog" },
   users: { section: "Operations", title: "User Accounts" },
   transactions: { section: "Finance & Trust", title: "Transactions" },
@@ -138,6 +140,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [statsData, setStatsData] = useState(null);
   const [engineTasksMeta, setEngineTasksMeta] = useState(null);
   const [tasksRefreshSignal, setTasksRefreshSignal] = useState(0);
+  const [cookiesMeta, setCookiesMeta] = useState(null);
+  const [cookiesRefreshSignal, setCookiesRefreshSignal] = useState(0);
   const handleKycPendingCountChange = useCallback((nextCount) => {
     setStatsData((prev) => {
       if (!prev?.overview) return prev;
@@ -371,6 +375,8 @@ export default function AdminDashboard({ user, onLogout }) {
         setReportsLoading(false);
       } else if (activeTab === "tasks") {
         setTasksRefreshSignal((n) => n + 1);
+      } else if (activeTab === "cookies") {
+        setCookiesRefreshSignal((n) => n + 1);
       }
     } catch (err) {
       setError(err.message);
@@ -1794,6 +1800,21 @@ export default function AdminDashboard({ user, onLogout }) {
                   badgeTone="danger"
                   count={engineTasksMeta?.total_tasks || null}
                 />
+                <SidebarBtn
+                  active={activeTab === "cookies" && !searchQuery}
+                  onClick={() => handleTabSwitch("cookies")}
+                  icon={<KeyRound size={15} />}
+                  label="Cookies & Sessions"
+                  badge={
+                    cookiesMeta?.critical_count > 0
+                      ? `${cookiesMeta.critical_count} Err`
+                      : cookiesMeta?.expiring_soon_count > 0
+                        ? `${cookiesMeta.expiring_soon_count} Exp`
+                        : null
+                  }
+                  badgeTone={cookiesMeta?.critical_count > 0 ? "danger" : "warning"}
+                  count={cookiesMeta ? `${cookiesMeta.healthy_count}/${cookiesMeta.total_slots}` : null}
+                />
                 <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={15} />} label="Content Catalog" count={overview.total_videos} />
                 <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={15} />} label="User Accounts" count={overview.total_users} />
               </div>
@@ -2097,7 +2118,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
               <div key={activeTab} className="admin-calm-tab-panel">
-              {activeTab !== "behavior" && activeTab !== "tasks" && (
+              {activeTab !== "behavior" && activeTab !== "tasks" && activeTab !== "cookies" && (
                 <div style={{ marginBottom: "20px" }}>
                   <AdminAiAuditPanel
                     key={activeTab}
@@ -3317,6 +3338,15 @@ export default function AdminDashboard({ user, onLogout }) {
                 <AdminTasksTab
                   refreshSignal={tasksRefreshSignal}
                   onOverviewMetaChange={setEngineTasksMeta}
+                />
+              )}
+
+              {/* 🍪 DEDICATED COOKIES & SESSIONS COMMAND CENTER */}
+              {activeTab === "cookies" && (
+                <AdminCookiesTab
+                  refreshSignal={cookiesRefreshSignal}
+                  onCookiesMetaChange={setCookiesMeta}
+                  onOpenTasksTab={() => handleTabSwitch("tasks")}
                 />
               )}
 
