@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
@@ -25,11 +26,13 @@ import {
   Sliders,
   Terminal,
   Trash2,
+  Upload,
   X,
   Zap,
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
 import { showConfirm, showToast } from "../utils/toast";
+import { useScrollLock } from "../utils/scrollLock";
 import {
   CF,
   CfStatusPill,
@@ -2260,16 +2263,65 @@ function TaskLogsModal({ taskName, onClose }) {
   );
 }
 
+const FALLBACK_X_COOKIE_FILES = [
+  "x_scraper_cookies.json",
+  "x_cookies.json",
+  "x_cookies_zahranaija.json",
+  "x_cookies_preciou1600.json",
+];
+
 function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.json", onClose, onSaved }) {
-  const [selectedFile, setSelectedFile] = useState(initialFile);
+  useScrollLock(true);
+  const [selectedFile, setSelectedFile] = useState(initialFile || "x_scraper_cookies.json");
   const [cookiesText, setCookiesText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [loadedFilename, setLoadedFilename] = useState("");
+  const fileInputRef = useRef(null);
 
-  const selectedInfo = cookieHealth.find((c) => c.filename === selectedFile) || null;
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const displayedHealth = useMemo(() => {
+    if (Array.isArray(cookieHealth) && cookieHealth.length > 0) return cookieHealth;
+    return FALLBACK_X_COOKIE_FILES.map((filename) => ({
+      filename,
+      session_status: "unknown",
+      task_count: 0,
+      cookie_count: 0,
+      has_auth_token: false,
+      has_ct0: false,
+    }));
+  }, [cookieHealth]);
+
+  const selectedInfo = displayedHealth.find((c) => c.filename === selectedFile) || null;
+
+  const handleLoadJsonFile = async (e) => {
+    const file = e.target?.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text.trim());
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        showToast("Selected file must contain a non-empty cookies JSON array", "error");
+        return;
+      }
+      setCookiesText(JSON.stringify(parsed, null, 2));
+      setLoadedFilename(file.name);
+      showToast(`Loaded ${parsed.length} cookies from ${file.name}`, "success");
+    } catch {
+      showToast("Could not parse JSON from selected file", "error");
+    }
+  };
 
   const handleSave = async () => {
     if (!cookiesText.trim()) {
-      showToast("Paste exported X cookies JSON first", "error");
+      showToast("Paste or upload an exported X cookies JSON file first", "error");
       return;
     }
     setSaving(true);
@@ -2286,6 +2338,7 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
       if (!res.ok) throw new Error(json?.error || "Failed to update X cookies");
       showToast(json?.message || `Updated ${selectedFile}`, "success");
       setCookiesText("");
+      setLoadedFilename("");
       await onSaved();
     } catch (err) {
       showToast(err.message || "Failed to save cookies", "error");
@@ -2294,35 +2347,52 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
     }
   };
 
-  return (
-    <div style={cfStyles.modalBackdrop} onClick={onClose}>
+  return createPortal(
+    <div
+      style={{
+        ...cfStyles.modalOverlay,
+        zIndex: 1000220,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+      onClick={onClose}
+    >
       <div
+        className="custom-scrollbar"
         style={{
-          ...cfStyles.modalCard,
+          ...cfStyles.modalBox,
           maxWidth: "740px",
-          width: "95%",
+          width: "96%",
+          maxHeight: "90dvh",
+          overflowY: "auto",
           display: "flex",
           flexDirection: "column",
           gap: "14px",
+          boxSizing: "border-box",
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ ...cfStyles.modalHeader, marginBottom: 0 }}>
-          <div>
-            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: CF.textPrimary }}>
+        <div style={{ ...cfStyles.modalHeader, marginBottom: 0, gap: "12px" }}>
+          <div style={{ minWidth: 0 }}>
+            <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: CF.textPrimary }}>
               X / Twitter Session Cookies Manager
             </h3>
-            <div style={{ fontSize: "12px", color: CF.textSecondary, marginTop: "3px" }}>
-              Export JSON cookies from an active logged-in X account (e.g. Cookie-Editor extension) and paste below. Scrapers auto-reload immediately without restarting.
+            <div style={{ fontSize: "12px", color: CF.textSecondary, marginTop: "4px", lineHeight: 1.45 }}>
+              Upload a Playwright/Cookie-Editor JSON file or paste JSON below. Scrapers auto-reload immediately without restarting.
             </div>
           </div>
-          <button type="button" onClick={onClose} style={cfStyles.iconBtn}>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close X cookies manager"
+            style={{ ...cfStyles.iconBtn, width: "38px", height: "38px", flexShrink: 0 }}
+          >
             <X size={16} />
           </button>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px" }}>
-          {cookieHealth.map((c) => {
+          {displayedHealth.map((c) => {
             const isSel = c.filename === selectedFile;
             const isBad = ["suspended", "logged_out", "challenged", "expired", "missing", "invalid"].includes(c.session_status);
             const tone = isBad ? "danger" : c.session_status === "ok" ? "success" : "warning";
@@ -2334,17 +2404,29 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
                 style={{
                   textAlign: "left",
                   padding: "10px 12px",
-                  borderRadius: "10px",
+                  borderRadius: "12px",
                   background: isSel ? CF.bgElevated : CF.bgCanvas,
                   border: `1px solid ${isSel ? CF.accentBorder : isBad ? CF.dangerBorder : CF.borderSubtle}`,
                   cursor: "pointer",
                   display: "flex",
                   flexDirection: "column",
-                  gap: "4px",
+                  gap: "5px",
+                  minWidth: 0,
+                  transition: `border-color 0.18s ${CF.ease}, background 0.18s ${CF.ease}`,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: "700", color: CF.textPrimary, fontFamily: CF.mono }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", minWidth: 0 }}>
+                  <span
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: "700",
+                      color: CF.textPrimary,
+                      fontFamily: CF.mono,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
                     {c.filename}
                   </span>
                   <CfStatusPill tone={tone} label={c.session_status} />
@@ -2361,7 +2443,7 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
           <div
             style={{
               padding: "10px 12px",
-              borderRadius: "10px",
+              borderRadius: "12px",
               background: CF.bgCanvas,
               border: `1px solid ${CF.borderSubtle}`,
               fontSize: "12px",
@@ -2381,12 +2463,33 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
         )}
 
         <div>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: CF.textSecondary, marginBottom: "6px" }}>
-            Paste Cookie-Editor JSON Array for <span style={{ fontFamily: CF.mono, color: CF.textPrimary }}>{selectedFile}</span>
-          </label>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", marginBottom: "8px" }}>
+            <label style={{ fontSize: "12px", fontWeight: "600", color: CF.textSecondary }}>
+              Cookies JSON Array for <span style={{ fontFamily: CF.mono, color: CF.textPrimary }}>{selectedFile}</span>
+              {loadedFilename ? <span style={{ color: CF.success, marginLeft: "6px" }}>({loadedFilename})</span> : null}
+            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json,text/plain"
+              style={{ display: "none" }}
+              onChange={handleLoadJsonFile}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              style={{ ...cfStyles.btnSecondary, padding: "6px 12px", fontSize: "11.5px" }}
+            >
+              <Upload size={13} />
+              <span>Load .json file</span>
+            </button>
+          </div>
           <textarea
             value={cookiesText}
-            onChange={(e) => setCookiesText(e.target.value)}
+            onChange={(e) => {
+              setCookiesText(e.target.value);
+              if (loadedFilename) setLoadedFilename("");
+            }}
             rows={7}
             placeholder='[{"domain": ".x.com", "name": "auth_token", "value": "..."}, {"domain": ".x.com", "name": "ct0", "value": "..."}]'
             style={{
@@ -2401,7 +2504,7 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
           />
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
           <button type="button" onClick={onClose} style={cfStyles.btnSecondary}>
             Close
           </button>
@@ -2411,6 +2514,7 @@ function XCookiesModal({ cookieHealth = [], initialFile = "x_scraper_cookies.jso
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
