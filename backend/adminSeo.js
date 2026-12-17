@@ -106,6 +106,20 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
 
   const runPromise = (async () => {
     const publicOrigin = getPublicOrigin();
+
+    // Fetch banned uploader IDs once (~2ms via partial index) to avoid per-row SubPlans on 31k videos
+    const bannedRes = await pool.query(`
+      SELECT id::bigint AS uid FROM app_users WHERE is_banned = TRUE
+      UNION
+      SELECT telegram_user_id AS uid FROM app_users WHERE is_banned = TRUE AND telegram_user_id IS NOT NULL
+    `);
+    const bannedIds = (bannedRes.rows || []).map((r) => r.uid).filter((x) => x !== null && x !== undefined);
+    const hasBanned = bannedIds.length > 0;
+    const safeWhere = hasBanned
+      ? `COALESCE(v.status, 'ready') != 'corrupt' AND (v.uploader_id IS NULL OR NOT (v.uploader_id = ANY($1::bigint[])))`
+      : `COALESCE(v.status, 'ready') != 'corrupt'`;
+    const safeParams = hasBanned ? [bannedIds] : [];
+
     const [
       videoStatsRes,
       categoryStatsRes,
@@ -119,78 +133,81 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
       trafficChannelsRes,
       overridesMap,
     ] = await Promise.all([
-      // 1. Video indexability & metadata coverage (single CTE pass over safe public videos)
-      pool.query(`
-        WITH base AS (
-          SELECT
-            v.message_id,
-            v.media_group_id,
-            LOWER(COALESCE(v.category, '')) AS cat,
-            COALESCE(v.status, 'ready') AS status,
-            v.seo_description,
-            v.duration,
-            v.caption,
-            v.search_phrase,
-            v.created_at,
-            (${VIDEO_SAFE_SQL}) AS is_safe
-          FROM videos v
-        )
-        SELECT
-          COUNT(*)::int AS total_videos,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium')::int AS public_videos,
-          COUNT(DISTINCT CASE
-            WHEN is_safe AND cat != 'premium' THEN
-              CASE
-                WHEN media_group_id IS NOT NULL AND media_group_id != '' AND media_group_id != 'none'
-                THEN media_group_id
-                ELSE message_id
-              END
-            ELSE NULL
-          END)::int AS indexable_video_urls,
-          COUNT(*) FILTER (WHERE cat = 'premium')::int AS premium_noindex_videos,
-          COUNT(*) FILTER (WHERE status = 'corrupt')::int AS corrupt_videos,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND seo_description IS NOT NULL AND LENGTH(TRIM(seo_description)) >= 20)::int AS has_seo_desc,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (seo_description IS NULL OR LENGTH(TRIM(seo_description)) < 20))::int AS missing_seo_desc,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND duration IS NOT NULL AND duration >= 1)::int AS has_duration,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (duration IS NULL OR duration < 1))::int AS missing_duration,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (caption IS NULL OR LENGTH(TRIM(caption)) < 12))::int AS thin_captions,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND search_phrase IS NOT NULL AND TRIM(search_phrase) != '')::int AS has_search_phrase,
-          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_indexable_7d
-        FROM base
-      `),
+      // 1. Video indexability & metadata coverage (single fast scan, zero SubPlans)
+      pool.query(
+        `WITH base AS (
+           SELECT
+             v.message_id,
+             v.media_group_id,
+             LOWER(COALESCE(v.category, '')) AS cat,
+             COALESCE(v.status, 'ready') AS status,
+             v.seo_description,
+             v.duration,
+             v.caption,
+             v.search_phrase,
+             v.created_at,
+             (${safeWhere}) AS is_safe
+           FROM videos v
+         )
+         SELECT
+           COUNT(*)::int AS total_videos,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium')::int AS public_videos,
+           COUNT(DISTINCT CASE
+             WHEN is_safe AND cat != 'premium' THEN
+               CASE
+                 WHEN media_group_id IS NOT NULL AND media_group_id != '' AND media_group_id != 'none'
+                 THEN media_group_id
+                 ELSE message_id
+               END
+             ELSE NULL
+           END)::int AS indexable_video_urls,
+           COUNT(*) FILTER (WHERE cat = 'premium')::int AS premium_noindex_videos,
+           COUNT(*) FILTER (WHERE status = 'corrupt')::int AS corrupt_videos,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND seo_description IS NOT NULL AND LENGTH(TRIM(seo_description)) >= 20)::int AS has_seo_desc,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (seo_description IS NULL OR LENGTH(TRIM(seo_description)) < 20))::int AS missing_seo_desc,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND duration IS NOT NULL AND duration >= 1)::int AS has_duration,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (duration IS NULL OR duration < 1))::int AS missing_duration,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (caption IS NULL OR LENGTH(TRIM(caption)) < 12))::int AS thin_captions,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND search_phrase IS NOT NULL AND TRIM(search_phrase) != '')::int AS has_search_phrase,
+           COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_indexable_7d
+         FROM base`,
+        safeParams
+      ),
 
       // 2. Per-category SEO coverage
-      pool.query(`
-        SELECT
-          LOWER(COALESCE(NULLIF(TRIM(v.category), ''), 'uncategorized')) AS category,
-          COUNT(*)::int AS total_videos,
-          COUNT(*) FILTER (WHERE v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)::int AS missing_seo_desc,
-          COUNT(*) FILTER (WHERE v.duration IS NULL OR v.duration < 1)::int AS missing_duration,
-          COALESCE(SUM(v.views), 0)::bigint AS total_views
-        FROM videos v
-        WHERE ${VIDEO_SAFE_SQL}
-          AND LOWER(COALESCE(v.category, '')) != 'premium'
-        GROUP BY 1
-        ORDER BY total_videos DESC
-        LIMIT 12
-      `),
+      pool.query(
+        `SELECT
+           LOWER(COALESCE(NULLIF(TRIM(v.category), ''), 'uncategorized')) AS category,
+           COUNT(*)::int AS total_videos,
+           COUNT(*) FILTER (WHERE v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)::int AS missing_seo_desc,
+           COUNT(*) FILTER (WHERE v.duration IS NULL OR v.duration < 1)::int AS missing_duration,
+           COALESCE(SUM(v.views), 0)::bigint AS total_views
+         FROM videos v
+         WHERE ${safeWhere}
+           AND LOWER(COALESCE(v.category, '')) != 'premium'
+         GROUP BY 1
+         ORDER BY total_videos DESC
+         LIMIT 12`,
+        safeParams
+      ),
 
       // 3. Top duplicate captions hurting unique title/meta diversity
-      pool.query(`
-        SELECT
-          LEFT(TRIM(v.caption), 90) AS caption_text,
-          COUNT(*)::int AS copies,
-          COALESCE(SUM(v.views), 0)::bigint AS total_views
-        FROM videos v
-        WHERE ${VIDEO_SAFE_SQL}
-          AND LOWER(COALESCE(v.category, '')) != 'premium'
-          AND v.caption IS NOT NULL
-          AND LENGTH(TRIM(v.caption)) >= 6
-        GROUP BY 1
-        HAVING COUNT(*) >= 4
-        ORDER BY copies DESC
-        LIMIT 12
-      `),
+      pool.query(
+        `SELECT
+           LEFT(TRIM(v.caption), 90) AS caption_text,
+           COUNT(*)::int AS copies,
+           COALESCE(SUM(v.views), 0)::bigint AS total_views
+         FROM videos v
+         WHERE ${safeWhere}
+           AND LOWER(COALESCE(v.category, '')) != 'premium'
+           AND v.caption IS NOT NULL
+           AND LENGTH(TRIM(v.caption)) >= 6
+         GROUP BY 1
+         HAVING COUNT(*) >= 4
+         ORDER BY copies DESC
+         LIMIT 12`,
+        safeParams
+      ),
 
       // 4. Creator Profile indexability
       pool.query(`
@@ -223,34 +240,48 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
       `),
 
       // 5. High-priority videos missing seo_description (sorted by views so highest-impact first)
-      pool.query(`
-        SELECT v.id, v.message_id, v.category, v.caption, v.seo_description, v.search_phrase,
-               v.views, v.duration, v.created_at,
-               COALESCE(au_id.username, au_tg.username, '') AS uploader_username
-        FROM videos v
-        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
-        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
-        WHERE ${VIDEO_SAFE_SQL}
-          AND LOWER(COALESCE(v.category, '')) != 'premium'
-          AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)
-        ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
-        LIMIT 50
-      `),
+      pool.query(
+        `WITH cand AS (
+           SELECT v.id, v.message_id, v.category, v.caption, v.seo_description, v.search_phrase,
+                  v.views, v.duration, v.created_at, v.uploader_id
+           FROM videos v
+           WHERE ${safeWhere}
+             AND LOWER(COALESCE(v.category, '')) != 'premium'
+             AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)
+           ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
+           LIMIT 50
+         )
+         SELECT c.id, c.message_id, c.category, c.caption, c.seo_description, c.search_phrase,
+                c.views, c.duration, c.created_at,
+                COALESCE(au_id.username, au_tg.username, '') AS uploader_username
+         FROM cand c
+         LEFT JOIN app_users au_id ON au_id.id::bigint = c.uploader_id
+         LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = c.uploader_id
+         ORDER BY COALESCE(c.views, 0) DESC, c.created_at DESC`,
+        safeParams
+      ),
 
       // 6. High-view videos with thin captions (<12 chars)
-      pool.query(`
-        SELECT v.id, v.message_id, v.category, v.caption, v.seo_description, v.search_phrase,
-               v.views, v.duration, v.created_at,
-               COALESCE(au_id.username, au_tg.username, '') AS uploader_username
-        FROM videos v
-        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
-        LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
-        WHERE ${VIDEO_SAFE_SQL}
-          AND LOWER(COALESCE(v.category, '')) != 'premium'
-          AND (v.caption IS NULL OR LENGTH(TRIM(v.caption)) < 12)
-        ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
-        LIMIT 30
-      `),
+      pool.query(
+        `WITH cand AS (
+           SELECT v.id, v.message_id, v.category, v.caption, v.seo_description, v.search_phrase,
+                  v.views, v.duration, v.created_at, v.uploader_id
+           FROM videos v
+           WHERE ${safeWhere}
+             AND LOWER(COALESCE(v.category, '')) != 'premium'
+             AND (v.caption IS NULL OR LENGTH(TRIM(v.caption)) < 12)
+           ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
+           LIMIT 30
+         )
+         SELECT c.id, c.message_id, c.category, c.caption, c.seo_description, c.search_phrase,
+                c.views, c.duration, c.created_at,
+                COALESCE(au_id.username, au_tg.username, '') AS uploader_username
+         FROM cand c
+         LEFT JOIN app_users au_id ON au_id.id::bigint = c.uploader_id
+         LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = c.uploader_id
+         ORDER BY COALESCE(c.views, 0) DESC, c.created_at DESC`,
+        safeParams
+      ),
 
       // 7. Search demand summary (indexed on created_at DESC)
       pool
