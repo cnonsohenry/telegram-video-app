@@ -16,6 +16,7 @@ import { fetchEngagementAnalytics, ENGAGEMENT_SPECS } from "./adminEngagement.js
 import { getDiagnosticsDigestSnapshot } from "./userDiagnostics.js";
 import { fetchCachedCryptoLimits } from "./controllers/crypto.js";
 import { fetchCreatorMonetizationReconciliation } from "./creatorMonetizationAudit.js";
+import { fetchAdminSeoOverview, runSitewideCrawlAudit } from "./adminSeo.js";
 
 /**
  * Shared engine client config so admin routes and AI audits never duplicate env resolution.
@@ -42,6 +43,12 @@ export const ADMIN_AI_DOMAINS = {
   ai_ops: {
     key: "ai_ops",
     label: "AI Operations, Models & Spend",
+    group: "Operations",
+    defaultWindow: "7d",
+  },
+  seo: {
+    key: "seo",
+    label: "SEO, Indexing & Organic Growth",
     group: "Operations",
     defaultWindow: "7d",
   },
@@ -2485,11 +2492,146 @@ async function collectAiOpsAudit(win) {
   return { metrics, digest, fallback };
 }
 
+async function collectSeoAudit(win) {
+  const wKey = win.key === "24h" || win.key === "30d" ? win.key : "7d";
+  const [snap, crawl] = await Promise.all([
+    fetchAdminSeoOverview(wKey, { force: true }),
+    runSitewideCrawlAudit().catch(() => null),
+  ]);
+
+  const s = snap.summary || {};
+  const alerts = Array.isArray(snap.alerts) ? snap.alerts : [];
+  const crawlFailed = crawl ? toNum(crawl.failed) : 0;
+  let score = clampScore(s.overall_seo_score, 80);
+  if (crawlFailed > 0) score = Math.max(0, score - Math.min(25, crawlFailed * 8));
+
+  const metrics = [
+    {
+      label: "Indexable URLs",
+      value: toNum(s.total_sitemap_urls).toLocaleString(),
+      tone: "good",
+    },
+    {
+      label: "SEO Desc / Duration",
+      value: `${toNum(s.seo_desc_pct)}% / ${toNum(s.duration_pct)}%`,
+      tone: toNum(s.seo_desc_pct) < 95 || toNum(s.duration_pct) < 85 ? "warn" : "good",
+    },
+    {
+      label: "Organic Share",
+      value: `${toNum(s.organic_share_pct)}% (${toNum(s.organic_sessions_window).toLocaleString()})`,
+      tone: toNum(s.organic_sessions_window) > 0 ? "good" : "neutral",
+    },
+    {
+      label: "Crawl Suite",
+      value: crawl ? `${crawl.passed}/${crawl.total} Pass` : "Skipped",
+      tone: crawlFailed > 0 ? "bad" : "good",
+    },
+  ];
+
+  const digest = {
+    window: win.label,
+    summary: s,
+    alerts: alerts.slice(0, 10),
+    categories: (snap.categories || []).slice(0, 10),
+    duplicate_captions: (snap.duplicate_captions || []).slice(0, 8),
+    organic: {
+      channels: snap.organic?.channels || [],
+      engines: snap.organic?.engines || [],
+      top_landings: (snap.organic?.top_landings || []).slice(0, 10),
+    },
+    search_demand: {
+      top_queries: (snap.search_demand?.top_queries || []).slice(0, 12),
+      zero_result_gaps: (snap.search_demand?.zero_result_gaps || []).slice(0, 12),
+    },
+    bot_telemetry: {
+      total_hits: snap.bot_telemetry?.total_hits || 0,
+      by_bot: snap.bot_telemetry?.by_bot || {},
+      by_status: snap.bot_telemetry?.by_status || {},
+      by_route: snap.bot_telemetry?.by_route || {},
+    },
+    sitewide_crawl: crawl
+      ? {
+          passed: crawl.passed,
+          total: crawl.total,
+          failed_checks: crawl.results.filter((r) => !r.passed),
+        }
+      : null,
+  };
+
+  const fallbackActions = [];
+  if (crawlFailed > 0 && crawl) {
+    const failedLabels = crawl.results.filter((r) => !r.passed).map((r) => `${r.label} (${r.issues.join(", ")})`);
+    fallbackActions.push({
+      priority: "HIGH",
+      area: "Technical SEO",
+      action: `Fix ${crawlFailed} failing Googlebot crawl check(s): ${failedLabels.slice(0, 3).join("; ")}.`,
+      expected_impact: "Eliminates Google Search Console indexing errors and soft-404 warnings.",
+    });
+  }
+  if (toNum(s.missing_seo_desc) > 0) {
+    fallbackActions.push({
+      priority: toNum(s.missing_seo_desc) >= 50 ? "HIGH" : "MEDIUM",
+      area: "On-Page SEO",
+      action: `Run Batch AI SEO Enrich to populate seo_description on ${toNum(s.missing_seo_desc).toLocaleString()} public videos (highest views first).`,
+      expected_impact: "Raises unique meta descriptions and Video Sitemap text quality to 100%.",
+    });
+  }
+  if (toNum(s.missing_duration) > 100) {
+    fallbackActions.push({
+      priority: "MEDIUM",
+      area: "Video Rich Results",
+      action: `Backfill missing video durations on ${toNum(s.missing_duration).toLocaleString()} public videos (${toNum(s.duration_pct)}% current coverage).`,
+      expected_impact: "Unlocks <video:duration> in Google Video Sitemaps and VideoObject JSON-LD rich snippets.",
+    });
+  }
+  if ((snap.search_demand?.zero_result_gaps || []).length > 0) {
+    const topGaps = snap.search_demand.zero_result_gaps.slice(0, 4).map((g) => `"${g.query}" (${g.searches})`).join(", ");
+    fallbackActions.push({
+      priority: "MEDIUM",
+      area: "Content & Keywords",
+      action: `Capture unmet search demand by optimizing captions/search_phrase and category intros for zero-result queries: ${topGaps}.`,
+      expected_impact: "Converts existing search intent into indexed landing pages and higher session retention.",
+    });
+  }
+
+  const fallback = {
+    health_score: score,
+    health_grade: gradeForScore(score),
+    headline: `SEO Audit: ${toNum(s.total_sitemap_urls).toLocaleString()} Indexable URLs • ${toNum(s.seo_desc_pct)}% Meta • ${crawl ? `${crawl.passed}/${crawl.total}` : "—"} Crawl Pass`,
+    executive_summary: `NaijaHomemade exposes ${toNum(s.indexable_video_urls).toLocaleString()} canonical video pages across ${toNum(s.sitemap_video_pages)} video sitemap shards, ${toNum(s.indexable_creators).toLocaleString()} creator profiles, and 12 core pages (${toNum(s.premium_noindex_videos).toLocaleString()} premium videos properly noindexed). Metadata coverage sits at ${toNum(s.seo_desc_pct)}% for SEO descriptions and ${toNum(s.duration_pct)}% for video durations; organic search contributed ${toNum(s.organic_sessions_window).toLocaleString()} sessions (${toNum(s.organic_share_pct)}%) in ${win.label}.`,
+    key_findings: [
+      `Sitemap footprint: ${toNum(s.total_sitemap_urls).toLocaleString()} total URLs (${toNum(s.indexable_video_urls).toLocaleString()} videos + ${toNum(s.indexable_creators).toLocaleString()} creators + 12 core pages).`,
+      `Metadata hygiene: ${toNum(s.seo_desc_pct)}% SEO description coverage (${toNum(s.missing_seo_desc)} missing), ${toNum(s.duration_pct)}% video duration coverage (${toNum(s.missing_duration)} missing), ${toNum(s.creator_bio_pct)}% creator bio coverage.`,
+      `Search demand (${win.label}): ${toNum(s.total_searches_window).toLocaleString()} searches across ${toNum(s.unique_queries_window).toLocaleString()} unique queries (${toNum(s.zero_result_rate_pct)}% zero-result rate).`,
+      crawl ? `Live Googlebot crawl suite: ${crawl.passed}/${crawl.total} endpoints passed (${crawl.pass_rate_pct}%).` : "Live Googlebot crawl suite not run.",
+    ],
+    audit_findings: [
+      (snap.duplicate_captions || []).length > 0
+        ? `Duplicate title signal: ${snap.duplicate_captions.length} caption clusters repeat 4+ times (top: "${snap.duplicate_captions[0].caption_text}" x${snap.duplicate_captions[0].copies}).`
+        : "Low duplicate caption duplication across public video pages.",
+      `Crawler telemetry since restart: ${toNum(snap.bot_telemetry?.total_hits)} bot hits (${toNum(snap.bot_telemetry?.by_status?.["5xx"])} 5xx errors).`,
+    ],
+    risks_and_bottlenecks:
+      alerts.length > 0
+        ? alerts.slice(0, 4).map((a) => `${a.title} — ${a.detail}`)
+        : ["No critical technical SEO or crawlability failures detected."],
+    opportunities: [
+      "Populate search_phrase keywords and unique AI-expanded seo_descriptions on high-view clips to maximize long-tail video discovery.",
+      "Target top zero-result internal search queries with customized category headings/intros via the Page Meta Editor.",
+    ],
+    recommended_actions: fallbackActions,
+    confidence_note: `Grounded in live PostgreSQL catalog/search/session metrics (${win.label}) and live Googlebot SSR crawl verification.`,
+  };
+
+  return { metrics, digest, fallback };
+}
+
 function buildCollectorMap(ctx) {
   return {
     engine_tasks: (win) => collectEngineTasks(win),
     cookies: (win) => collectCookiesAudit(win),
     ai_ops: (win) => collectAiOpsAudit(win),
+    seo: (win) => collectSeoAudit(win),
     overview: (win) => collectOverview(win, ctx),
     stories: (win) => collectStories(win),
     downloads: (win, q) => collectDownloads(win, q),

@@ -23,6 +23,19 @@ import {
   maskIpValue
 } from "./adminExport.js";
 import { createAdminAiAuditRouter, getEngineClientConfig } from "./adminAiAudit.js";
+import {
+  fetchAdminSeoOverview,
+  inspectLiveSeoUrl,
+  runSitewideCrawlAudit,
+  updateVideoSeoFields,
+  aiExpandVideoSeo,
+  batchAiExpandMissingSeo,
+  upsertSeoMetaOverride,
+  deleteSeoMetaOverride,
+  clearSeoCaches,
+  resetBotTelemetry,
+  invalidateSeoOverviewCache,
+} from "./adminSeo.js";
 import { reconcilePendingCryptoTransactions, verifySingleCryptoTransactionById } from "./controllers/crypto.js";
 import {
   fetchCreatorMonetizationReconciliation,
@@ -4771,6 +4784,110 @@ router.post("/ai-ops/config/reset", authenticateToken, isAdmin, (req, res) =>
 router.post("/ai-ops/activity/clear", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-ai/activity/clear", data: req.body || {} })
 );
+
+// ==========================================
+// 🔎 DEDICATED SEO, INDEXING & ORGANIC GROWTH COMMAND CENTER
+// ==========================================
+router.get("/seo/overview", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const winRaw = String(req.query.window || "7d").trim().toLowerCase();
+    const force = req.query.refresh === "1" || req.query.refresh === "true";
+    const data = await fetchAdminSeoOverview(winRaw, { force });
+    return res.json(data);
+  } catch (err) {
+    console.error("[ADMIN SEO OVERVIEW ERROR]", err.message);
+    return res.status(500).json({ error: err.message || "Failed to load SEO overview" });
+  }
+});
+
+router.post("/seo/inspect-url", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const rawPath = req.body?.path || "/";
+    const result = await inspectLiveSeoUrl(rawPath, { checkOgImage: true });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "URL inspection failed" });
+  }
+});
+
+router.post("/seo/crawl-audit", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const result = await runSitewideCrawlAudit();
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Sitewide crawl audit failed" });
+  }
+});
+
+router.post("/seo/cache/clear", authenticateToken, isAdmin, (req, res) => {
+  const target = String(req.body?.target || "all").trim().toLowerCase();
+  const out = clearSeoCaches(target);
+  invalidateSeoOverviewCache();
+  return res.json({ success: true, ...out });
+});
+
+router.post("/seo/page-meta/save", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { page_key, title, description, heading, intro, robots } = req.body || {};
+    const saved = await upsertSeoMetaOverride(
+      page_key,
+      { title, description, heading, intro, robots },
+      req.user?.username || "admin"
+    );
+    clearSeoCaches("feed");
+    invalidateSeoOverviewCache();
+    return res.json({ success: true, override: saved });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Failed to save SEO meta override" });
+  }
+});
+
+router.post("/seo/page-meta/reset", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { page_key } = req.body || {};
+    const out = await deleteSeoMetaOverride(page_key);
+    clearSeoCaches("feed");
+    invalidateSeoOverviewCache();
+    return res.json({ success: true, ...out });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Failed to reset SEO meta override" });
+  }
+});
+
+router.post("/seo/video/update", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { message_id, caption, seo_description, search_phrase } = req.body || {};
+    const video = await updateVideoSeoFields(message_id, { caption, seo_description, search_phrase });
+    return res.json({ success: true, video });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Failed to update video SEO fields" });
+  }
+});
+
+router.post("/seo/video/ai-expand", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { message_id } = req.body || {};
+    const out = await aiExpandVideoSeo(message_id);
+    return res.json(out);
+  } catch (err) {
+    return res.status(502).json({ error: err.message || "AI SEO expansion failed" });
+  }
+});
+
+router.post("/seo/batch-enrich", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const limit = Number(req.body?.limit || 10);
+    const out = await batchAiExpandMissingSeo(limit);
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Batch AI SEO enrichment failed" });
+  }
+});
+
+router.post("/seo/bots/reset", authenticateToken, isAdmin, (req, res) => {
+  resetBotTelemetry();
+  return res.json({ success: true });
+});
 
 router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, res) =>
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })

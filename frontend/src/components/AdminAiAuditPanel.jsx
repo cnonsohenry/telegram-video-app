@@ -42,6 +42,11 @@ const DOMAIN_META = {
     group: "Operations",
     defaultWindow: "7d",
   },
+  seo: {
+    title: "SEO, Indexing & Organic Growth AI Overview & Audit",
+    group: "Operations",
+    defaultWindow: "7d",
+  },
   overview: {
     title: "Executive Platform AI Overview & Audit",
     group: "Telemetry",

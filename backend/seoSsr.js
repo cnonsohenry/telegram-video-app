@@ -179,6 +179,233 @@ export const LEGAL_PAGE_META = {
   },
 };
 
+export const DEFAULT_STATIC_SEO_PAGES = {
+  home: {
+    key: "home",
+    group: "Core",
+    path: "/",
+    label: "Home Page",
+    title: "Naija Homemade Videos - Trending Nigerian Creators & Clips | NaijaHomemade",
+    description:
+      "Watch trending Nigerian homemade videos for free on NaijaHomemade.com. Discover verified African creators, daily uploads, and exclusive clips in HD.",
+    heading: "Naija Homemade Videos — African Creator Community & Video Platform",
+    intro:
+      "Stream authentic Nigerian homemade videos, discover verified African creators, and explore trending clips updated daily.",
+    robots: "index, follow, max-image-preview:large, max-video-preview:-1",
+  },
+  explore: {
+    key: "explore",
+    group: "Core",
+    path: "/explore",
+    label: "Explore Page",
+    title: "Explore Trending Nigerian Homemade Videos & Creators | NaijaHomemade",
+    description:
+      "Discover and stream trending Nigerian creators, verified models, and exclusive homemade videos on NaijaHomemade.",
+    heading: "Explore Trending Nigerian Homemade Videos & Creators",
+    intro: "Discover verified Nigerian creators, viral homemade clips, and daily community drops.",
+    robots: "index, follow, max-image-preview:large, max-video-preview:-1",
+  },
+};
+
+export function getAllDefaultSeoPages() {
+  const list = [DEFAULT_STATIC_SEO_PAGES.home, DEFAULT_STATIC_SEO_PAGES.explore];
+  for (const [k, meta] of Object.entries(PUBLIC_CATEGORIES)) {
+    list.push({
+      key: `cat:${k}`,
+      group: "Category",
+      path: `/?cat=${k}`,
+      label: `Category: ${meta.label}`,
+      title: meta.title,
+      description: meta.description,
+      heading: meta.heading,
+      intro: meta.intro,
+      robots: "index, follow, max-image-preview:large, max-video-preview:-1",
+    });
+  }
+  for (const [k, meta] of Object.entries(LEGAL_PAGE_META)) {
+    list.push({
+      key: `legal:${k}`,
+      group: "Legal & Info",
+      path: meta.canonicalPath,
+      label: meta.title.split(" - ")[0],
+      title: meta.title,
+      description: meta.description,
+      heading: meta.title.split(" - ")[0],
+      intro: meta.description,
+      robots: "index, follow, max-image-preview:large, max-video-preview:-1",
+    });
+  }
+  return list;
+}
+
+/* -------------------------------------------------------
+   LIVE DB SEO META OVERRIDES (60s TTL cache)
+------------------------------------------------------- */
+let _seoOverridesTableReady = false;
+let _seoOverridesCache = { map: {}, expires: 0 };
+
+export async function ensureSeoOverridesTable() {
+  if (_seoOverridesTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS seo_meta_overrides (
+      page_key TEXT PRIMARY KEY,
+      title TEXT,
+      description TEXT,
+      heading TEXT,
+      intro TEXT,
+      robots TEXT,
+      updated_by TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  _seoOverridesTableReady = true;
+}
+
+export async function loadSeoMetaOverrides(force = false) {
+  if (!force && Date.now() < _seoOverridesCache.expires) {
+    return _seoOverridesCache.map;
+  }
+  try {
+    await ensureSeoOverridesTable();
+    const { rows } = await pool.query(
+      `SELECT page_key, title, description, heading, intro, robots, updated_by, updated_at FROM seo_meta_overrides`
+    );
+    const map = {};
+    for (const r of rows) {
+      map[r.page_key] = r;
+    }
+    _seoOverridesCache = { map, expires: Date.now() + 60_000 };
+    return map;
+  } catch {
+    return _seoOverridesCache.map || {};
+  }
+}
+
+export async function upsertSeoMetaOverride(pageKey, fields = {}, updatedBy = "admin") {
+  await ensureSeoOverridesTable();
+  const cleanKey = String(pageKey || "").trim();
+  if (!cleanKey) throw new Error("page_key is required");
+  const { rows } = await pool.query(
+    `INSERT INTO seo_meta_overrides (page_key, title, description, heading, intro, robots, updated_by, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+     ON CONFLICT (page_key) DO UPDATE SET
+       title = EXCLUDED.title,
+       description = EXCLUDED.description,
+       heading = EXCLUDED.heading,
+       intro = EXCLUDED.intro,
+       robots = EXCLUDED.robots,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = NOW()
+     RETURNING *`,
+    [
+      cleanKey,
+      fields.title ? String(fields.title).trim().slice(0, 160) : null,
+      fields.description ? String(fields.description).trim().slice(0, 320) : null,
+      fields.heading ? String(fields.heading).trim().slice(0, 180) : null,
+      fields.intro ? String(fields.intro).trim().slice(0, 400) : null,
+      fields.robots ? String(fields.robots).trim().slice(0, 120) : null,
+      String(updatedBy || "admin").slice(0, 60),
+    ]
+  );
+  _seoOverridesCache.expires = 0;
+  return rows[0];
+}
+
+export async function deleteSeoMetaOverride(pageKey) {
+  await ensureSeoOverridesTable();
+  const cleanKey = String(pageKey || "").trim();
+  await pool.query(`DELETE FROM seo_meta_overrides WHERE page_key = $1`, [cleanKey]);
+  _seoOverridesCache.expires = 0;
+  return { deleted: true, page_key: cleanKey };
+}
+
+/* -------------------------------------------------------
+   LIGHTWEIGHT LIVE CRAWLER / BOT TELEMETRY (in-memory)
+------------------------------------------------------- */
+const _botStats = {
+  started_at: new Date().toISOString(),
+  total_hits: 0,
+  by_bot: {},
+  by_status: { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0 },
+  by_route: { home: 0, explore: 0, category: 0, video: 0, creator: 0, sitemap: 0, robots: 0, media: 0, legal: 0, other: 0 },
+  recent: [],
+};
+
+function _identifyBotFamily(ua = "") {
+  const s = String(ua || "").toLowerCase();
+  if (s.includes("googlebot")) return "Googlebot";
+  if (s.includes("bingbot")) return "Bingbot";
+  if (s.includes("yandex")) return "Yandex";
+  if (s.includes("duckduckbot")) return "DuckDuckBot";
+  if (s.includes("applebot")) return "Applebot";
+  if (s.includes("telegrambot")) return "TelegramBot";
+  if (s.includes("twitterbot")) return "Twitterbot";
+  if (s.includes("facebookexternalhit")) return "Facebook";
+  if (s.includes("whatsapp")) return "WhatsApp";
+  if (s.includes("discordbot")) return "Discordbot";
+  if (s.includes("ahrefsbot")) return "AhrefsBot";
+  if (s.includes("semrushbot")) return "SemrushBot";
+  if (s.includes("petalbot")) return "PetalBot";
+  if (s.includes("baiduspider")) return "BaiduSpider";
+  return "OtherBot";
+}
+
+function _classifySeoRoute(urlPath = "") {
+  const p = String(urlPath || "/").split("?")[0].toLowerCase();
+  const hasCat = String(urlPath || "").includes("cat=");
+  if (p === "/robots.txt") return "robots";
+  if (p === "/sitemap.xml" || p.startsWith("/sitemaps/")) return "sitemap";
+  if (p.startsWith("/v/") || p.startsWith("/embed/")) return "video";
+  if (p.startsWith("/@")) return "creator";
+  if (p.startsWith("/og-thumb/") || p.startsWith("/api/og-thumb/") || p.startsWith("/avatars/") || p.startsWith("/api/avatar")) return "media";
+  if (p === "/explore") return "explore";
+  if (p === "/" && hasCat) return "category";
+  if (p === "/") return "home";
+  if (["/privacy", "/terms", "/about", "/dmca", "/2257", "/contact", "/cookies"].includes(p)) return "legal";
+  return "other";
+}
+
+export function getBotTelemetrySnapshot() {
+  return {
+    started_at: _botStats.started_at,
+    total_hits: _botStats.total_hits,
+    by_bot: { ..._botStats.by_bot },
+    by_status: { ..._botStats.by_status },
+    by_route: { ..._botStats.by_route },
+    recent: _botStats.recent.slice(0, 80),
+  };
+}
+
+export function resetBotTelemetry() {
+  _botStats.started_at = new Date().toISOString();
+  _botStats.total_hits = 0;
+  _botStats.by_bot = {};
+  _botStats.by_status = { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0 };
+  _botStats.by_route = { home: 0, explore: 0, category: 0, video: 0, creator: 0, sitemap: 0, robots: 0, media: 0, legal: 0, other: 0 };
+  _botStats.recent = [];
+}
+
+/* -------------------------------------------------------
+   RUNTIME CACHE BRIDGE FOR ADMIN SEO COMMAND CENTER
+------------------------------------------------------- */
+let _seoCacheBridge = null;
+
+export function getSeoCacheStats() {
+  if (!_seoCacheBridge) {
+    return { sitemap_entries: 0, feed_ssr_entries: 0, creator_ssr_entries: 0, override_entries: Object.keys(_seoOverridesCache.map || {}).length };
+  }
+  return {
+    ..._seoCacheBridge.getStats(),
+    override_entries: Object.keys(_seoOverridesCache.map || {}).length,
+  };
+}
+
+export function clearSeoCaches(target = "all") {
+  _seoOverridesCache.expires = 0;
+  if (!_seoCacheBridge) return { cleared: 0, target };
+  return _seoCacheBridge.clear(target);
+}
+
 export function normalizeLegalKey(pathname = "") {
   const p = String(pathname || "").toLowerCase().replace(/\/+$/, "");
   if (p === "/privacy" || p === "/privacy-policy") return "privacy";
@@ -491,6 +718,36 @@ export function registerSeoAndSitemapRoutes({
   const getFrontendUrl = () =>
     (process.env.FRONTEND_URL || "https://naijahomemade.com").replace(/\/+$/, "");
   const getAppName = () => process.env.APP_NAME || "NaijaHomemade";
+
+  // Lightweight Crawler / Bot Telemetry Middleware (skips internal admin self-probes)
+  app.use((req, res, next) => {
+    const ua = req.headers["user-agent"] || "";
+    if (!ua || req.headers["x-seo-self-probe"] === "1" || !BOT_UA_REGEX.test(ua)) {
+      return next();
+    }
+    const started = Date.now();
+    const bot = _identifyBotFamily(ua);
+    const fullUrl = String(req.originalUrl || req.url || "/").slice(0, 220);
+    const routeType = _classifySeoRoute(fullUrl);
+    res.on("finish", () => {
+      const code = res.statusCode || 200;
+      const bucket = code >= 500 ? "5xx" : code >= 400 ? "4xx" : code >= 300 ? "3xx" : "2xx";
+      _botStats.total_hits += 1;
+      _botStats.by_bot[bot] = (_botStats.by_bot[bot] || 0) + 1;
+      _botStats.by_status[bucket] = (_botStats.by_status[bucket] || 0) + 1;
+      _botStats.by_route[routeType] = (_botStats.by_route[routeType] || 0) + 1;
+      _botStats.recent.unshift({
+        at: new Date().toISOString(),
+        bot,
+        path: fullUrl,
+        route_type: routeType,
+        status: code,
+        latency_ms: Math.max(0, Date.now() - started),
+      });
+      if (_botStats.recent.length > 200) _botStats.recent.length = 200;
+    });
+    return next();
+  });
 
   /* -------------------------------------------------------
      CACHED PUBLIC FEED & RELATED VIDEOS SNAPSHOTS (5m TTL)
@@ -1139,12 +1396,16 @@ export function registerSeoAndSitemapRoutes({
     try {
       const frontendUrl = getFrontendUrl();
       const appName = getAppName();
+      const overridesMap = await loadSeoMetaOverrides();
+      const homeOv = overridesMap.home || {};
       let pageTitle =
-        "Naija Homemade Videos - Trending Nigerian Creators & Clips | NaijaHomemade";
+        homeOv.title ||
+        DEFAULT_STATIC_SEO_PAGES.home.title;
       let description =
-        "Watch trending Nigerian homemade videos for free on NaijaHomemade.com. Discover verified African creators, daily uploads, and exclusive clips in HD.";
+        homeOv.description ||
+        DEFAULT_STATIC_SEO_PAGES.home.description;
       let canonicalUrl = `${frontendUrl}/`;
-      let robots = "index, follow, max-image-preview:large, max-video-preview:-1";
+      let robots = homeOv.robots || "index, follow, max-image-preview:large, max-video-preview:-1";
       let ssrInner = "";
 
       const hasNoisyQuery =
@@ -1158,8 +1419,10 @@ export function registerSeoAndSitemapRoutes({
 
       if (legalKey) {
         const lm = LEGAL_PAGE_META[legalKey];
-        pageTitle = lm.title;
-        description = lm.description;
+        const lOv = overridesMap[`legal:${legalKey}`] || {};
+        pageTitle = lOv.title || lm.title;
+        description = lOv.description || lm.description;
+        if (lOv.robots) robots = lOv.robots;
         canonicalUrl = `${frontendUrl}${lm.canonicalPath}`;
         ssrInner = getLegalSsrHtml(legalKey);
       } else {
@@ -1167,10 +1430,12 @@ export function registerSeoAndSitemapRoutes({
         const catParam = req.query.cat ? String(req.query.cat).toLowerCase().trim() : "";
 
         if (isExplore || tabParam === "explore") {
-          pageTitle =
-            "Explore Trending Nigerian Homemade Videos & Creators | NaijaHomemade";
-          description =
-            "Discover and stream trending Nigerian creators, verified models, and exclusive homemade videos on NaijaHomemade.";
+          const exOv = overridesMap.explore || {};
+          pageTitle = exOv.title || DEFAULT_STATIC_SEO_PAGES.explore.title;
+          description = exOv.description || DEFAULT_STATIC_SEO_PAGES.explore.description;
+          if (exOv.robots) robots = exOv.robots;
+          const exHeading = exOv.heading || DEFAULT_STATIC_SEO_PAGES.explore.heading;
+          const exIntro = exOv.intro || DEFAULT_STATIC_SEO_PAGES.explore.intro;
           canonicalUrl = `${frontendUrl}/explore`;
           const [videos, creators] = await Promise.all([
             loadPublicVideosForSsr("explore", 24),
@@ -1179,8 +1444,8 @@ export function registerSeoAndSitemapRoutes({
           ssrInner = `
             ${renderCategoryNavHtml("explore")}
             <header style="margin-bottom:20px;">
-              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">Explore Trending Nigerian Homemade Videos &amp; Creators</h1>
-              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">Discover verified Nigerian creators, viral homemade clips, and daily community drops.</p>
+              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">${escapeHtml(exHeading)}</h1>
+              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">${escapeHtml(exIntro)}</p>
             </header>
             ${renderCreatorsStripHtml(creators, frontendUrl)}
             <section>
@@ -1203,15 +1468,19 @@ export function registerSeoAndSitemapRoutes({
             ${renderCreatorsStripHtml(creators, frontendUrl)}`;
         } else if (catParam && PUBLIC_CATEGORIES[catParam]) {
           const catMeta = PUBLIC_CATEGORIES[catParam];
-          pageTitle = catMeta.title;
-          description = catMeta.description;
+          const cOv = overridesMap[`cat:${catParam}`] || {};
+          pageTitle = cOv.title || catMeta.title;
+          description = cOv.description || catMeta.description;
+          if (cOv.robots) robots = cOv.robots;
+          const catHeading = cOv.heading || catMeta.heading;
+          const catIntro = cOv.intro || catMeta.intro;
           canonicalUrl = `${frontendUrl}/?cat=${encodeURIComponent(catParam)}`;
           const videos = await loadPublicVideosForSsr(catParam, 24);
           ssrInner = `
             ${renderCategoryNavHtml(catParam)}
             <header style="margin-bottom:20px;">
-              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">${escapeHtml(catMeta.heading)}</h1>
-              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">${escapeHtml(catMeta.intro)}</p>
+              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">${escapeHtml(catHeading)}</h1>
+              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">${escapeHtml(catIntro)}</p>
             </header>
             <section>
               ${renderVideoGridCardsHtml(videos, frontendUrl, appName)}
@@ -1220,6 +1489,8 @@ export function registerSeoAndSitemapRoutes({
           if (catParam && !PUBLIC_CATEGORIES[catParam]) {
             robots = "noindex, follow";
           }
+          const hHeading = homeOv.heading || DEFAULT_STATIC_SEO_PAGES.home.heading;
+          const hIntro = homeOv.intro || DEFAULT_STATIC_SEO_PAGES.home.intro;
           const [videos, creators] = await Promise.all([
             loadPublicVideosForSsr("home", 24),
             loadFeaturedCreatorsForSsr(12),
@@ -1227,8 +1498,8 @@ export function registerSeoAndSitemapRoutes({
           ssrInner = `
             ${renderCategoryNavHtml("home")}
             <header style="margin-bottom:20px;">
-              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">Naija Homemade Videos — African Creator Community &amp; Video Platform</h1>
-              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">Stream authentic Nigerian homemade videos, discover verified African creators, and explore trending clips updated daily.</p>
+              <h1 style="margin:0 0 8px;font-size:26px;color:#f4f4f5;">${escapeHtml(hHeading)}</h1>
+              <p style="margin:0;color:#a1a1aa;font-size:14px;line-height:1.55;">${escapeHtml(hIntro)}</p>
             </header>
             ${renderCreatorsStripHtml(creators, frontendUrl)}
             <section>
@@ -1558,6 +1829,31 @@ export function registerSeoAndSitemapRoutes({
       return res.status(500).end();
     }
   });
+
+  _seoCacheBridge = {
+    getStats: () => ({
+      sitemap_entries: sitemapStore.size,
+      sitemap_keys: Array.from(sitemapStore.keys()),
+      feed_ssr_entries: feedSsrCache.size,
+      creator_ssr_entries: creatorSsrCache.size,
+    }),
+    clear: (target = "all") => {
+      let cleared = 0;
+      if (target === "all" || target === "sitemaps") {
+        cleared += sitemapStore.size;
+        sitemapStore.clear();
+      }
+      if (target === "all" || target === "feed") {
+        cleared += feedSsrCache.size;
+        feedSsrCache.clear();
+      }
+      if (target === "all" || target === "creators") {
+        cleared += creatorSsrCache.size;
+        creatorSsrCache.clear();
+      }
+      return { cleared, target };
+    },
+  };
 
   return { handleLandingAndLegalSsr };
 }

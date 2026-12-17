@@ -6,7 +6,7 @@ import {
   Flag, ShieldAlert, BarChart3, Database, Layers, ArrowUpRight, Check,
   Radio, Music, Calendar, Play, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRightLeft,
   FileText, MessageSquare, Send, Zap, Tag, Loader2, Download, FileDown, Bot, Brain,
-  PanelLeftClose, PanelLeftOpen, KeyRound
+  PanelLeftClose, PanelLeftOpen, KeyRound, Globe
 } from "lucide-react";
 import AdminUpload from "./AdminUpload"; 
 import AdminDownloadsTab from "./AdminDownloadsTab"; 
@@ -19,6 +19,7 @@ import AdminKycTab from "./AdminKycTab";
 import AdminTasksTab from "./AdminTasksTab";
 import AdminCookiesTab from "./AdminCookiesTab";
 import AdminAiOpsTab from "./AdminAiOpsTab";
+import AdminSeoTab from "./AdminSeoTab";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
 import AdminCreatorMonetizationPanel from "./AdminCreatorMonetizationPanel";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge"; 
@@ -48,6 +49,7 @@ const ADMIN_TAB_META = {
   tasks: { section: "Operations", title: "Engine Tasks" },
   cookies: { section: "Operations", title: "Cookies & Sessions" },
   ai_ops: { section: "Operations", title: "AI Models & Spend" },
+  seo: { section: "Operations", title: "SEO & Indexing" },
   videos: { section: "Operations", title: "Content Catalog" },
   users: { section: "Operations", title: "User Accounts" },
   transactions: { section: "Finance & Trust", title: "Transactions" },
@@ -146,6 +148,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [cookiesRefreshSignal, setCookiesRefreshSignal] = useState(0);
   const [aiOpsMeta, setAiOpsMeta] = useState(null);
   const [aiOpsRefreshSignal, setAiOpsRefreshSignal] = useState(0);
+  const [seoMeta, setSeoMeta] = useState(null);
+  const [seoRefreshSignal, setSeoRefreshSignal] = useState(0);
   const handleKycPendingCountChange = useCallback((nextCount) => {
     setStatsData((prev) => {
       if (!prev?.overview) return prev;
@@ -383,6 +387,8 @@ export default function AdminDashboard({ user, onLogout }) {
         setCookiesRefreshSignal((n) => n + 1);
       } else if (activeTab === "ai_ops") {
         setAiOpsRefreshSignal((n) => n + 1);
+      } else if (activeTab === "seo") {
+        setSeoRefreshSignal((n) => n + 1);
       }
     } catch (err) {
       setError(err.message);
@@ -1840,6 +1846,23 @@ export default function AdminDashboard({ user, onLogout }) {
                       : null
                   }
                 />
+                <SidebarBtn
+                  active={activeTab === "seo" && !searchQuery}
+                  onClick={() => handleTabSwitch("seo")}
+                  icon={<Globe size={15} />}
+                  label="SEO & Indexing"
+                  badge={
+                    seoMeta?.missing_seo_desc > 0
+                      ? `${seoMeta.missing_seo_desc} Miss`
+                      : null
+                  }
+                  badgeTone={seoMeta?.missing_seo_desc >= 150 ? "danger" : "warning"}
+                  count={
+                    seoMeta?.overall_seo_score != null
+                      ? `${seoMeta.overall_seo_score}%`
+                      : null
+                  }
+                />
                 <SidebarBtn active={activeTab === "videos" && !searchQuery} onClick={() => handleTabSwitch("videos")} icon={<Video size={15} />} label="Content Catalog" count={overview.total_videos} />
                 <SidebarBtn active={activeTab === "users" && !searchQuery} onClick={() => handleTabSwitch("users")} icon={<Users size={15} />} label="User Accounts" count={overview.total_users} />
               </div>
@@ -2143,7 +2166,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <>
               {/* 🟢 OVERVIEW TAB: EXECUTIVE INTELLIGENCE & INTERACTIVE CHARTS */}
               <div key={activeTab} className="admin-calm-tab-panel">
-              {activeTab !== "behavior" && activeTab !== "tasks" && activeTab !== "cookies" && activeTab !== "ai_ops" && (
+              {activeTab !== "behavior" && activeTab !== "tasks" && activeTab !== "cookies" && activeTab !== "ai_ops" && activeTab !== "seo" && (
                 <div style={{ marginBottom: "20px" }}>
                   <AdminAiAuditPanel
                     key={activeTab}
@@ -3380,6 +3403,14 @@ export default function AdminDashboard({ user, onLogout }) {
                 <AdminAiOpsTab
                   refreshSignal={aiOpsRefreshSignal}
                   onAiOpsMetaChange={setAiOpsMeta}
+                />
+              )}
+
+              {/* 🔎 DEDICATED SEO, INDEXING & ORGANIC GROWTH COMMAND CENTER */}
+              {activeTab === "seo" && (
+                <AdminSeoTab
+                  refreshSignal={seoRefreshSignal}
+                  onSeoMetaChange={setSeoMeta}
                 />
               )}
 
