@@ -4682,11 +4682,13 @@ router.get("/ai-ops/overview", authenticateToken, isAdmin, async (req, res) => {
         .catch(() => ({ rows: [{ total_all_time: 0, total_window: 0, domains_audited_window: 0 }] })),
       pool
         .query(
-          `SELECT id, scope, focus_area AS domain, time_window, model_used, headline, created_by_username, created_at,
-                  (analysis_json->>'health_score') AS health_score,
-                  (analysis_json->>'health_grade') AS health_grade
-           FROM admin_ai_reports
-           ORDER BY created_at DESC
+          `SELECT r.id, r.scope, r.focus_area AS domain, r.time_window, r.model_used, r.headline,
+                  au.username AS created_by_username, r.created_at,
+                  (r.analysis_json->>'health_score') AS health_score,
+                  (r.analysis_json->>'health_grade') AS health_grade
+           FROM admin_ai_reports r
+           LEFT JOIN app_users au ON au.id = r.created_by_admin_id
+           ORDER BY r.created_at DESC
            LIMIT 25`
         )
         .catch(() => ({ rows: [] })),
