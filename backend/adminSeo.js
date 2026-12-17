@@ -31,7 +31,7 @@ const VIDEO_SAFE_SQL = `
   )
 `;
 
-const OVERVIEW_CACHE_TTL_MS = 30_000;
+const OVERVIEW_CACHE_TTL_MS = 90_000;
 const overviewCache = new Map();
 const overviewInFlight = new Map();
 
@@ -117,34 +117,46 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
       topQueriesRes,
       zeroResultQueriesRes,
       trafficChannelsRes,
-      organicEnginesRes,
-      organicLandingsRes,
       overridesMap,
     ] = await Promise.all([
-      // 1. Video indexability & metadata coverage
+      // 1. Video indexability & metadata coverage (single CTE pass over safe public videos)
       pool.query(`
+        WITH base AS (
+          SELECT
+            v.message_id,
+            v.media_group_id,
+            LOWER(COALESCE(v.category, '')) AS cat,
+            COALESCE(v.status, 'ready') AS status,
+            v.seo_description,
+            v.duration,
+            v.caption,
+            v.search_phrase,
+            v.created_at,
+            (${VIDEO_SAFE_SQL}) AS is_safe
+          FROM videos v
+        )
         SELECT
           COUNT(*)::int AS total_videos,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium')::int AS public_videos,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium')::int AS public_videos,
           COUNT(DISTINCT CASE
-            WHEN ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' THEN
+            WHEN is_safe AND cat != 'premium' THEN
               CASE
-                WHEN v.media_group_id IS NOT NULL AND v.media_group_id != '' AND v.media_group_id != 'none'
-                THEN v.media_group_id
-                ELSE v.message_id
+                WHEN media_group_id IS NOT NULL AND media_group_id != '' AND media_group_id != 'none'
+                THEN media_group_id
+                ELSE message_id
               END
             ELSE NULL
           END)::int AS indexable_video_urls,
-          COUNT(*) FILTER (WHERE LOWER(COALESCE(v.category, '')) = 'premium')::int AS premium_noindex_videos,
-          COUNT(*) FILTER (WHERE COALESCE(v.status, 'ready') = 'corrupt')::int AS corrupt_videos,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND v.seo_description IS NOT NULL AND LENGTH(TRIM(v.seo_description)) >= 20)::int AS has_seo_desc,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20))::int AS missing_seo_desc,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND v.duration IS NOT NULL AND v.duration >= 1)::int AS has_duration,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND (v.duration IS NULL OR v.duration < 1))::int AS missing_duration,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND (v.caption IS NULL OR LENGTH(TRIM(v.caption)) < 12))::int AS thin_captions,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND v.search_phrase IS NOT NULL AND TRIM(v.search_phrase) != '')::int AS has_search_phrase,
-          COUNT(*) FILTER (WHERE ${VIDEO_SAFE_SQL} AND LOWER(COALESCE(v.category, '')) != 'premium' AND v.created_at >= NOW() - INTERVAL '7 days')::int AS new_indexable_7d
-        FROM videos v
+          COUNT(*) FILTER (WHERE cat = 'premium')::int AS premium_noindex_videos,
+          COUNT(*) FILTER (WHERE status = 'corrupt')::int AS corrupt_videos,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND seo_description IS NOT NULL AND LENGTH(TRIM(seo_description)) >= 20)::int AS has_seo_desc,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (seo_description IS NULL OR LENGTH(TRIM(seo_description)) < 20))::int AS missing_seo_desc,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND duration IS NOT NULL AND duration >= 1)::int AS has_duration,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (duration IS NULL OR duration < 1))::int AS missing_duration,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND (caption IS NULL OR LENGTH(TRIM(caption)) < 12))::int AS thin_captions,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND search_phrase IS NOT NULL AND TRIM(search_phrase) != '')::int AS has_search_phrase,
+          COUNT(*) FILTER (WHERE is_safe AND cat != 'premium' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_indexable_7d
+        FROM base
       `),
 
       // 2. Per-category SEO coverage
@@ -287,74 +299,76 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
         `)
         .catch(() => ({ rows: [] })),
 
-      // 10. Session traffic channels (uses idx_user_sessions_last_seen)
+      // 10-12. Single-pass session acquisition, search engines & top organic landing pages
       pool
         .query(`
           WITH recent_s AS (
-            SELECT referrer, entry_path, duration_seconds, page_views
+            SELECT LOWER(COALESCE(referrer, '')) AS ref_low,
+                   COALESCE(NULLIF(TRIM(entry_path), ''), '/') AS landing_path,
+                   COALESCE(duration_seconds, 0) AS dur,
+                   COALESCE(page_views, 1) AS pvs
             FROM user_sessions
             WHERE last_seen_at >= NOW() - INTERVAL '${win.interval}'
+          ),
+          classified AS (
+            SELECT
+              landing_path, dur, pvs,
+              CASE
+                WHEN ref_low LIKE '%google.%' THEN 'Google'
+                WHEN ref_low LIKE '%bing.%' THEN 'Bing'
+                WHEN ref_low LIKE '%yandex.%' THEN 'Yandex'
+                WHEN ref_low LIKE '%duckduckgo.%' THEN 'DuckDuckGo'
+                WHEN ref_low LIKE '%yahoo.%' THEN 'Yahoo'
+                WHEN ref_low LIKE '%ecosia.%' THEN 'Ecosia'
+                WHEN ref_low LIKE '%search.brave%' THEN 'Brave Search'
+                WHEN ref_low LIKE '%baidu.%' THEN 'Baidu'
+                ELSE NULL
+              END AS search_engine,
+              CASE
+                WHEN ref_low LIKE '%google.%' OR ref_low LIKE '%bing.%' OR ref_low LIKE '%yandex.%'
+                  OR ref_low LIKE '%duckduckgo.%' OR ref_low LIKE '%yahoo.%' OR ref_low LIKE '%ecosia.%'
+                  OR ref_low LIKE '%search.brave%' OR ref_low LIKE '%baidu.%' THEN 'Organic Search'
+                WHEN ref_low LIKE '%t.me%' OR ref_low LIKE '%telegram%' OR ref_low LIKE '%twitter.com%'
+                  OR ref_low LIKE '%x.com%' OR ref_low LIKE '%t.co/%' OR ref_low LIKE '%instagram.com%'
+                  OR ref_low LIKE '%tiktok.com%' OR ref_low LIKE '%facebook.com%' OR ref_low LIKE '%reddit.com%'
+                  OR ref_low LIKE '%whatsapp%' THEN 'Social'
+                WHEN TRIM(ref_low) = '' OR ref_low LIKE '%naijahomemade.com%' THEN 'Direct'
+                ELSE 'Referral'
+              END AS channel
+            FROM recent_s
           )
           SELECT
-            CASE
-              WHEN LOWER(COALESCE(referrer, '')) ~ '(google\\.|bing\\.|yandex\\.|duckduckgo\\.|yahoo\\.|ecosia\\.|baidu\\.|search\\.brave)' THEN 'Organic Search'
-              WHEN LOWER(COALESCE(referrer, '')) ~ '(t\\.me|telegram|twitter\\.com|x\\.com|t\\.co|instagram\\.com|tiktok\\.com|facebook\\.com|fb\\.com|reddit\\.com|whatsapp)' THEN 'Social'
-              WHEN TRIM(COALESCE(referrer, '')) = '' OR LOWER(referrer) LIKE '%naijahomemade.com%' THEN 'Direct'
-              ELSE 'Referral'
-            END AS channel,
-            COUNT(*)::int AS sessions,
-            ROUND(AVG(COALESCE(duration_seconds, 0))::numeric, 1) AS avg_duration_sec,
-            ROUND(AVG(COALESCE(page_views, 1))::numeric, 1) AS avg_pages
-          FROM recent_s
-          GROUP BY 1
-          ORDER BY sessions DESC
+            (SELECT COALESCE(json_agg(t ORDER BY t.sessions DESC), '[]'::json) FROM (
+              SELECT channel, COUNT(*)::int AS sessions,
+                     ROUND(AVG(dur)::numeric, 1) AS avg_duration_sec,
+                     ROUND(AVG(pvs)::numeric, 1) AS avg_pages
+              FROM classified GROUP BY channel
+            ) t) AS channels,
+            (SELECT COALESCE(json_agg(t ORDER BY t.sessions DESC), '[]'::json) FROM (
+              SELECT search_engine AS engine, COUNT(*)::int AS sessions,
+                     ROUND(AVG(dur)::numeric, 1) AS avg_duration_sec
+              FROM classified WHERE search_engine IS NOT NULL GROUP BY search_engine
+            ) t) AS engines,
+            (SELECT COALESCE(json_agg(t ORDER BY t.sessions DESC), '[]'::json) FROM (
+              SELECT landing_path, COUNT(*)::int AS sessions,
+                     ROUND(AVG(dur)::numeric, 1) AS avg_duration_sec,
+                     ROUND(AVG(pvs)::numeric, 1) AS avg_pages,
+                     ROUND((COUNT(*) FILTER (WHERE pvs <= 1)::numeric / NULLIF(COUNT(*), 0)) * 100, 1) AS bounce_rate_pct
+              FROM classified WHERE search_engine IS NOT NULL
+              GROUP BY landing_path
+              ORDER BY sessions DESC
+              LIMIT 20
+            ) t) AS top_landings
         `)
-        .catch(() => ({ rows: [] })),
-
-      // 11. Breakdown by search engine
-      pool
-        .query(`
-          SELECT
-            CASE
-              WHEN LOWER(referrer) LIKE '%google.%' THEN 'Google'
-              WHEN LOWER(referrer) LIKE '%bing.%' THEN 'Bing'
-              WHEN LOWER(referrer) LIKE '%yandex.%' THEN 'Yandex'
-              WHEN LOWER(referrer) LIKE '%duckduckgo.%' THEN 'DuckDuckGo'
-              WHEN LOWER(referrer) LIKE '%yahoo.%' THEN 'Yahoo'
-              WHEN LOWER(referrer) LIKE '%ecosia.%' THEN 'Ecosia'
-              WHEN LOWER(referrer) LIKE '%brave%' THEN 'Brave Search'
-              ELSE 'Other Search'
-            END AS engine,
-            COUNT(*)::int AS sessions,
-            ROUND(AVG(COALESCE(duration_seconds, 0))::numeric, 1) AS avg_duration_sec
-          FROM user_sessions
-          WHERE last_seen_at >= NOW() - INTERVAL '${win.interval}'
-            AND LOWER(COALESCE(referrer, '')) ~ '(google\\.|bing\\.|yandex\\.|duckduckgo\\.|yahoo\\.|ecosia\\.|baidu\\.|search\\.brave)'
-          GROUP BY 1
-          ORDER BY sessions DESC
-        `)
-        .catch(() => ({ rows: [] })),
-
-      // 12. Top organic search landing pages
-      pool
-        .query(`
-          SELECT
-            COALESCE(NULLIF(TRIM(entry_path), ''), '/') AS landing_path,
-            COUNT(*)::int AS sessions,
-            ROUND(AVG(COALESCE(duration_seconds, 0))::numeric, 1) AS avg_duration_sec,
-            ROUND(AVG(COALESCE(page_views, 1))::numeric, 1) AS avg_pages,
-            ROUND((COUNT(*) FILTER (WHERE COALESCE(page_views, 1) <= 1)::numeric / NULLIF(COUNT(*), 0)) * 100, 1) AS bounce_rate_pct
-          FROM user_sessions
-          WHERE last_seen_at >= NOW() - INTERVAL '${win.interval}'
-            AND LOWER(COALESCE(referrer, '')) ~ '(google\\.|bing\\.|yandex\\.|duckduckgo\\.|yahoo\\.|ecosia\\.|baidu\\.|search\\.brave)'
-          GROUP BY 1
-          ORDER BY sessions DESC
-          LIMIT 20
-        `)
-        .catch(() => ({ rows: [] })),
+        .catch(() => ({ rows: [{ channels: [], engines: [], top_landings: [] }] })),
 
       loadSeoMetaOverrides(force),
     ]);
+
+    const sessionBundle = trafficChannelsRes.rows?.[0] || {};
+    const channelRows = Array.isArray(sessionBundle.channels) ? sessionBundle.channels : [];
+    const engineRows = Array.isArray(sessionBundle.engines) ? sessionBundle.engines : [];
+    const landingRows = Array.isArray(sessionBundle.top_landings) ? sessionBundle.top_landings : [];
 
     const vs = videoStatsRes.rows[0] || {};
     const cs = creatorStatsRes.rows[0] || {};
@@ -396,8 +410,8 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
       });
     }
 
-    const totalSessions = (trafficChannelsRes.rows || []).reduce((acc, r) => acc + Number(r.sessions || 0), 0);
-    const organicRow = (trafficChannelsRes.rows || []).find((r) => r.channel === "Organic Search");
+    const totalSessions = channelRows.reduce((acc, r) => acc + Number(r.sessions || 0), 0);
+    const organicRow = channelRows.find((r) => r.channel === "Organic Search");
     const organicSessions = Number(organicRow?.sessions || 0);
     const organicSharePct = pct(organicSessions, totalSessions);
 
@@ -554,20 +568,20 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
         thin_caption_videos: thinCaptionVideosRes.rows || [],
       },
       organic: {
-        channels: (trafficChannelsRes.rows || []).map((r) => ({
+        channels: channelRows.map((r) => ({
           channel: r.channel,
           sessions: Number(r.sessions || 0),
           share_pct: pct(r.sessions, totalSessions),
           avg_duration_sec: Number(r.avg_duration_sec || 0),
           avg_pages: Number(r.avg_pages || 0),
         })),
-        engines: (organicEnginesRes.rows || []).map((r) => ({
+        engines: engineRows.map((r) => ({
           engine: r.engine,
           sessions: Number(r.sessions || 0),
           share_pct: pct(r.sessions, organicSessions),
           avg_duration_sec: Number(r.avg_duration_sec || 0),
         })),
-        top_landings: (organicLandingsRes.rows || []).map((r) => ({
+        top_landings: landingRows.map((r) => ({
           landing_path: r.landing_path,
           sessions: Number(r.sessions || 0),
           avg_duration_sec: Number(r.avg_duration_sec || 0),
