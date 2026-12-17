@@ -41,7 +41,8 @@ export function showConfirm({
   message = "",
   confirmText = "Confirm",
   cancelText = "Cancel",
-  destructive = false
+  destructive = false,
+  danger = false
 } = {}) {
   if (typeof window === "undefined") {
     return Promise.resolve(false);
@@ -54,7 +55,7 @@ export function showConfirm({
           message,
           confirmText,
           cancelText,
-          destructive,
+          destructive: Boolean(destructive || danger),
           resolve
         }
       })

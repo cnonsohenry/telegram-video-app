@@ -139,7 +139,7 @@ export default function ConfirmDialogModal() {
               color: "#f4f4f5",
               lineHeight: 1.25
             }}>
-              {dialog.title || "Confirm"}
+              {activeDialog.title || "Confirm"}
             </h3>
           </div>
 
@@ -167,7 +167,7 @@ export default function ConfirmDialogModal() {
           )}
         </div>
 
-        {dialog.message && (
+        {activeDialog.message && (
           <p
             style={{
               margin: "12px 0 0 0",
@@ -177,7 +177,7 @@ export default function ConfirmDialogModal() {
               fontWeight: "400"
             }}
           >
-            {dialog.message}
+            {activeDialog.message}
           </p>
         )}
 
@@ -185,7 +185,7 @@ export default function ConfirmDialogModal() {
           <button
             type="button"
             onClick={() => {
-              const resolver = dialog?.resolve;
+              const resolver = activeDialog?.resolve;
               setDialog(null);
               if (!resolvedRef.current && typeof resolver === "function") {
                 resolvedRef.current = true;
@@ -205,7 +205,7 @@ export default function ConfirmDialogModal() {
               touchAction: "manipulation"
             }}
           >
-            {dialog.confirmText || "Confirm"}
+            {activeDialog.confirmText || "Confirm"}
           </button>
 
           <button
@@ -224,7 +224,7 @@ export default function ConfirmDialogModal() {
               touchAction: "manipulation"
             }}
           >
-            {dialog.cancelText || "Cancel"}
+            {activeDialog.cancelText || "Cancel"}
           </button>
         </div>
 
