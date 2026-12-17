@@ -17,8 +17,9 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showToast, showConfirm } from "../utils/toast";
+import { showToast } from "../utils/toast";
 import { CF, cfStyles, cfBadgeStyle, CfStatusPill, cfSegmentBtnStyle } from "./adminTheme";
+import AdminActionReviewModal from "./AdminActionReviewModal";
 
 const WINDOW_OPTIONS = [
   { days: 7, label: "7d" },
@@ -54,6 +55,7 @@ export default function AdminCreatorMonetizationPanel({ onSelectCreatorFilter, o
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(true);
   const [remediatingAction, setRemediatingAction] = useState(null);
+  const [remediationReview, setRemediationReview] = useState(null);
   const [copied, setCopied] = useState(false);
 
   const fetchReconciliation = useCallback(async (targetDays = days) => {
@@ -81,20 +83,21 @@ export default function AdminCreatorMonetizationPanel({ onSelectCreatorFilter, o
     fetchReconciliation(days);
   }, [days, fetchReconciliation]);
 
-  const handleRunRemediation = async (actions, title, message) => {
-    const confirmed = await showConfirm({
-      title,
-      message,
-      confirmText: "Apply Remediation",
-      cancelText: "Cancel",
-      tone: "danger",
-    });
-    if (!confirmed) return;
+  const handleRunRemediation = (actions, title, message) => {
+    setRemediationReview({ actions, title, message });
+  };
+
+  const executeRemediation = async (selectedActions) => {
+    const actions =
+      Array.isArray(selectedActions) && selectedActions.length > 0
+        ? selectedActions
+        : remediationReview?.actions || [];
+    if (!actions.length) return;
 
     const actionKey = actions.join(",");
     setRemediatingAction(actionKey);
     try {
-      const token = localStorage.getItem("token");
+      const token = localStorage.getItem("auth_token") || localStorage.getItem("token");
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/creators/reconcile-monetization`, {
         method: "POST",
         headers: {
@@ -114,6 +117,7 @@ export default function AdminCreatorMonetizationPanel({ onSelectCreatorFilter, o
       if (r.demoted_vip_videos > 0) parts.push(`${r.demoted_vip_videos} unverified VIP clips moved to community`);
       if (r.expired_subscriptions > 0) parts.push(`${r.expired_subscriptions} stale subs marked expired`);
       showToast(parts.length ? `Reconciled: ${parts.join(" · ")}` : "No matching gaps to remediate.", "success");
+      setRemediationReview(null);
       if (onAfterRemediation) onAfterRemediation();
     } catch (err) {
       showToast(err.message || "Remediation failed", "error");
@@ -608,6 +612,37 @@ export default function AdminCreatorMonetizationPanel({ onSelectCreatorFilter, o
             </div>
           )}
         </div>
+      )}
+
+      {remediationReview && (
+        <AdminActionReviewModal
+          title={remediationReview.title || "Review Monetization Remediation"}
+          subtitle="Select exactly which compliance fixes to execute. Prior subscription prices are logged in Creator CRM notes for auditability."
+          tone="danger"
+          impactSummary={remediationReview.message}
+          selectable={remediationReview.actions.length > 1}
+          metrics={[
+            { label: "Unverified Paid", value: String(el.ineligible_monetized_total || 0), tone: el.ineligible_monetized_total > 0 ? "danger" : "success" },
+            { label: "Empty Paywalls", value: String(ct.empty_paywall_0_vip || 0), tone: ct.empty_paywall_0_vip > 0 ? "warning" : "neutral" },
+            { label: "Active Gaps", value: String(gaps.length) },
+          ]}
+          items={remediationReview.actions.map((act) => {
+            const matchedGap = gaps.find((g) => g.remediation_action === act);
+            return {
+              id: act,
+              title: ACTION_LABELS[act] || act,
+              subtitle: matchedGap ? matchedGap.title : act,
+              detail: matchedGap?.detail || "Managed creators and verified 18+ KYC creators are never modified.",
+              badge: matchedGap?.severity || "SAFE",
+              badgeTone: SEVERITY_TONE[matchedGap?.severity] || "warning",
+              checked: true,
+            };
+          })}
+          confirmLabel="Apply Selected Fixes"
+          busy={Boolean(remediatingAction)}
+          onClose={() => setRemediationReview(null)}
+          onConfirm={executeRemediation}
+        />
       )}
     </div>
   );

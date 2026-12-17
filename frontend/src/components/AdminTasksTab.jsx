@@ -42,6 +42,7 @@ import {
   cfStyles,
 } from "./adminTheme";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
+import AdminActionReviewModal from "./AdminActionReviewModal";
 
 const GROUP_OPTIONS = [
   { id: "all", label: "All Groups" },
@@ -174,6 +175,7 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
   const [selectedTaskName, setSelectedTaskName] = useState(null);
   const [logModalTask, setLogModalTask] = useState(null); // string | "__ALL__" | null
   const [xCookieModalFile, setXCookieModalFile] = useState(null); // string | null
+  const [showRestartReview, setShowRestartReview] = useState(false);
 
   // Logs View State
   const [logsList, setLogsList] = useState([]);
@@ -383,14 +385,11 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
     }
   };
 
-  const handleRestartService = async () => {
-    const ok = await showConfirm({
-      title: "Restart telegram-forwarder service?",
-      message: "This gracefully restarts all 400+ task loops inside telegram-forwarder.service (~3-5s interruption). Active downloads mid-step will retry cleanly.",
-      confirmText: "Restart Service",
-      destructive: true,
-    });
-    if (!ok) return;
+  const handleRestartService = () => {
+    setShowRestartReview(true);
+  };
+
+  const executeRestartService = async () => {
     setRestartingService(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/engine-tasks/service/restart`, {
@@ -401,6 +400,7 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || "Restart failed");
       showToast("telegram-forwarder.service restarted", "success");
+      setShowRestartReview(false);
       setTimeout(() => fetchOverview(true), 1800);
     } catch (err) {
       showToast(err.message || "Service restart failed", "error");
@@ -1433,6 +1433,36 @@ export default function AdminTasksTab({ onOverviewMetaChange, refreshSignal = 0 
           initialFile={xCookieModalFile}
           onClose={() => setXCookieModalFile(null)}
           onSaved={() => fetchOverview(false)}
+        />
+      )}
+
+      {showRestartReview && (
+        <AdminActionReviewModal
+          title="Review & Restart telegram-forwarder.service"
+          subtitle={`Daemon status: ${data?.service?.active_state || "active"} • PID ${data?.service?.main_pid || "—"} • ${data?.summary?.total_tasks || 0} managed task loops`}
+          tone="danger"
+          impactSummary="Gracefully restarts telegram-forwarder.service (~3–5s interruption). All paused overrides, daily post caps, and tracker pointers in state.db are preserved. Active downloads mid-step retry cleanly."
+          metrics={[
+            { label: "Total Tasks", value: String(data?.summary?.total_tasks || 0) },
+            { label: "Running Now", value: String((data?.tasks || []).filter((t) => t.status === "running").length), tone: "info" },
+            { label: "Errored", value: String(data?.summary?.error_count || 0), tone: (data?.summary?.error_count || 0) > 0 ? "danger" : "success" },
+            { label: "Paused", value: String(data?.summary?.paused_count || 0), tone: "warning" },
+          ]}
+          items={(data?.tasks || [])
+            .filter((t) => t.status === "running" || t.status === "error")
+            .slice(0, 60)
+            .map((t) => ({
+              id: t.task_name,
+              title: t.task_name,
+              subtitle: `${t.group || "task"} • ${t.runs_24h || 0} runs/24h • every ${t.delay_seconds || 0}s`,
+              detail: t.last_error_message || t.last_message || undefined,
+              badge: t.status,
+              badgeTone: t.status === "error" ? "danger" : "info",
+            }))}
+          confirmLabel="Restart Engine Service"
+          busy={restartingService}
+          onClose={() => setShowRestartReview(false)}
+          onConfirm={executeRestartService}
         />
       )}
     </div>

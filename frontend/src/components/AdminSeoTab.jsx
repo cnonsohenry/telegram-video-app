@@ -3,16 +3,20 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   Bot,
   CheckCircle2,
+  CheckSquare,
   Copy,
   Edit3,
   ExternalLink,
+  Eye,
   FileCode2,
   FileText,
   Globe,
   Layers,
   Loader2,
+  Play,
   Radar,
   RefreshCw,
   RotateCcw,
@@ -21,6 +25,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   TrendingUp,
   Wand2,
@@ -28,7 +33,7 @@ import {
   Zap,
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showConfirm, showToast } from "../utils/toast";
+import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 import {
   CF,
@@ -38,6 +43,7 @@ import {
   cfStyles,
 } from "./adminTheme";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
+import AdminActionReviewModal from "./AdminActionReviewModal";
 
 function getAuthHeaders(withJson = false) {
   const token = localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
@@ -266,15 +272,575 @@ function PageMetaEditModal({ page, publicOrigin, onClose, onSaved }) {
 }
 
 /* ============================================================
-   Portaled Modal: Edit Single Video SEO Fields
+   Portaled Modal: Instant Video Preview Inside Admin Dashboard
    ============================================================ */
-function VideoSeoEditModal({ video, onClose, onSaved }) {
+function VideoQuickPreviewModal({ video, publicOrigin, onClose, onEditSeo }) {
+  useScrollLock(true);
+  const embedUrl = `${APP_CONFIG.apiUrl}/embed/${encodeURIComponent(video.message_id)}`;
+  const watchUrl = `${publicOrigin}/v/${encodeURIComponent(video.message_id)}`;
+
+  return createPortal(
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 100040,
+        background: "rgba(0,0,0,0.8)",
+        backdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "700px",
+          maxHeight: "92vh",
+          display: "flex",
+          flexDirection: "column",
+          background: CF.surface,
+          border: `1px solid ${CF.borderStrong}`,
+          borderRadius: "14px",
+          overflow: "hidden",
+          boxShadow: "0 24px 70px rgba(0,0,0,0.72)",
+        }}
+      >
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${CF.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: "14.5px", fontWeight: 700, color: CF.text }}>
+              Video Preview — /v/{video.message_id}
+            </div>
+            <div style={{ fontSize: "11.5px", color: CF.textMuted, fontFamily: CF.mono, marginTop: "2px" }}>
+              {video.uploader_username ? `@${video.uploader_username}` : "unknown"} • {video.category} •{" "}
+              {Number(video.views || 0).toLocaleString()} views • {video.duration ? `${Math.round(video.duration)}s` : "no duration"}
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <a
+              href={watchUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{ ...cfStyles.btnGhost, padding: "5px 9px", fontSize: "11.5px", textDecoration: "none" }}
+            >
+              <ExternalLink size={12} /> Watch Page
+            </a>
+            <button type="button" onClick={onClose} style={{ ...cfStyles.btnGhost, width: "32px", height: "32px", padding: 0, justifyContent: "center" }}>
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div style={{ background: "#000", position: "relative", width: "100%", aspectRatio: "16 / 9", maxHeight: "380px" }}>
+          <iframe
+            src={embedUrl}
+            title={`Preview ${video.message_id}`}
+            style={{ width: "100%", height: "100%", border: "none", display: "block" }}
+            allow="autoplay; fullscreen"
+          />
+        </div>
+
+        <div style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" }}>
+          <div>
+            <div style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", fontWeight: 600 }}>Current Caption</div>
+            <div style={{ fontSize: "13px", color: CF.text, marginTop: "2px" }}>
+              {video.caption || <em style={{ color: CF.warning }}>Empty caption</em>}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: "11px", color: CF.textMuted, textTransform: "uppercase", fontWeight: 600 }}>Current SEO Description</div>
+            <div style={{ fontSize: "12.5px", color: video.seo_description ? CF.textSecondary : CF.danger, marginTop: "2px", lineHeight: 1.45 }}>
+              {video.seo_description || "Missing seo_description"}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ padding: "10px 18px", borderTop: `1px solid ${CF.border}`, background: CF.surfaceAlt, display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+          {onEditSeo && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEditSeo(video);
+              }}
+              style={cfStyles.btnPrimary}
+            >
+              <Edit3 size={13} /> Edit / AI Draft SEO
+            </button>
+          )}
+          <button type="button" onClick={onClose} style={cfStyles.btnSecondary}>Close</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/* ============================================================
+   Portaled 2-Stage Studio: Inspect Videos -> Draft AI SEO -> Approve
+   ============================================================ */
+function BatchSeoEnrichModal({ candidates = [], publicOrigin, onClose, onSaved, onPreviewVideo }) {
+  useScrollLock(true);
+  const [stage, setStage] = useState("select"); // select | review
+  const [search, setSearch] = useState("");
+  const [catFilter, setCatFilter] = useState("all");
+  const [selectedIds, setSelectedIds] = useState(() =>
+    candidates.slice(0, 10).map((v) => v.message_id)
+  );
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [drafts, setDrafts] = useState([]); // [{ ...item, approved, editedDesc }]
+
+  const categories = useMemo(() => {
+    const s = new Set(candidates.map((v) => v.category).filter(Boolean));
+    return ["all", ...Array.from(s)];
+  }, [candidates]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return candidates.filter((v) => {
+      if (catFilter !== "all" && v.category !== catFilter) return false;
+      if (!q) return true;
+      return (
+        String(v.message_id || "").toLowerCase().includes(q) ||
+        String(v.caption || "").toLowerCase().includes(q) ||
+        String(v.uploader_username || "").toLowerCase().includes(q) ||
+        String(v.category || "").toLowerCase().includes(q)
+      );
+    });
+  }, [candidates, catFilter, search]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const toggleId = (id) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 25) {
+        showToast("Select up to 25 videos per batch for fast review.", "info");
+        return prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const quickSelectTop = (n) => {
+    setSelectedIds(filteredCandidates.slice(0, n).map((v) => v.message_id));
+  };
+
+  const handleGenerateDrafts = async () => {
+    if (!selectedIds.length) {
+      showToast("Select at least one video first.", "error");
+      return;
+    }
+    setGenerating(true);
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/batch-enrich`, {
+        method: "POST",
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ message_ids: selectedIds, dry_run: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to generate AI SEO drafts");
+      const items = (json.items || []).map((it) => ({
+        ...it,
+        approved: Boolean(it.ok && it.proposed_seo_description),
+        editedDesc: it.proposed_seo_description || "",
+      }));
+      setDrafts(items);
+      setStage("review");
+      showToast(
+        `Generated ${json.enriched}/${json.attempted} AI draft previews — review before saving.`,
+        json.enriched > 0 ? "success" : "warning"
+      );
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const approvedDrafts = useMemo(
+    () => drafts.filter((d) => d.approved && String(d.editedDesc || "").trim().length >= 10),
+    [drafts]
+  );
+
+  const handleSaveApproved = async () => {
+    if (!approvedDrafts.length) {
+      showToast("Approve at least one valid draft to save.", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/batch-save`, {
+        method: "POST",
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          items: approvedDrafts.map((d) => ({
+            message_id: d.message_id,
+            seo_description: d.editedDesc.trim(),
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to save approved SEO descriptions");
+      showToast(`Saved ${json.saved} approved SEO description(s) live!`, "success");
+      onSaved();
+      onClose();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 100010,
+        background: "rgba(0,0,0,0.75)",
+        backdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !generating && !saving) onClose();
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "880px",
+          maxHeight: "92vh",
+          display: "flex",
+          flexDirection: "column",
+          background: CF.surface,
+          border: `1px solid ${CF.borderStrong}`,
+          borderRadius: "14px",
+          overflow: "hidden",
+          boxShadow: "0 24px 70px rgba(0,0,0,0.7)",
+        }}
+      >
+        {/* Header */}
+        <div style={{ padding: "15px 20px", borderBottom: `1px solid ${CF.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <Wand2 size={16} color={CF.accent} />
+              <span style={{ fontSize: "15.5px", fontWeight: 700, color: CF.text }}>
+                Batch AI SEO Enrich Studio
+              </span>
+              <CfStatusPill
+                tone={stage === "select" ? "info" : "warning"}
+                label={stage === "select" ? "Step 1 of 2: Inspect & Select Videos" : "Step 2 of 2: Review, Edit & Approve Drafts"}
+              />
+            </div>
+            <div style={{ fontSize: "12px", color: CF.textMuted, marginTop: "3px" }}>
+              {stage === "select"
+                ? "Watch or inspect any video below, pick exact clips, then generate draft previews without modifying the database."
+                : "Review and edit every AI-generated SEO description below. Nothing is saved until you click Approve & Save."}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={generating || saving}
+            style={{ ...cfStyles.btnGhost, width: "34px", height: "34px", padding: 0, justifyContent: "center" }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Body */}
+        {stage === "select" ? (
+          <div style={{ padding: "14px 20px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "12px" }}>
+            {/* Filter & Quick Select Controls */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" onClick={() => quickSelectTop(5)} style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}>Top 5</button>
+                <button type="button" onClick={() => quickSelectTop(10)} style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}>Top 10</button>
+                <button type="button" onClick={() => quickSelectTop(15)} style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}>Top 15</button>
+                <button type="button" onClick={() => setSelectedIds([])} style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}>Clear</button>
+                <select
+                  value={catFilter}
+                  onChange={(e) => setCatFilter(e.target.value)}
+                  style={{ ...cfStyles.input, padding: "4px 8px", fontSize: "11.5px" }}
+                >
+                  {categories.map((c) => (
+                    <option key={c} value={c}>{c === "all" ? "All Categories" : c}</option>
+                  ))}
+                </select>
+              </div>
+              <div style={{ position: "relative", minWidth: "210px", flex: "0 1 260px" }}>
+                <Search size={13} color={CF.textMuted} style={{ position: "absolute", left: "9px", top: "50%", transform: "translateY(-50%)" }} />
+                <input
+                  type="text"
+                  placeholder="Search video ID, @creator, caption..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  style={{ ...cfStyles.input, width: "100%", padding: "5px 8px 5px 28px", fontSize: "12px" }}
+                />
+              </div>
+            </div>
+
+            {/* Candidate Video Cards with Thumbnails & Play Preview */}
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              {filteredCandidates.map((v) => {
+                const isSel = selectedSet.has(v.message_id);
+                const thumbUrl = `${APP_CONFIG.apiUrl}${v.thumbnail_url || `/og-thumb/${encodeURIComponent(v.message_id)}.jpg`}`;
+                return (
+                  <div
+                    key={v.message_id}
+                    onClick={() => toggleId(v.message_id)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "12px",
+                      padding: "10px 12px",
+                      borderRadius: "10px",
+                      background: isSel ? CF.surfaceAlt : "rgba(255,255,255,0.015)",
+                      border: `1px solid ${isSel ? CF.accentBorder : CF.border}`,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ color: isSel ? CF.accent : CF.textDim, flexShrink: 0 }}>
+                      {isSel ? <CheckSquare size={16} /> : <Square size={16} />}
+                    </div>
+
+                    {/* Thumbnail + Play Trigger */}
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPreviewVideo?.(v);
+                      }}
+                      style={{
+                        position: "relative",
+                        width: "84px",
+                        height: "54px",
+                        borderRadius: "8px",
+                        overflow: "hidden",
+                        background: "#09090b",
+                        flexShrink: 0,
+                        border: `1px solid ${CF.border}`,
+                      }}
+                      title="Click to watch video preview"
+                    >
+                      <img
+                        src={thumbUrl}
+                        alt=""
+                        loading="lazy"
+                        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                      />
+                      <div
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          background: "rgba(0,0,0,0.35)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Play size={16} color="#fff" fill="#fff" />
+                      </div>
+                    </div>
+
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                        <span style={{ fontFamily: CF.mono, fontSize: "12px", fontWeight: 700, color: CF.text }}>
+                          /v/{v.message_id}
+                        </span>
+                        <span style={cfBadgeStyle("neutral")}>{v.category}</span>
+                        <span style={{ fontSize: "11.5px", color: CF.textMuted, fontFamily: CF.mono }}>
+                          {Number(v.views || 0).toLocaleString()} views
+                        </span>
+                        {v.uploader_username && (
+                          <span style={{ fontSize: "11.5px", color: CF.accent }}>@{v.uploader_username}</span>
+                        )}
+                        <span style={{ fontSize: "11px", color: CF.textDim }}>
+                          {v.duration ? `${Math.round(v.duration)}s` : "no dur"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12.5px", color: CF.textSecondary, marginTop: "3px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {v.caption || <em style={{ color: CF.warning }}>Empty caption</em>}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPreviewVideo?.(v);
+                      }}
+                      style={{ ...cfStyles.btnGhost, padding: "5px 8px", fontSize: "11.5px", flexShrink: 0 }}
+                    >
+                      <Eye size={12} /> Watch
+                    </button>
+                  </div>
+                );
+              })}
+              {filteredCandidates.length === 0 && (
+                <div style={{ padding: "24px", textAlign: "center", color: CF.textMuted, fontSize: "12.5px" }}>
+                  No missing-SEO videos match your current filter.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Stage 2: Review & Edit Drafts */
+          <div style={{ padding: "14px 20px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "12px" }}>
+            {drafts.map((d, idx) => {
+              const thumbUrl = `${APP_CONFIG.apiUrl}${d.thumbnail_url || `/og-thumb/${encodeURIComponent(d.message_id)}.jpg`}`;
+              return (
+                <div
+                  key={d.message_id}
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: "10px",
+                    background: d.approved ? CF.surfaceAlt : "rgba(255,255,255,0.015)",
+                    border: `1px solid ${!d.ok ? CF.dangerBorder : d.approved ? CF.successBorder : CF.border}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                    opacity: d.approved || !d.ok ? 1 : 0.6,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, approved: !item.approved } : item))
+                          )
+                        }
+                        disabled={!d.ok}
+                        style={{ background: "none", border: "none", padding: 0, cursor: d.ok ? "pointer" : "not-allowed", color: d.approved ? CF.success : CF.textDim }}
+                      >
+                        {d.approved ? <CheckSquare size={17} /> : <Square size={17} />}
+                      </button>
+
+                      <div
+                        onClick={() => onPreviewVideo?.(d)}
+                        style={{ position: "relative", width: "68px", height: "44px", borderRadius: "7px", overflow: "hidden", cursor: "pointer", flexShrink: 0, background: "#000" }}
+                        title="Click to watch video"
+                      >
+                        <img src={thumbUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.3)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          <Play size={14} color="#fff" fill="#fff" />
+                        </div>
+                      </div>
+
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span style={{ fontFamily: CF.mono, fontWeight: 700, fontSize: "12px", color: CF.text }}>/v/{d.message_id}</span>
+                          <span style={cfBadgeStyle("neutral")}>{d.category}</span>
+                          <span style={{ fontSize: "11px", color: CF.textMuted }}>{Number(d.views || 0).toLocaleString()} views</span>
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: CF.textMuted, marginTop: "2px" }}>
+                          Caption: {d.caption || <em>(empty)</em>}
+                        </div>
+                      </div>
+                    </div>
+
+                    <CfStatusPill
+                      tone={!d.ok ? "danger" : d.approved ? "success" : "neutral"}
+                      label={!d.ok ? "AI Skipped" : d.approved ? "Approved to Save" : "Excluded"}
+                    />
+                  </div>
+
+                  {d.ok ? (
+                    <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px", fontSize: "11px", color: CF.textMuted }}>
+                        <span>Proposed SEO Description (editable)</span>
+                        <span style={{ fontFamily: CF.mono }}>{d.editedDesc.length} chars</span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={d.editedDesc}
+                        onChange={(e) =>
+                          setDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, editedDesc: e.target.value } : item))
+                          )
+                        }
+                        style={{ ...cfStyles.input, width: "100%", fontSize: "12.5px", lineHeight: 1.45 }}
+                      />
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "12px", color: CF.danger }}>
+                      {d.error || "AI returned empty/refused draft — skipped."}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Footer */}
+        <div style={{ padding: "12px 20px", borderTop: `1px solid ${CF.border}`, background: CF.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+          <div>
+            {stage === "review" ? (
+              <button type="button" onClick={() => setStage("select")} disabled={saving} style={cfStyles.btnGhost}>
+                <ArrowLeft size={13} /> Back to Video Picker
+              </button>
+            ) : (
+              <span style={{ fontSize: "12px", color: CF.textMuted }}>
+                <strong style={{ color: CF.text }}>{selectedIds.length}</strong> of {candidates.length} candidate videos selected (max 25)
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button type="button" onClick={onClose} disabled={generating || saving} style={cfStyles.btnSecondary}>
+              Cancel
+            </button>
+            {stage === "select" ? (
+              <button
+                type="button"
+                onClick={handleGenerateDrafts}
+                disabled={generating || selectedIds.length === 0}
+                style={{ ...cfStyles.btnPrimary, opacity: selectedIds.length === 0 ? 0.5 : 1 }}
+              >
+                {generating ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Wand2 size={14} />}
+                {generating ? "Generating Draft Previews..." : `Generate Draft Previews (${selectedIds.length})`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSaveApproved}
+                disabled={saving || approvedDrafts.length === 0}
+                style={{ ...cfStyles.btnPrimary, opacity: approvedDrafts.length === 0 ? 0.5 : 1 }}
+              >
+                {saving ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Save size={14} />}
+                Approve &amp; Save ({approvedDrafts.length})
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/* ============================================================
+   Portaled Modal: Edit Single Video SEO Fields (with Video Preview + Dry-Run AI Draft)
+   ============================================================ */
+function VideoSeoEditModal({ video, onClose, onSaved, onPreviewVideo }) {
   useScrollLock(true);
   const [caption, setCaption] = useState(video.caption || "");
   const [seoDesc, setSeoDesc] = useState(video.seo_description || "");
   const [searchPhrase, setSearchPhrase] = useState(video.search_phrase || "");
   const [saving, setSaving] = useState(false);
   const [expanding, setExpanding] = useState(false);
+
+  const thumbUrl = `${APP_CONFIG.apiUrl}${video.thumbnail_url || `/og-thumb/${encodeURIComponent(video.message_id)}.jpg`}`;
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -302,21 +868,20 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
     }
   };
 
-  const handleAiExpand = async () => {
+  const handleAiExpandDraft = async () => {
     setExpanding(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/video/ai-expand`, {
         method: "POST",
         headers: getAuthHeaders(true),
-        body: JSON.stringify({ message_id: video.message_id }),
+        body: JSON.stringify({ message_id: video.message_id, dry_run: true }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "AI expand failed");
-      if (json.video?.seo_description) {
-        setSeoDesc(json.video.seo_description);
+      if (json.proposed_seo_description) {
+        setSeoDesc(json.proposed_seo_description);
       }
-      showToast("Generated & saved AI SEO description", "success");
-      onSaved();
+      showToast("AI draft generated — review or edit below, then click Save.", "info");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -329,7 +894,7 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 99999,
+        zIndex: 100020,
         background: "rgba(0,0,0,0.72)",
         backdropFilter: "blur(6px)",
         display: "flex",
@@ -345,7 +910,7 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
         onSubmit={handleSave}
         style={{
           width: "100%",
-          maxWidth: "640px",
+          maxWidth: "660px",
           background: CF.surface,
           border: `1px solid ${CF.borderStrong}`,
           borderRadius: "14px",
@@ -353,11 +918,23 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
           boxShadow: "0 24px 70px rgba(0,0,0,0.65)",
         }}
       >
-        <div style={{ padding: "15px 18px", borderBottom: `1px solid ${CF.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div>
-            <div style={{ fontSize: "14.5px", fontWeight: 700, color: CF.text }}>Edit Video SEO Metadata</div>
-            <div style={{ fontSize: "11.5px", color: CF.textMuted, fontFamily: CF.mono }}>
-              /v/{video.message_id} • {video.category} • {Number(video.views || 0).toLocaleString()} views
+        <div style={{ padding: "15px 18px", borderBottom: `1px solid ${CF.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", minWidth: 0 }}>
+            <div
+              onClick={() => onPreviewVideo?.(video)}
+              style={{ position: "relative", width: "74px", height: "48px", borderRadius: "8px", overflow: "hidden", cursor: "pointer", flexShrink: 0, background: "#000", border: `1px solid ${CF.border}` }}
+              title="Click to watch video"
+            >
+              <img src={thumbUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+              <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.35)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <Play size={15} color="#fff" fill="#fff" />
+              </div>
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: "14.5px", fontWeight: 700, color: CF.text }}>Edit Video SEO Metadata</div>
+              <div style={{ fontSize: "11.5px", color: CF.textMuted, fontFamily: CF.mono }}>
+                /v/{video.message_id} • {video.category} • {Number(video.views || 0).toLocaleString()} views
+              </div>
             </div>
           </div>
           <button type="button" onClick={onClose} style={{ ...cfStyles.btnGhost, width: "32px", height: "32px", padding: 0, justifyContent: "center" }}>
@@ -380,12 +957,12 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
               </label>
               <button
                 type="button"
-                onClick={handleAiExpand}
+                onClick={handleAiExpandDraft}
                 disabled={expanding}
                 style={{ ...cfStyles.btnSecondary, padding: "4px 9px", fontSize: "11.5px" }}
               >
                 {expanding ? <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> : <Wand2 size={12} />}
-                AI Expand Now
+                Generate AI Draft
               </button>
             </div>
             <textarea rows={4} value={seoDesc} onChange={(e) => setSeoDesc(e.target.value)} style={{ ...cfStyles.input, width: "100%" }} />
@@ -405,12 +982,17 @@ function VideoSeoEditModal({ video, onClose, onSaved }) {
           </div>
         </div>
 
-        <div style={{ padding: "12px 18px", borderTop: `1px solid ${CF.border}`, background: CF.surfaceAlt, display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-          <button type="button" onClick={onClose} style={cfStyles.btnSecondary}>Cancel</button>
-          <button type="submit" disabled={saving} style={cfStyles.btnPrimary}>
-            {saving ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Save size={14} />}
-            Save Video SEO
+        <div style={{ padding: "12px 18px", borderTop: `1px solid ${CF.border}`, background: CF.surfaceAlt, display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+          <button type="button" onClick={() => onPreviewVideo?.(video)} style={cfStyles.btnGhost}>
+            <Play size={13} /> Watch Video
           </button>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button type="button" onClick={onClose} style={cfStyles.btnSecondary}>Cancel</button>
+            <button type="submit" disabled={saving} style={cfStyles.btnPrimary}>
+              {saving ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Save size={14} />}
+              Save Video SEO
+            </button>
+          </div>
         </div>
       </form>
     </div>,
@@ -442,9 +1024,12 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
   const [queueMode, setQueueMode] = useState("missing_seo"); // missing_seo | thin_caption
   const [editingPage, setEditingPage] = useState(null);
   const [editingVideo, setEditingVideo] = useState(null);
-  const [expandingId, setExpandingId] = useState(null);
-  const [batchEnriching, setBatchEnriching] = useState(false);
+  const [previewVideo, setPreviewVideo] = useState(null);
+  const [showBatchModal, setShowBatchModal] = useState(false);
+  const [cacheReviewTarget, setCacheReviewTarget] = useState(null); // null | "all" | "sitemaps" | "feed" | "creators"
+  const [resetPageReview, setResetPageReview] = useState(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [resettingPage, setResettingPage] = useState(false);
   const [pageSearch, setPageSearch] = useState("");
 
   const mountedRef = useRef(true);
@@ -540,7 +1125,7 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
     }
   };
 
-  const handleClearCache = async (target = "all") => {
+  const handleExecuteClearCache = async (target = "all") => {
     setClearingCache(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/cache/clear`, {
@@ -551,6 +1136,7 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Cache clear failed");
       showToast(`Cleared ${json.cleared ?? 0} cached SEO/sitemap entries (${target})`, "success");
+      setCacheReviewTarget(null);
       fetchOverview({ silent: true, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
@@ -559,13 +1145,8 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
     }
   };
 
-  const handleResetPageMeta = async (page) => {
-    const ok = await showConfirm({
-      title: `Reset ${page.label} SEO metadata?`,
-      message: "Reverts title, description, heading, intro, and robots back to canonical defaults.",
-      confirmText: "Reset Default",
-    });
-    if (!ok) return;
+  const handleExecuteResetPageMeta = async (page) => {
+    setResettingPage(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/page-meta/reset`, {
         method: "POST",
@@ -574,56 +1155,12 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
       });
       if (!res.ok) throw new Error("Reset failed");
       showToast(`Reverted ${page.label} to default SEO tags`, "success");
-      fetchOverview({ silent: true, forceRefresh: true });
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  };
-
-  const handleAiExpandSingle = async (vid) => {
-    setExpandingId(vid.message_id);
-    try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/video/ai-expand`, {
-        method: "POST",
-        headers: getAuthHeaders(true),
-        body: JSON.stringify({ message_id: vid.message_id }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "AI expand failed");
-      showToast(`Enriched /v/${vid.message_id} with AI SEO description`, "success");
+      setResetPageReview(null);
       fetchOverview({ silent: true, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setExpandingId(null);
-    }
-  };
-
-  const handleBatchEnrich = async (limit = 10) => {
-    const ok = await showConfirm({
-      title: `AI-Enrich Top ${limit} Videos Missing SEO Descriptions?`,
-      message: `Generates sanitized, unique SEO descriptions via /api/expand-caption for the ${limit} highest-view public videos currently missing seo_description.`,
-      confirmText: `Enrich ${limit} Videos`,
-    });
-    if (!ok) return;
-    setBatchEnriching(true);
-    try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/seo/batch-enrich`, {
-        method: "POST",
-        headers: getAuthHeaders(true),
-        body: JSON.stringify({ limit }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Batch enrich failed");
-      showToast(
-        `Batch complete: ${json.enriched}/${json.attempted} enriched${json.failed > 0 ? `, ${json.failed} skipped` : ""}`,
-        json.enriched > 0 ? "success" : "warning"
-      );
-      fetchOverview({ silent: true, forceRefresh: true });
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      setBatchEnriching(false);
+      setResettingPage(false);
     }
   };
 
@@ -743,23 +1280,22 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
           {(summary.missing_seo_desc || 0) > 0 && (
             <button
               type="button"
-              onClick={() => handleBatchEnrich(10)}
-              disabled={batchEnriching}
+              onClick={() => setShowBatchModal(true)}
               style={{ ...cfStyles.btnSecondary, padding: "7px 11px", fontSize: "12px", borderColor: CF.accentBorder, color: CF.accent }}
             >
-              {batchEnriching ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <Wand2 size={13} />}
-              AI Enrich Top 10
+              <Wand2 size={13} />
+              Review &amp; AI Enrich ({summary.missing_seo_desc})
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => handleClearCache("all")}
+            onClick={() => setCacheReviewTarget("all")}
             disabled={clearingCache}
             style={{ ...cfStyles.btnSecondary, padding: "7px 10px", fontSize: "12px" }}
-            title="Purge Sitemap, Feed SSR & Creator SSR caches"
+            title="Inspect & purge Sitemap, Feed SSR & Creator SSR caches"
           >
-            <Trash2 size={13} /> Purge Cache
+            <Trash2 size={13} /> Review &amp; Purge Cache
           </button>
 
           <button
@@ -928,11 +1464,10 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
                 {a.action === "batch_enrich" && (
                   <button
                     type="button"
-                    onClick={() => handleBatchEnrich(10)}
-                    disabled={batchEnriching}
+                    onClick={() => setShowBatchModal(true)}
                     style={{ ...cfStyles.btnPrimary, padding: "6px 11px", fontSize: "12px" }}
                   >
-                    <Wand2 size={13} /> Batch AI Enrich Top 10
+                    <Wand2 size={13} /> Review &amp; Select Videos
                   </button>
                 )}
               </div>
@@ -1238,7 +1773,7 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
                           <Edit3 size={12} /> Edit
                         </button>
                         {p.has_override && (
-                          <button type="button" onClick={() => handleResetPageMeta(p)} style={{ ...cfStyles.btnGhost, padding: "4px 7px" }} title="Reset to default">
+                          <button type="button" onClick={() => setResetPageReview(p)} style={{ ...cfStyles.btnGhost, padding: "4px 7px" }} title="Review & reset to default">
                             <RotateCcw size={12} />
                           </button>
                         )}
@@ -1271,12 +1806,11 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
               {(summary.missing_seo_desc || 0) > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleBatchEnrich(10)}
-                  disabled={batchEnriching}
+                  onClick={() => setShowBatchModal(true)}
                   style={{ ...cfStyles.btnPrimary, padding: "6px 11px", fontSize: "12px" }}
                 >
-                  {batchEnriching ? <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} /> : <Wand2 size={13} />}
-                  Batch AI Enrich Top 10
+                  <Wand2 size={13} />
+                  Review &amp; Batch AI Enrich
                 </button>
               )}
             </div>
@@ -1285,7 +1819,7 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
                 <thead>
                   <tr style={{ background: CF.surfaceAlt, color: CF.textMuted, textAlign: "left", fontSize: "11px", textTransform: "uppercase" }}>
-                    <th style={{ padding: "9px 14px" }}>Video</th>
+                    <th style={{ padding: "9px 14px" }}>Video Preview</th>
                     <th style={{ padding: "9px 10px" }}>Category</th>
                     <th style={{ padding: "9px 10px" }}>Views</th>
                     <th style={{ padding: "9px 10px" }}>Caption &amp; SEO Description</th>
@@ -1293,57 +1827,82 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {activeQueueList.map((v) => (
-                    <tr key={v.message_id} style={{ borderTop: `1px solid ${CF.border}` }}>
-                      <td style={{ padding: "9px 14px", whiteSpace: "nowrap" }}>
-                        <div style={{ fontFamily: CF.mono, fontWeight: 600, color: CF.text }}>/v/{v.message_id}</div>
-                        <div style={{ fontSize: "11px", color: CF.textDim }}>
-                          {v.uploader_username ? `@${v.uploader_username}` : "—"} • {v.duration ? `${Math.round(v.duration)}s` : "no dur"}
-                        </div>
-                      </td>
-                      <td style={{ padding: "9px 10px" }}>
-                        <span style={cfBadgeStyle("neutral")}>{v.category}</span>
-                      </td>
-                      <td style={{ padding: "9px 10px", fontFamily: CF.mono, color: CF.text }}>
-                        {Number(v.views || 0).toLocaleString()}
-                      </td>
-                      <td style={{ padding: "9px 10px", maxWidth: "400px" }}>
-                        <div style={{ color: CF.text, fontWeight: 500 }}>
-                          {v.caption ? v.caption.slice(0, 90) : <em style={{ color: CF.warning }}>Empty caption</em>}
-                        </div>
-                        <div style={{ fontSize: "11.5px", color: v.seo_description ? CF.textMuted : CF.danger, marginTop: "2px" }}>
-                          {v.seo_description ? v.seo_description.slice(0, 120) : "Missing seo_description"}
-                        </div>
-                      </td>
-                      <td style={{ padding: "9px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
-                        <div style={{ display: "inline-flex", gap: "6px" }}>
-                          <button
-                            type="button"
-                            onClick={() => handleAiExpandSingle(v)}
-                            disabled={expandingId === v.message_id}
-                            style={{ ...cfStyles.btnSecondary, padding: "4px 8px", fontSize: "11.5px" }}
-                          >
-                            {expandingId === v.message_id ? <Loader2 size={12} style={{ animation: "spin 1s linear infinite" }} /> : <Wand2 size={12} />}
-                            AI Expand
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingVideo(v)}
-                            style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleInspectUrl(`/v/${encodeURIComponent(v.message_id)}`)}
-                            style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}
-                          >
-                            Inspect
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {activeQueueList.map((v) => {
+                    const thumbUrl = `${APP_CONFIG.apiUrl}${v.thumbnail_url || `/og-thumb/${encodeURIComponent(v.message_id)}.jpg`}`;
+                    return (
+                      <tr key={v.message_id} style={{ borderTop: `1px solid ${CF.border}` }}>
+                        <td style={{ padding: "9px 14px", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                            <div
+                              onClick={() => setPreviewVideo(v)}
+                              style={{
+                                position: "relative",
+                                width: "70px",
+                                height: "46px",
+                                borderRadius: "7px",
+                                overflow: "hidden",
+                                background: "#09090b",
+                                border: `1px solid ${CF.border}`,
+                                cursor: "pointer",
+                                flexShrink: 0,
+                              }}
+                              title="Click to watch video preview"
+                            >
+                              <img src={thumbUrl} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                              <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.32)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                <Play size={14} color="#fff" fill="#fff" />
+                              </div>
+                            </div>
+                            <div>
+                              <div style={{ fontFamily: CF.mono, fontWeight: 600, color: CF.text }}>/v/{v.message_id}</div>
+                              <div style={{ fontSize: "11px", color: CF.textDim }}>
+                                {v.uploader_username ? `@${v.uploader_username}` : "—"} • {v.duration ? `${Math.round(v.duration)}s` : "no dur"}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td style={{ padding: "9px 10px" }}>
+                          <span style={cfBadgeStyle("neutral")}>{v.category}</span>
+                        </td>
+                        <td style={{ padding: "9px 10px", fontFamily: CF.mono, color: CF.text }}>
+                          {Number(v.views || 0).toLocaleString()}
+                        </td>
+                        <td style={{ padding: "9px 10px", maxWidth: "380px" }}>
+                          <div style={{ color: CF.text, fontWeight: 500 }}>
+                            {v.caption ? v.caption.slice(0, 90) : <em style={{ color: CF.warning }}>Empty caption</em>}
+                          </div>
+                          <div style={{ fontSize: "11.5px", color: v.seo_description ? CF.textMuted : CF.danger, marginTop: "2px" }}>
+                            {v.seo_description ? v.seo_description.slice(0, 120) : "Missing seo_description"}
+                          </div>
+                        </td>
+                        <td style={{ padding: "9px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "inline-flex", gap: "6px" }}>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewVideo(v)}
+                              style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}
+                            >
+                              <Play size={12} /> Watch
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingVideo(v)}
+                              style={{ ...cfStyles.btnSecondary, padding: "4px 9px", fontSize: "11.5px" }}
+                            >
+                              <Wand2 size={12} /> Draft &amp; Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleInspectUrl(`/v/${encodeURIComponent(v.message_id)}`)}
+                              style={{ ...cfStyles.btnGhost, padding: "4px 8px", fontSize: "11.5px" }}
+                            >
+                              Inspect
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {activeQueueList.length === 0 && (
                     <tr>
                       <td colSpan={5} style={{ padding: "24px", textAlign: "center", color: CF.success }}>
@@ -1597,10 +2156,10 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
                 </div>
               </div>
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                <button type="button" onClick={() => handleClearCache("sitemaps")} disabled={clearingCache} style={{ ...cfStyles.btnSecondary, padding: "5px 9px", fontSize: "11.5px" }}>
+                <button type="button" onClick={() => setCacheReviewTarget("sitemaps")} disabled={clearingCache} style={{ ...cfStyles.btnSecondary, padding: "5px 9px", fontSize: "11.5px" }}>
                   Purge Sitemaps
                 </button>
-                <button type="button" onClick={() => handleClearCache("all")} disabled={clearingCache} style={{ ...cfStyles.btnSecondary, padding: "5px 9px", fontSize: "11.5px" }}>
+                <button type="button" onClick={() => setCacheReviewTarget("all")} disabled={clearingCache} style={{ ...cfStyles.btnSecondary, padding: "5px 9px", fontSize: "11.5px" }}>
                   Purge All SEO Caches
                 </button>
               </div>
@@ -1740,6 +2299,23 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
       )}
 
       {/* Modals */}
+      {showBatchModal && (
+        <BatchSeoEnrichModal
+          candidates={workQueue.missing_seo_videos || []}
+          publicOrigin={publicOrigin}
+          onClose={() => setShowBatchModal(false)}
+          onSaved={() => fetchOverview({ silent: true, forceRefresh: true })}
+          onPreviewVideo={(vid) => setPreviewVideo(vid)}
+        />
+      )}
+      {previewVideo && (
+        <VideoQuickPreviewModal
+          video={previewVideo}
+          publicOrigin={publicOrigin}
+          onClose={() => setPreviewVideo(null)}
+          onEditSeo={(vid) => setEditingVideo(vid)}
+        />
+      )}
       {editingPage && (
         <PageMetaEditModal
           page={editingPage}
@@ -1753,6 +2329,82 @@ export default function AdminSeoTab({ refreshSignal = 0, onSeoMetaChange }) {
           video={editingVideo}
           onClose={() => setEditingVideo(null)}
           onSaved={() => fetchOverview({ silent: true, forceRefresh: true })}
+          onPreviewVideo={(vid) => setPreviewVideo(vid)}
+        />
+      )}
+      {cacheReviewTarget && (
+        <AdminActionReviewModal
+          title="Review & Purge SEO / Sitemap Caches"
+          subtitle="Select which in-memory SSR and XML sitemap caches to rebuild on the next crawler hit."
+          tone="info"
+          impactSummary="Purging caches is safe and causes zero downtime; affected sitemaps or SSR snapshots regenerate cleanly from PostgreSQL on the next request."
+          metrics={[
+            { label: "Sitemap Shards", value: String(cacheStats.sitemap_entries || 0) },
+            { label: "Feed SSR", value: String(cacheStats.feed_ssr_entries || 0) },
+            { label: "Creator SSR", value: String(cacheStats.creator_ssr_entries || 0) },
+            { label: "DB Overrides", value: String(cacheStats.override_entries || 0) },
+          ]}
+          items={(cacheStats.sitemap_keys || []).map((k) => ({
+            id: k,
+            title: `Cached Sitemap Key: ${k}`,
+            subtitle: "1h singleflight XML cache",
+            badge: "Cached",
+            badgeTone: "info",
+          }))}
+          confirmLabel={`Purge (${cacheReviewTarget})`}
+          busy={clearingCache}
+          onClose={() => setCacheReviewTarget(null)}
+          onConfirm={() => handleExecuteClearCache(cacheReviewTarget)}
+        >
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {[
+              { id: "all", label: "All Caches" },
+              { id: "sitemaps", label: "Sitemaps Only" },
+              { id: "feed", label: "Feed SSR Only" },
+              { id: "creators", label: "Creator SSR Only" },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setCacheReviewTarget(opt.id)}
+                style={cfSegmentBtnStyle(cacheReviewTarget === opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </AdminActionReviewModal>
+      )}
+      {resetPageReview && (
+        <AdminActionReviewModal
+          title={`Revert ${resetPageReview.label} to Default SEO Tags?`}
+          subtitle={`${publicOrigin}${resetPageReview.path}`}
+          tone="warning"
+          impactSummary="Removes the custom database override from seo_meta_overrides and immediately restores canonical defaults on Googlebot SSR."
+          items={[
+            {
+              id: "title",
+              title: "Meta Title",
+              diffFrom: resetPageReview.title,
+              diffTo: "Canonical Default Title",
+            },
+            {
+              id: "desc",
+              title: "Meta Description",
+              diffFrom: resetPageReview.description,
+              diffTo: "Canonical Default Description",
+            },
+            {
+              id: "robots",
+              title: "Robots Directive",
+              diffFrom: resetPageReview.robots,
+              diffTo: "index, follow, max-image-preview:large, max-video-preview:-1",
+            },
+          ]}
+          confirmLabel="Revert to Default"
+          busy={resettingPage}
+          onClose={() => setResetPageReview(null)}
+          onConfirm={() => handleExecuteResetPageMeta(resetPageReview)}
         />
       )}
     </div>

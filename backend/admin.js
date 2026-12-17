@@ -30,6 +30,7 @@ import {
   updateVideoSeoFields,
   aiExpandVideoSeo,
   batchAiExpandMissingSeo,
+  batchSaveVideoSeo,
   upsertSeoMetaOverride,
   deleteSeoMetaOverride,
   clearSeoCaches,
@@ -4866,8 +4867,8 @@ router.post("/seo/video/update", authenticateToken, isAdmin, async (req, res) =>
 
 router.post("/seo/video/ai-expand", authenticateToken, isAdmin, async (req, res) => {
   try {
-    const { message_id } = req.body || {};
-    const out = await aiExpandVideoSeo(message_id);
+    const { message_id, dry_run } = req.body || {};
+    const out = await aiExpandVideoSeo(message_id, { dryRun: Boolean(dry_run) });
     return res.json(out);
   } catch (err) {
     return res.status(502).json({ error: err.message || "AI SEO expansion failed" });
@@ -4876,11 +4877,25 @@ router.post("/seo/video/ai-expand", authenticateToken, isAdmin, async (req, res)
 
 router.post("/seo/batch-enrich", authenticateToken, isAdmin, async (req, res) => {
   try {
-    const limit = Number(req.body?.limit || 10);
-    const out = await batchAiExpandMissingSeo(limit);
+    const { message_ids, limit, dry_run } = req.body || {};
+    const out = await batchAiExpandMissingSeo({
+      messageIds: Array.isArray(message_ids) ? message_ids : [],
+      limit: Number(limit || 10),
+      dryRun: Boolean(dry_run),
+    });
     return res.json(out);
   } catch (err) {
     return res.status(500).json({ error: err.message || "Batch AI SEO enrichment failed" });
+  }
+});
+
+router.post("/seo/batch-save", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { items } = req.body || {};
+    const out = await batchSaveVideoSeo(items);
+    return res.json(out);
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Batch SEO save failed" });
   }
 });
 

@@ -234,7 +234,7 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
           AND LOWER(COALESCE(v.category, '')) != 'premium'
           AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)
         ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
-        LIMIT 30
+        LIMIT 50
       `),
 
       // 6. High-view videos with thin captions (<12 chars)
@@ -249,7 +249,7 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
           AND LOWER(COALESCE(v.category, '')) != 'premium'
           AND (v.caption IS NULL OR LENGTH(TRIM(v.caption)) < 12)
         ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
-        LIMIT 20
+        LIMIT 30
       `),
 
       // 7. Search demand summary (indexed on created_at DESC)
@@ -564,8 +564,18 @@ export async function fetchAdminSeoOverview(windowRaw = "7d", { force = false } 
       })),
       managed_pages: managedPages,
       work_queue: {
-        missing_seo_videos: missingSeoVideosRes.rows || [],
-        thin_caption_videos: thinCaptionVideosRes.rows || [],
+        missing_seo_videos: (missingSeoVideosRes.rows || []).map((v) => ({
+          ...v,
+          thumbnail_url: `/og-thumb/${encodeURIComponent(v.message_id)}.jpg`,
+          embed_url: `/embed/${encodeURIComponent(v.message_id)}`,
+          watch_url: `/v/${encodeURIComponent(v.message_id)}`,
+        })),
+        thin_caption_videos: (thinCaptionVideosRes.rows || []).map((v) => ({
+          ...v,
+          thumbnail_url: `/og-thumb/${encodeURIComponent(v.message_id)}.jpg`,
+          embed_url: `/embed/${encodeURIComponent(v.message_id)}`,
+          watch_url: `/v/${encodeURIComponent(v.message_id)}`,
+        })),
       },
       organic: {
         channels: channelRows.map((r) => ({
@@ -1030,12 +1040,12 @@ export async function updateVideoSeoFields(messageId, { caption, seo_description
   return rows[0];
 }
 
-export async function aiExpandVideoSeo(messageId) {
+export async function aiExpandVideoSeo(messageId, { dryRun = false } = {}) {
   const cleanId = String(messageId || "").trim();
   if (!cleanId) throw new Error("message_id is required");
 
   const { rows } = await pool.query(
-    `SELECT message_id, caption, category FROM videos WHERE message_id = $1 LIMIT 1`,
+    `SELECT id, message_id, caption, category, seo_description, search_phrase, views, duration FROM videos WHERE message_id = $1 LIMIT 1`,
     [cleanId]
   );
   if (!rows.length) throw new Error("Video not found");
@@ -1056,6 +1066,19 @@ export async function aiExpandVideoSeo(messageId) {
     throw new Error("AI expansion returned empty or refused output; skipped saving.");
   }
 
+  if (dryRun) {
+    return {
+      success: true,
+      dry_run: true,
+      proposed_seo_description: cleaned.slice(0, 2000),
+      video: {
+        ...vid,
+        thumbnail_url: `/og-thumb/${encodeURIComponent(vid.message_id)}.jpg`,
+        embed_url: `/embed/${encodeURIComponent(vid.message_id)}`,
+      },
+    };
+  }
+
   const upd = await pool.query(
     `UPDATE videos SET seo_description = $1 WHERE message_id = $2
      RETURNING id, message_id, category, caption, seo_description, search_phrase, views, duration`,
@@ -1063,24 +1086,50 @@ export async function aiExpandVideoSeo(messageId) {
   );
   invalidateSeoOverviewCache();
   clearSeoCaches("sitemaps");
-  return { success: true, video: upd.rows[0] };
+  return { success: true, dry_run: false, video: upd.rows[0] };
 }
 
-export async function batchAiExpandMissingSeo(requestedLimit = 10) {
-  const limit = Math.max(1, Math.min(15, Number(requestedLimit || 10)));
-  const { rows } = await pool.query(
-    `SELECT v.message_id, v.caption, v.category, v.views
-     FROM videos v
-     WHERE ${VIDEO_SAFE_SQL}
-       AND LOWER(COALESCE(v.category, '')) != 'premium'
-       AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)
-     ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
-     LIMIT $1`,
-    [limit]
-  );
+export async function batchAiExpandMissingSeo(opts = {}) {
+  const normalized =
+    typeof opts === "number" ? { limit: opts, messageIds: [], dryRun: false } : opts || {};
+  const dryRun = Boolean(normalized.dryRun);
+  const explicitIds = Array.isArray(normalized.messageIds)
+    ? Array.from(new Set(normalized.messageIds.map((x) => String(x || "").trim()).filter(Boolean))).slice(0, 25)
+    : [];
+  const limit = Math.max(1, Math.min(25, Number(normalized.limit || 10)));
+
+  let rows = [];
+  if (explicitIds.length > 0) {
+    const q = await pool.query(
+      `SELECT v.id, v.message_id, v.caption, v.category, v.seo_description, v.views, v.duration,
+              COALESCE(au_id.username, au_tg.username, '') AS uploader_username
+       FROM videos v
+       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+       LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+       WHERE v.message_id = ANY($1::text[])
+       ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC`,
+      [explicitIds]
+    );
+    rows = q.rows || [];
+  } else {
+    const q = await pool.query(
+      `SELECT v.id, v.message_id, v.caption, v.category, v.seo_description, v.views, v.duration,
+              COALESCE(au_id.username, au_tg.username, '') AS uploader_username
+       FROM videos v
+       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
+       LEFT JOIN app_users au_tg ON au_id.id IS NULL AND au_tg.telegram_user_id = v.uploader_id
+       WHERE ${VIDEO_SAFE_SQL}
+         AND LOWER(COALESCE(v.category, '')) != 'premium'
+         AND (v.seo_description IS NULL OR LENGTH(TRIM(v.seo_description)) < 20)
+       ORDER BY COALESCE(v.views, 0) DESC, v.created_at DESC
+       LIMIT $1`,
+      [limit]
+    );
+    rows = q.rows || [];
+  }
 
   if (!rows.length) {
-    return { success: true, attempted: 0, enriched: 0, failed: 0, items: [] };
+    return { success: true, dry_run: dryRun, attempted: 0, enriched: 0, failed: 0, items: [] };
   }
 
   const { baseUrl, apiKey } = getEngineClientConfig();
@@ -1094,6 +1143,18 @@ export async function batchAiExpandMissingSeo(requestedLimit = 10) {
     const chunk = rows.slice(i, i + chunkSize);
     await Promise.all(
       chunk.map(async (vid) => {
+        const metaBase = {
+          message_id: vid.message_id,
+          category: vid.category,
+          caption: vid.caption || "",
+          views: Number(vid.views || 0),
+          duration: vid.duration,
+          uploader_username: vid.uploader_username || "",
+          thumbnail_url: `/og-thumb/${encodeURIComponent(vid.message_id)}.jpg`,
+          embed_url: `/embed/${encodeURIComponent(vid.message_id)}`,
+          watch_url: `/v/${encodeURIComponent(vid.message_id)}`,
+          current_seo_description: vid.seo_description || "",
+        };
         try {
           const res = await axios.post(
             `${baseUrl}/api/expand-caption`,
@@ -1107,32 +1168,97 @@ export async function batchAiExpandMissingSeo(requestedLimit = 10) {
           const cleaned = sanitizeAiCaption(rawDesc);
           if (!cleaned || cleaned.length < 20 || isAiRefusal(cleaned)) {
             failed += 1;
-            items.push({ message_id: vid.message_id, ok: false, error: "Empty or refusal output" });
+            items.push({ ...metaBase, ok: false, error: "Empty or refusal output" });
             return;
           }
-          await pool.query(`UPDATE videos SET seo_description = $1 WHERE message_id = $2`, [
-            cleaned.slice(0, 2000),
-            vid.message_id,
-          ]);
+          const finalDesc = cleaned.slice(0, 2000);
+          if (!dryRun) {
+            await pool.query(`UPDATE videos SET seo_description = $1 WHERE message_id = $2`, [
+              finalDesc,
+              vid.message_id,
+            ]);
+          }
           enriched += 1;
-          items.push({ message_id: vid.message_id, ok: true, preview: cleaned.slice(0, 110) });
+          items.push({
+            ...metaBase,
+            ok: true,
+            proposed_seo_description: finalDesc,
+            preview: finalDesc.slice(0, 140),
+          });
         } catch (err) {
           failed += 1;
-          items.push({ message_id: vid.message_id, ok: false, error: err.message });
+          items.push({ ...metaBase, ok: false, error: err.message });
         }
       })
     );
   }
 
-  invalidateSeoOverviewCache();
-  if (enriched > 0) clearSeoCaches("sitemaps");
+  if (!dryRun && enriched > 0) {
+    invalidateSeoOverviewCache();
+    clearSeoCaches("sitemaps");
+  }
   return {
     success: true,
+    dry_run: dryRun,
     attempted: rows.length,
     enriched,
     failed,
     items,
   };
+}
+
+export async function batchSaveVideoSeo(items = []) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("items array is required");
+  }
+  const bounded = items.slice(0, 30);
+  let saved = 0;
+  let failed = 0;
+  const results = [];
+
+  for (const item of bounded) {
+    const cleanId = String(item?.message_id || "").trim();
+    const cleanDesc = String(item?.seo_description || "").trim().slice(0, 2000);
+    if (!cleanId || cleanDesc.length < 10) {
+      failed += 1;
+      results.push({ message_id: cleanId || "unknown", ok: false, error: "Missing message_id or short description" });
+      continue;
+    }
+    try {
+      const sets = ["seo_description = $1"];
+      const params = [cleanDesc];
+      let pIdx = 2;
+      if (item.caption !== undefined) {
+        sets.push(`caption = $${pIdx++}`);
+        params.push(String(item.caption).trim().slice(0, 500));
+      }
+      if (item.search_phrase !== undefined) {
+        sets.push(`search_phrase = $${pIdx++}`);
+        params.push(String(item.search_phrase).trim().slice(0, 200));
+      }
+      params.push(cleanId);
+      const upd = await pool.query(
+        `UPDATE videos SET ${sets.join(", ")} WHERE message_id = $${pIdx} RETURNING message_id`,
+        params
+      );
+      if (upd.rows.length > 0) {
+        saved += 1;
+        results.push({ message_id: cleanId, ok: true });
+      } else {
+        failed += 1;
+        results.push({ message_id: cleanId, ok: false, error: "Video not found" });
+      }
+    } catch (err) {
+      failed += 1;
+      results.push({ message_id: cleanId, ok: false, error: err.message });
+    }
+  }
+
+  if (saved > 0) {
+    invalidateSeoOverviewCache();
+    clearSeoCaches("sitemaps");
+  }
+  return { success: true, saved, failed, results };
 }
 
 export {

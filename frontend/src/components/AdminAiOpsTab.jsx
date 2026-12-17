@@ -34,7 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showConfirm, showToast } from "../utils/toast";
+import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 import {
   CF,
@@ -44,6 +44,7 @@ import {
   cfStyles,
 } from "./adminTheme";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
+import AdminActionReviewModal from "./AdminActionReviewModal";
 
 function getAuthHeaders(withJson = false) {
   const token = localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
@@ -571,8 +572,11 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
 
   // Interactive states
   const [editingTask, setEditingTask] = useState(null);
+  const [reviewAction, setReviewAction] = useState(null); // { type: 'pause_task'|'reset_task'|'repair'|'clear_activity', task? }
   const [togglingTaskId, setTogglingTaskId] = useState(null);
   const [repairing, setRepairing] = useState(false);
+  const [clearingLog, setClearingLog] = useState(false);
+  const [resettingTask, setResettingTask] = useState(false);
   const [probingModel, setProbingModel] = useState(null);
   const [probeResult, setProbeResult] = useState(null);
   const [customProbeModel, setCustomProbeModel] = useState("openai/gpt-4o-mini");
@@ -651,17 +655,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     return () => clearInterval(id);
   }, [autoRefresh, fetchOverview]);
 
-  const handleToggleTask = async (task) => {
-    const nextEnabled = !task.enabled;
-    if (task.essential && !nextEnabled) {
-      const ok = await showConfirm({
-        title: `Pause essential AI task?`,
-        message: `"${task.label}" is marked essential. Pausing it forces safe heuristic fallbacks until re-enabled.`,
-        confirmText: "Pause Pipeline",
-        danger: true,
-      });
-      if (!ok) return;
-    }
+  const executeToggleTask = async (task, nextEnabled) => {
     setTogglingTaskId(task.id);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/task/update`, {
@@ -672,6 +666,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to update pipeline");
       showToast(`${task.label} ${nextEnabled ? "resumed" : "paused"}`, "success");
+      setReviewAction(null);
       fetchOverview({ silent: true, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
@@ -680,13 +675,21 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     }
   };
 
-  const handleResetTask = async (task) => {
-    const ok = await showConfirm({
-      title: `Reset ${task.label}?`,
-      message: "Restores this AI pipeline's models, weights, temperature, and max tokens back to verified defaults.",
-      confirmText: "Reset Defaults",
-    });
-    if (!ok) return;
+  const handleToggleTask = (task) => {
+    const nextEnabled = !task.enabled;
+    if (!nextEnabled) {
+      setReviewAction({ type: "pause_task", task });
+      return;
+    }
+    executeToggleTask(task, true);
+  };
+
+  const handleResetTask = (task) => {
+    setReviewAction({ type: "reset_task", task });
+  };
+
+  const executeResetTask = async (task) => {
+    setResettingTask(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/config/reset`, {
         method: "POST",
@@ -695,13 +698,20 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
       });
       if (!res.ok) throw new Error("Reset failed");
       showToast(`Reset ${task.label} to defaults`, "success");
+      setReviewAction(null);
       fetchOverview({ silent: true, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      setResettingTask(false);
     }
   };
 
-  const handleRepairDeprecated = async () => {
+  const handleRepairDeprecated = () => {
+    setReviewAction({ type: "repair" });
+  };
+
+  const executeRepairDeprecated = async () => {
     setRepairing(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/repair-deprecated`, {
@@ -717,6 +727,7 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
           : "All configured models are already live!",
         "success"
       );
+      setReviewAction(null);
       fetchOverview({ silent: true, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
@@ -775,14 +786,12 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
     }
   };
 
-  const handleClearActivity = async () => {
-    const ok = await showConfirm({
-      title: "Clear rolling AI activity log?",
-      message: "Clears recent individual event rows (daily token/spend rollup charts and audit history are preserved).",
-      confirmText: "Clear Log",
-      danger: true,
-    });
-    if (!ok) return;
+  const handleClearActivity = () => {
+    setReviewAction({ type: "clear_activity" });
+  };
+
+  const executeClearActivity = async () => {
+    setClearingLog(true);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/ai-ops/activity/clear`, {
         method: "POST",
@@ -791,9 +800,12 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
       });
       if (!res.ok) throw new Error("Failed to clear activity log");
       showToast("Rolling AI activity log cleared", "success");
+      setReviewAction(null);
       fetchOverview({ silent: true, forceRefresh: false });
     } catch (err) {
       showToast(err.message, "error");
+    } finally {
+      setClearingLog(false);
     }
   };
 
@@ -1900,6 +1912,109 @@ export default function AdminAiOpsTab({ refreshSignal = 0, onAiOpsMetaChange }) 
           catalog={catalog}
           onClose={() => setEditingTask(null)}
           onSaved={() => fetchOverview({ silent: true, forceRefresh: true })}
+        />
+      )}
+
+      {/* Decision-Review Modals (Zero Blind Actions) */}
+      {reviewAction?.type === "repair" && (
+        <AdminActionReviewModal
+          title="Review Deprecated Model Replacements"
+          subtitle="Verify each retired/404 model swap before updating runtime routing across affected AI pipelines."
+          tone="danger"
+          impactSummary="Replaces dead models returning HTTP 404 with verified live models immediately (no service restart needed)."
+          metrics={[
+            { label: "Dead Model Refs", value: String((data?.deprecated_models || []).length), tone: "danger" },
+            { label: "Live OR Models", value: String(orProv.live_catalog_count || 0), tone: "success" },
+            { label: "Live Groq Models", value: String(groqProv.live_catalog_count || 0), tone: "success" },
+          ]}
+          items={(data?.deprecated_models || []).map((d, idx) => ({
+            id: `${d.task_id}:${d.model}:${idx}`,
+            title: d.task_label || d.task_id,
+            subtitle: `Task ID: ${d.task_id}`,
+            diffFrom: d.model,
+            diffTo: d.suggested_replacement,
+            badge: "404 Dead",
+            badgeTone: "danger",
+          }))}
+          confirmLabel="Apply All Swaps"
+          busy={repairing}
+          onClose={() => setReviewAction(null)}
+          onConfirm={executeRepairDeprecated}
+        />
+      )}
+
+      {reviewAction?.type === "pause_task" && reviewAction.task && (
+        <AdminActionReviewModal
+          title={`Review & Pause "${reviewAction.task.label}"?`}
+          subtitle={`Service: ${reviewAction.task.service} • Group: ${reviewAction.task.group}`}
+          tone={reviewAction.task.essential ? "danger" : "warning"}
+          impactSummary={
+            reviewAction.task.essential
+              ? "This is an ESSENTIAL AI pipeline. Pausing it immediately stops LLM calls on these endpoints and forces deterministic fallbacks until resumed."
+              : "Pausing stops LLM token spend for this pipeline and falls back cleanly to safe heuristic/pool defaults until resumed."
+          }
+          metrics={[
+            { label: `Calls (${windowKey})`, value: String(reviewAction.task.stats?.calls || 0) },
+            { label: "Tokens", value: formatTokens(reviewAction.task.stats?.total_tokens) },
+            { label: "Tracked Spend", value: formatUsd(reviewAction.task.stats?.cost_usd, 4) },
+            { label: "Essential", value: reviewAction.task.essential ? "YES" : "No", tone: reviewAction.task.essential ? "danger" : "neutral" },
+          ]}
+          items={(reviewAction.task.endpoints || []).map((ep) => ({
+            id: ep,
+            title: ep,
+            subtitle: `Models: ${(reviewAction.task.models || []).slice(0, 3).join(", ")}`,
+            badge: "Will Pause",
+            badgeTone: "warning",
+          }))}
+          confirmLabel="Pause Pipeline"
+          busy={togglingTaskId === reviewAction.task.id}
+          onClose={() => setReviewAction(null)}
+          onConfirm={() => executeToggleTask(reviewAction.task, false)}
+        />
+      )}
+
+      {reviewAction?.type === "reset_task" && reviewAction.task && (
+        <AdminActionReviewModal
+          title={`Reset "${reviewAction.task.label}" to Verified Defaults?`}
+          subtitle="Removes your custom runtime override and restores the canonical model chain, temperature, and max tokens."
+          tone="warning"
+          items={(reviewAction.task.models || []).map((m, i) => ({
+            id: `${m}:${i}`,
+            title: `Current Model #${i + 1}: ${m}`,
+            subtitle: `temp ${reviewAction.task.temperature} • max ${reviewAction.task.max_tokens} tok`,
+            badge: "Custom Override",
+            badgeTone: "warning",
+          }))}
+          confirmLabel="Reset to Defaults"
+          busy={resettingTask}
+          onClose={() => setReviewAction(null)}
+          onConfirm={() => executeResetTask(reviewAction.task)}
+        />
+      )}
+
+      {reviewAction?.type === "clear_activity" && (
+        <AdminActionReviewModal
+          title="Clear Rolling AI Activity Stream?"
+          subtitle="Removes recent per-call rows from ai_activity_log.json while preserving daily spend/token rollups and PostgreSQL audit reports."
+          tone="danger"
+          impactSummary="Daily trend charts, OpenRouter billing figures, and saved Admin AI Audit reports are NOT affected."
+          metrics={[
+            { label: "Activity Rows", value: String(timeline.length) },
+            { label: "Errors in Window", value: String(summary.error_count || 0), tone: summary.error_count > 0 ? "danger" : "success" },
+            { label: "Refusals", value: String(summary.refusal_count || 0), tone: summary.refusal_count > 0 ? "warning" : "neutral" },
+          ]}
+          items={timeline.slice(0, 8).map((ev, i) => ({
+            id: `${ev.ts}-${i}`,
+            title: `${ev.task_type} • ${ev.model}`,
+            subtitle: `${formatRelTime(ev.at)} • ${formatTokens(ev.total_tokens)} tok • ${formatUsd(ev.cost_usd, 5)}`,
+            detail: ev.detail,
+            badge: labelForEventStatus(ev.status),
+            badgeTone: toneForEventStatus(ev.status),
+          }))}
+          confirmLabel="Clear Rolling Log"
+          busy={clearingLog}
+          onClose={() => setReviewAction(null)}
+          onConfirm={executeClearActivity}
         />
       )}
     </div>

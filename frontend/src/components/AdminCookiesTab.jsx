@@ -29,7 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { showConfirm, showToast } from "../utils/toast";
+import { showToast } from "../utils/toast";
 import { useScrollLock } from "../utils/scrollLock";
 import {
   CF,
@@ -39,6 +39,7 @@ import {
   cfStyles,
 } from "./adminTheme";
 import AdminAiAuditPanel from "./AdminAiAuditPanel";
+import AdminActionReviewModal from "./AdminActionReviewModal";
 
 function getAuthHeaders(withJson = false) {
   const token = localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
@@ -297,18 +298,13 @@ export default function AdminCookiesTab({
     }
   };
 
-  const handlePauseOrResumeBoundTasks = async (slot, action) => {
-    const confirmed = await showConfirm({
-      title: `${action === "pause" ? "Pause" : "Resume"} all tasks using ${slot.filename}?`,
-      message:
-        action === "pause"
-          ? `This will pause ${slot.active_task_count} active task(s) bound to ${slot.filename} until you resume them.`
-          : `This will resume ${slot.paused_task_count} paused task(s) bound to ${slot.filename}.`,
-      confirmLabel: action === "pause" ? "Pause Tasks" : "Resume Tasks",
-      tone: action === "pause" ? "danger" : "default",
-    });
-    if (!confirmed) return;
+  const [cookieReview, setCookieReview] = useState(null); // { type: 'pause_tasks'|'clear_cookie', slot, action? }
 
+  const handlePauseOrResumeBoundTasks = (slot, action) => {
+    setCookieReview({ type: "pause_tasks", slot, action });
+  };
+
+  const executePauseOrResumeBoundTasks = async (slot, action) => {
     setBusySlotAction(`${action}:${slot.filename}`);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/cookies/pause-tasks`, {
@@ -319,6 +315,7 @@ export default function AdminCookiesTab({
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || "Action failed");
       showToast(json.message || "Updated bound tasks", "success");
+      setCookieReview(null);
       await fetchOverview(false);
     } catch (err) {
       showToast(err.message || "Could not update bound tasks", "error");
@@ -327,15 +324,11 @@ export default function AdminCookiesTab({
     }
   };
 
-  const handleClearCookie = async (slot) => {
-    const confirmed = await showConfirm({
-      title: `Remove ${slot.filename} from engine disk?`,
-      message: `This removes the stored session file and clears its health cache. Any bound tasks (${slot.active_task_count} active) will stop attempting login until you upload a replacement.`,
-      confirmLabel: "Remove Cookie File",
-      tone: "danger",
-    });
-    if (!confirmed) return;
+  const handleClearCookie = (slot) => {
+    setCookieReview({ type: "clear_cookie", slot });
+  };
 
+  const executeClearCookie = async (slot) => {
     setBusySlotAction(`clear:${slot.filename}`);
     try {
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/cookies/clear`, {
@@ -346,6 +339,7 @@ export default function AdminCookiesTab({
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || "Failed to remove cookie");
       showToast(json.message || `Cleared ${slot.filename}`, "success");
+      setCookieReview(null);
       await fetchOverview(false);
     } catch (err) {
       showToast(err.message || "Could not remove cookie", "error");
@@ -1223,6 +1217,64 @@ export default function AdminCookiesTab({
             setUploadModalSlot(null);
             await fetchOverview(false);
           }}
+        />
+      )}
+
+      {/* 10. DECISION-REVIEW MODALS FOR BOUND TASKS & COOKIE WIPE */}
+      {cookieReview?.type === "pause_tasks" && cookieReview.slot && (
+        <AdminActionReviewModal
+          title={`${cookieReview.action === "pause" ? "Review & Pause" : "Review & Resume"} Tasks Bound to ${cookieReview.slot.filename}`}
+          subtitle={`${cookieReview.slot.label} • Platform: ${String(cookieReview.slot.platform || "").toUpperCase()}`}
+          tone={cookieReview.action === "pause" ? "danger" : "info"}
+          impactSummary={
+            cookieReview.action === "pause"
+              ? `Pausing stops all ${cookieReview.slot.active_task_count || 0} active tasks listed below from hitting ${cookieReview.slot.platform?.toUpperCase()} using ${cookieReview.slot.filename} until resumed.`
+              : `Resuming re-enables all ${cookieReview.slot.paused_task_count || 0} paused tasks listed below on their normal interval schedule.`
+          }
+          metrics={[
+            { label: "Total Bound", value: String(cookieReview.slot.task_count || 0) },
+            { label: "Currently Active", value: String(cookieReview.slot.active_task_count || 0), tone: "success" },
+            { label: "Currently Paused", value: String(cookieReview.slot.paused_task_count || 0), tone: "warning" },
+            { label: "24h Runs", value: String(cookieReview.slot.runs_24h || 0) },
+          ]}
+          items={(cookieReview.slot.bound_tasks || []).map((t) => ({
+            id: t.task_name,
+            title: t.task_name,
+            subtitle: `${t.group || "task"} • every ${formatInterval(t.delay_seconds)} • ${t.runs_24h || 0} runs/24h${t.target_handle ? ` • @${t.target_handle}` : ""}`,
+            detail: t.last_error ? `Last error: ${t.last_error}` : undefined,
+            badge: t.paused ? "Paused" : t.status || "active",
+            badgeTone: t.paused ? "warning" : t.status === "error" ? "danger" : "success",
+          }))}
+          confirmLabel={cookieReview.action === "pause" ? "Pause All Bound Tasks" : "Resume All Bound Tasks"}
+          busy={busySlotAction === `${cookieReview.action}:${cookieReview.slot.filename}`}
+          onClose={() => setCookieReview(null)}
+          onConfirm={() => executePauseOrResumeBoundTasks(cookieReview.slot, cookieReview.action)}
+        />
+      )}
+
+      {cookieReview?.type === "clear_cookie" && cookieReview.slot && (
+        <AdminActionReviewModal
+          title={`Review & Remove ${cookieReview.slot.filename}?`}
+          subtitle={`${cookieReview.slot.label} • Account TWID: ${cookieReview.slot.twid || "—"}`}
+          tone="danger"
+          impactSummary={`Deletes ${cookieReview.slot.filename} from engine disk and clears its session health record. Bound tasks below will remain blocked until a replacement cookie is uploaded.`}
+          metrics={[
+            { label: "Status", value: cookieReview.slot.session_status || "unknown", tone: toneForSessionStatus(cookieReview.slot.session_status) },
+            { label: "Cookies", value: String(cookieReview.slot.cookie_count || 0) },
+            { label: "Expiry", value: cookieReview.slot.days_until_expiry != null ? `${cookieReview.slot.days_until_expiry}d` : "—" },
+            { label: "Active Bound Tasks", value: String(cookieReview.slot.active_task_count || 0), tone: cookieReview.slot.active_task_count > 0 ? "danger" : "neutral" },
+          ]}
+          items={(cookieReview.slot.bound_tasks || []).slice(0, 60).map((t) => ({
+            id: t.task_name,
+            title: t.task_name,
+            subtitle: `${t.group || "task"} • ${t.runs_24h || 0} runs/24h`,
+            badge: t.paused ? "Paused" : "Active",
+            badgeTone: t.paused ? "neutral" : "danger",
+          }))}
+          confirmLabel={`Delete ${cookieReview.slot.filename}`}
+          busy={busySlotAction === `clear:${cookieReview.slot.filename}`}
+          onClose={() => setCookieReview(null)}
+          onConfirm={() => executeClearCookie(cookieReview.slot)}
         />
       )}
     </div>
