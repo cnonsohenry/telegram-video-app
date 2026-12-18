@@ -323,23 +323,40 @@ export function useSwipeBack({
 }
 
 /**
- * Live elastic horizontal swipe between tabs/categories (Home, Explore, Profile, CreatorProfile).
- * Applies damped GPU transform while dragging (with rubber-band boundary feel at ends)
- * and commits cleanly with velocity awareness without hijacking album carousels or vertical scroll.
+ * Live fluid horizontal swipe between tabs/categories (Home, Explore, Profile, CreatorProfile, etc.).
+ * - Locks vertical drift once horizontal swipe intent is established (passive: false touchmove)
+ * - Tracks the user's thumb smoothly with natural rubber-band resistance at boundary tabs
+ * - Streams imperative drag progress (0 React re-renders) to keep tab underline indicators synced
+ * - Commits with velocity-adaptive momentum glide-out (zero snap-back flash) right into the new tab's entrance
  */
 export function useSwipeTabs({
   ref,
   activeIndex,
   count,
   onChange,
+  onDragProgress = null,
   enabled = true,
   visualShiftRef = null,
   ignoreRightAtFirst = false,
   leftEdgeExcludePx = 24,
   rebindKey = null,
 }) {
-  const stateRef = useRef({ activeIndex, count, onChange, ignoreRightAtFirst, leftEdgeExcludePx });
-  stateRef.current = { activeIndex, count, onChange, ignoreRightAtFirst, leftEdgeExcludePx };
+  const stateRef = useRef({
+    activeIndex,
+    count,
+    onChange,
+    onDragProgress,
+    ignoreRightAtFirst,
+    leftEdgeExcludePx
+  });
+  stateRef.current = {
+    activeIndex,
+    count,
+    onChange,
+    onDragProgress,
+    ignoreRightAtFirst,
+    leftEdgeExcludePx
+  };
 
   useEffect(() => {
     const el = ref?.current;
@@ -354,40 +371,71 @@ export function useSwipeTabs({
     let lastTs = 0;
     let startTs = 0;
     let velocityX = 0;
+    let hapticFired = false;
     let startTarget = null;
+    let resetTimer = null;
+    let pendingCommit = null;
 
     const getShiftEl = () => visualShiftRef?.current || el;
 
+    const clearInlineShift = (node) => {
+      if (!node) return;
+      node.style.transition = "";
+      node.style.transform = "";
+      node.style.opacity = "";
+      node.style.animation = "";
+      node.style.willChange = "";
+    };
+
+    const flushPendingCommit = () => {
+      if (!pendingCommit) return;
+      const run = pendingCommit;
+      pendingCommit = null;
+      run();
+    };
+
     const springReset = () => {
       const target = getShiftEl();
+      stateRef.current.onDragProgress?.({ progress: 0, dir: null, phase: "cancel" });
       if (!target) return;
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
       if (prefersReducedMotion()) {
-        target.style.transform = "";
-        target.style.transition = "";
+        clearInlineShift(target);
         return;
       }
-      target.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      target.style.animation = "none";
+      target.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out";
       target.style.transform = "translate3d(0, 0, 0)";
-      setTimeout(() => {
-        if (target) {
-          target.style.transition = "";
-          target.style.transform = "";
-          target.style.willChange = "";
-        }
-      }, 230);
+      target.style.opacity = "1";
+      resetTimer = setTimeout(() => {
+        resetTimer = null;
+        clearInlineShift(target);
+      }, 270);
     };
 
     const onTouchStart = (e) => {
       if (!e.touches || e.touches.length !== 1) return;
+      // If user starts a rapid second swipe while the prior exit glide is finishing, flush immediately
+      if (pendingCommit) {
+        flushPendingCommit();
+      }
       const t = e.touches[0];
       // Yield extreme left edge to swipe-back / OS back
       if (t.clientX < (stateRef.current.leftEdgeExcludePx ?? 24)) return;
       if (e.target?.closest?.('input, textarea, select, [data-swipe-tabs-ignore="true"]')) {
         return;
       }
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
       tracking = true;
       lockedHorizontal = false;
       cancelled = false;
+      hapticFired = false;
       startX = t.clientX;
       startY = t.clientY;
       lastX = t.clientX;
@@ -404,11 +452,11 @@ export function useSwipeTabs({
       const dy = t.clientY - startY;
 
       if (!lockedHorizontal) {
-        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 0.85) {
+        if (Math.abs(dy) > 11 && Math.abs(dy) > Math.abs(dx) * 0.85) {
           cancelled = true;
           return;
         }
-        if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
           if (stateRef.current.ignoreRightAtFirst && stateRef.current.activeIndex <= 0 && dx > 0) {
             cancelled = true;
             return;
@@ -422,12 +470,15 @@ export function useSwipeTabs({
           if (target && !prefersReducedMotion()) {
             target.style.animation = "none";
             target.style.transition = "none";
-            target.style.willChange = "transform";
+            target.style.willChange = "transform, opacity";
           }
         } else {
           return;
         }
       }
+
+      // Lock out diagonal vertical scroll drift once horizontal tab drag is active
+      if (e.cancelable) e.preventDefault();
 
       const now = performance.now();
       const dt = Math.max(1, now - lastTs);
@@ -435,18 +486,46 @@ export function useSwipeTabs({
       lastX = t.clientX;
       lastTs = now;
 
+      const vw = Math.max(320, window.innerWidth || 390);
       const { activeIndex: curIdx, count: total } = stateRef.current;
       const atLeftBoundary = curIdx <= 0 && dx > 0;
       const atRightBoundary = curIdx >= total - 1 && dx < 0;
+      const atBoundary = atLeftBoundary || atRightBoundary;
 
-      // Smooth damped drag (stronger rubber-band resistance at boundary tabs)
-      const factor = (atLeftBoundary || atRightBoundary) ? 0.14 : 0.32;
-      const maxShift = (atLeftBoundary || atRightBoundary) ? 26 : 64;
-      const visualDx = Math.max(-maxShift, Math.min(maxShift, dx * factor));
+      let visualDx = 0;
+      let progress = 0;
+      if (atBoundary) {
+        // Authentic iOS-style asymptotic rubber-band resistance at first/last tab
+        const absDx = Math.abs(dx);
+        visualDx = Math.sign(dx) * (1 - 1 / (absDx * 0.011 + 1)) * 46;
+        progress = Math.sign(dx) * Math.min(0.18, Math.abs(visualDx) / 240);
+      } else {
+        // Responsive 0.78x thumb-following drag with soft deceleration near screen edge
+        const maxDrag = vw * 0.58;
+        const absDx = Math.abs(dx) * 0.78;
+        visualDx = Math.sign(dx) * Math.min(maxDrag, absDx);
+        progress = Math.max(-1, Math.min(1, dx / (vw * 0.48)));
+      }
+
+      const thresholdPx = Math.max(54, vw * 0.16);
+      const ready = !atBoundary && (Math.abs(dx) >= thresholdPx || (Math.abs(dx) >= 28 && Math.abs(velocityX) > 0.32));
+      if (ready && !hapticFired) {
+        hapticFired = true;
+        triggerHaptic("light");
+      } else if (!ready && hapticFired && Math.abs(dx) < thresholdPx * 0.75) {
+        hapticFired = false;
+      }
+
+      const dir = dx < 0 ? "forward" : dx > 0 ? "backward" : null;
+      stateRef.current.onDragProgress?.({ progress, dir, phase: "drag" });
 
       const target = getShiftEl();
       if (target && !prefersReducedMotion()) {
+        const opacity = atBoundary
+          ? 1
+          : Math.max(0.66, 1 - Math.min(0.34, Math.abs(progress) * 0.34));
         target.style.transform = `translate3d(${visualDx.toFixed(1)}px, 0, 0)`;
+        target.style.opacity = opacity.toFixed(3);
       }
     };
 
@@ -457,42 +536,92 @@ export function useSwipeTabs({
       lockedHorizontal = false;
       if (!wasLocked || cancelled) return;
 
+      const vw = Math.max(320, window.innerWidth || 390);
       const dx = lastX - startX;
       const totalDt = Math.max(1, performance.now() - startTs);
       const avgVel = Math.abs(dx) / totalDt;
       const { activeIndex: curIdx, count: total, onChange: notifyChange } = stateRef.current;
 
+      const thresholdPx = Math.max(54, vw * 0.16);
       const isIntentional =
-        Math.abs(dx) >= 62 || (Math.abs(dx) >= 38 && (Math.abs(velocityX) > 0.35 || avgVel > 0.38));
+        Math.abs(dx) >= thresholdPx ||
+        (Math.abs(dx) >= 26 && (Math.abs(velocityX) > 0.30 || avgVel > 0.34));
 
-      const target = getShiftEl();
-      if (target) {
-        target.style.transition = "";
-        target.style.transform = "";
-        target.style.willChange = "";
-      }
-
+      let nextIndex = -1;
+      let dir = null;
       if (isIntentional) {
         if (dx < 0 && curIdx < total - 1) {
-          triggerHaptic("soft");
-          notifyChange?.(curIdx + 1, "forward");
-          return;
-        }
-        if (dx > 0 && curIdx > 0) {
-          triggerHaptic("soft");
-          notifyChange?.(curIdx - 1, "backward");
-          return;
+          nextIndex = curIdx + 1;
+          dir = "forward";
+        } else if (dx > 0 && curIdx > 0) {
+          nextIndex = curIdx - 1;
+          dir = "backward";
         }
       }
+
+      if (nextIndex !== -1 && dir) {
+        if (!hapticFired) {
+          triggerHaptic("soft");
+        }
+        const exitTarget = getShiftEl();
+        stateRef.current.onDragProgress?.({
+          progress: dir === "forward" ? -1 : 1,
+          dir,
+          phase: "commit"
+        });
+
+        if (exitTarget && !prefersReducedMotion()) {
+          const speedBoost = Math.min(1, Math.max(Math.abs(velocityX), avgVel) / 1.1);
+          const exitMs = Math.round(125 - speedBoost * 35); // 90ms (fast flick) to 125ms (deliberate drag)
+          const exitX = dir === "forward"
+            ? -Math.min(vw * 0.44, 210)
+            : Math.min(vw * 0.44, 210);
+
+          exitTarget.style.animation = "none";
+          exitTarget.style.transition = `transform ${exitMs}ms cubic-bezier(0.32, 0.72, 0, 1), opacity ${exitMs}ms ease-out`;
+          exitTarget.style.transform = `translate3d(${exitX.toFixed(1)}px, 0, 0)`;
+          exitTarget.style.opacity = "0";
+
+          let commitTimer = null;
+          const executeCommit = () => {
+            if (commitTimer) {
+              clearTimeout(commitTimer);
+              commitTimer = null;
+            }
+            pendingCommit = null;
+            notifyChange?.(nextIndex, dir);
+            // Safety fallback: if React reused the same DOM element instead of remounting a keyed node,
+            // clear inline exit styles on the next frame so it never stays invisible offscreen.
+            requestAnimationFrame(() => {
+              if (exitTarget && exitTarget === getShiftEl() && exitTarget.isConnected) {
+                clearInlineShift(exitTarget);
+              }
+            });
+          };
+
+          pendingCommit = executeCommit;
+          commitTimer = setTimeout(executeCommit, Math.max(75, exitMs - 8));
+        } else {
+          clearInlineShift(exitTarget);
+          notifyChange?.(nextIndex, dir);
+        }
+        return;
+      }
+
       springReset();
     };
 
     el.addEventListener("touchstart", onTouchStart, { passive: true });
-    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true });
 
     return () => {
+      if (resetTimer) clearTimeout(resetTimer);
+      if (pendingCommit) {
+        pendingCommit = null;
+      }
+      clearInlineShift(getShiftEl());
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);

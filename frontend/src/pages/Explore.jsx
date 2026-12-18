@@ -244,6 +244,7 @@ export default function Explore({
   const [tabSlideDir, setTabSlideDir] = useState(null);
   const mobileExploreWrapRef = useRef(null);
   const mobileFeedShiftRef = useRef(null);
+  const exploreIndicatorRef = useRef(null);
 
   const [searchQuery, setSearchQuery] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1512,14 +1513,34 @@ export default function Explore({
   };
 
   const isSearching = Boolean(searchQuery.trim());
+  const activeExploreTabIndex = Math.max(0, EXPLORE_TABS.indexOf(activeTab));
+
+  const handleExploreSwipeProgress = useCallback(({ progress, phase }) => {
+    const ind = exploreIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = Math.max(0, EXPLORE_TABS.indexOf(activeSubTabRef.current));
+    if (phase === "drag") {
+      const clampedOffset = Math.max(0, Math.min(EXPLORE_TABS.length - 1, curIdx - progress));
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${(clampedOffset * 100).toFixed(2)}%, 0, 0)`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
+    } else if (phase === "commit") {
+      const nextIdx = Math.max(0, Math.min(EXPLORE_TABS.length - 1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
+    }
+  }, []);
 
   // 🟢 Live finger-following swipe across For You / Following / Community & swipe-right to exit Search
   useSwipeTabs({
     ref: mobileExploreWrapRef,
     visualShiftRef: mobileFeedShiftRef,
-    activeIndex: Math.max(0, EXPLORE_TABS.indexOf(activeTab)),
+    activeIndex: activeExploreTabIndex,
     count: EXPLORE_TABS.length,
     enabled: !isDesktop && isActive && !isAnyModalOpen && !isSearching,
+    onDragProgress: handleExploreSwipeProgress,
     onChange: (nextIndex, dir) => {
       const nextTab = EXPLORE_TABS[nextIndex];
       if (!nextTab) return;
@@ -2123,7 +2144,7 @@ export default function Explore({
               </div>
             ) : (
               <div style={exploreTabsNavWrapper}>
-                <div style={exploreTabsNavInner}>
+                <div style={{ ...exploreTabsNavInner, position: "relative" }}>
                   <button
                     type="button"
                     onClick={() => handleTabSwitch("for_you")}
@@ -2138,7 +2159,6 @@ export default function Explore({
                     }}>
                       For You
                     </span>
-                    {activeTab === "for_you" && <div style={exploreTabActivePillStyle} />}
                   </button>
 
                   <button
@@ -2155,7 +2175,6 @@ export default function Explore({
                     }}>
                       Following
                     </span>
-                    {activeTab === "following" && <div style={exploreTabActivePillStyle} />}
                   </button>
 
                   <button
@@ -2179,8 +2198,25 @@ export default function Explore({
                         </span>
                       )}
                     </div>
-                    {activeTab === "community" && <div style={exploreTabActivePillStyle} />}
                   </button>
+
+                  <div
+                    ref={exploreIndicatorRef}
+                    style={{
+                      position: "absolute",
+                      bottom: 0,
+                      left: 0,
+                      width: `${100 / EXPLORE_TABS.length}%`,
+                      display: "flex",
+                      justifyContent: "center",
+                      pointerEvents: "none",
+                      transform: `translate3d(${activeExploreTabIndex * 100}%, 0, 0)`,
+                      transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+                      willChange: "transform"
+                    }}
+                  >
+                    <div style={{ ...exploreTabActivePillStyle, position: "static" }} />
+                  </div>
                 </div>
               </div>
             )}
@@ -2222,27 +2258,29 @@ export default function Explore({
                 }
               }}
             >
-              <div
-                ref={mobileFeedShiftRef}
-                key={isSearching ? "explore-search" : `explore-tab-${activeTab}`}
-                className={
-                  isSearching
-                    ? "nhm-sub-forward-in"
-                    : tabSlideDir === "forward"
+              <div style={{ overflowX: "clip", width: "100%" }}>
+                <div
+                  ref={mobileFeedShiftRef}
+                  key={isSearching ? "explore-search" : `explore-tab-${activeTab}`}
+                  className={
+                    isSearching
                       ? "nhm-sub-forward-in"
-                      : tabSlideDir === "backward"
-                        ? "nhm-sub-backward-in"
-                        : ""
-                }
-                style={feedWrapper}
-              >
-                {renderTimelineContent()}
+                      : tabSlideDir === "forward"
+                        ? "nhm-sub-forward-in"
+                        : tabSlideDir === "backward"
+                          ? "nhm-sub-backward-in"
+                          : ""
+                  }
+                  style={feedWrapper}
+                >
+                  {renderTimelineContent()}
 
-                {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
-                  <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                    <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
-                  </div>
-                )}
+                  {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
+                    <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                      <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
+                    </div>
+                  )}
+                </div>
               </div>
             </PullToRefresh>
           </div>
@@ -2349,7 +2387,7 @@ export default function Explore({
 
                 {/* Explore Tabs (For You / Following / Community) */}
                 {!isSearching && (
-                  <div style={desktopTabsNavInner}>
+                  <div style={{ ...desktopTabsNavInner, position: "relative" }}>
                     <button
                       type="button"
                       onClick={() => {
@@ -2366,7 +2404,6 @@ export default function Explore({
                       }}>
                         For You
                       </span>
-                      {activeTab === "for_you" && <div style={desktopTabActivePillStyle} />}
                     </button>
 
                     <button
@@ -2385,7 +2422,6 @@ export default function Explore({
                       }}>
                         Following
                       </span>
-                      {activeTab === "following" && <div style={desktopTabActivePillStyle} />}
                     </button>
 
                     <button
@@ -2411,8 +2447,24 @@ export default function Explore({
                           </span>
                         )}
                       </div>
-                      {activeTab === "community" && <div style={desktopTabActivePillStyle} />}
                     </button>
+
+                    <div
+                      style={{
+                        position: "absolute",
+                        bottom: 0,
+                        left: 0,
+                        width: `${100 / EXPLORE_TABS.length}%`,
+                        display: "flex",
+                        justifyContent: "center",
+                        pointerEvents: "none",
+                        transform: `translate3d(${activeExploreTabIndex * 100}%, 0, 0)`,
+                        transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+                        willChange: "transform"
+                      }}
+                    >
+                      <div style={{ ...desktopTabActivePillStyle, position: "static" }} />
+                    </div>
                   </div>
                 )}
 
@@ -2471,15 +2523,28 @@ export default function Explore({
               </div>
 
               {/* Main timeline content */}
-              <div style={{ flex: 1 }}>
-                {renderTimelineContent()}
+              <div style={{ flex: 1, overflowX: "clip" }}>
+                <div
+                  key={isSearching ? "explore-search-desktop" : `explore-tab-desktop-${activeTab}`}
+                  className={
+                    isSearching
+                      ? "nhm-sub-forward-in"
+                      : tabSlideDir === "forward"
+                        ? "nhm-sub-forward-in"
+                        : tabSlideDir === "backward"
+                          ? "nhm-sub-backward-in"
+                          : ""
+                  }
+                >
+                  {renderTimelineContent()}
 
-                {/* Subtle skeleton continuation (only visible if user outruns 1600px lookahead) */}
-                {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
-                  <div style={{ padding: "12px 16px 24px" }}>
-                    <div style={{ height: "220px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
-                  </div>
-                )}
+                  {/* Subtle skeleton continuation (only visible if user outruns 1600px lookahead) */}
+                  {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
+                    <div style={{ padding: "12px 16px 24px" }}>
+                      <div style={{ height: "220px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -2630,7 +2695,7 @@ const exploreTabActivePillStyle = {
   height: "2px",
   width: "40px",
   borderRadius: "2px 2px 0 0",
-  backgroundColor: "#2f333f"
+  backgroundColor: "rgba(244, 244, 245, 0.88)"
 };
 
 const communityCountPillStyle = {
@@ -3033,7 +3098,7 @@ const desktopTabActivePillStyle = {
   height: "2px",
   width: "44px",
   borderRadius: "2px 2px 0 0",
-  backgroundColor: "#2f333f"
+  backgroundColor: "rgba(244, 244, 245, 0.88)"
 };
 
 const desktopSearchActiveBanner = {

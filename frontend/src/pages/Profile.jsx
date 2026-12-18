@@ -1163,12 +1163,34 @@ export default function Profile({
     });
   }, [activeTab, profileTabs, visitedTabs, getProfileScrollY, setProfileScrollY]);
 
+  const activeProfileTabIndex = Math.max(0, profileTabs.indexOf(activeTab));
+  const profileIndicatorRef = useRef(null);
+
+  const handleProfileSwipeProgress = useCallback(({ progress, phase }) => {
+    const ind = profileIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = Math.max(0, profileTabs.indexOf(activeProfileTabRef.current));
+    if (phase === "drag") {
+      const clamped = Math.max(0, Math.min(profileTabs.length - 1, curIdx - progress));
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${(clamped * 100).toFixed(2)}%, 0, 0)`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
+    } else if (phase === "commit") {
+      const nextIdx = Math.max(0, Math.min(profileTabs.length - 1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
+    }
+  }, [profileTabs]);
+
   useSwipeTabs({
     ref: mobileProfileWrapRef,
     visualShiftRef: profileTabShiftRef,
-    activeIndex: Math.max(0, profileTabs.indexOf(activeTab)),
+    activeIndex: activeProfileTabIndex,
     count: profileTabs.length,
     enabled: !isDesktop && isActive && !isAnyModalOpen && !isRootModalOpen && currentView === "profile" && !activeGroup,
+    onDragProgress: handleProfileSwipeProgress,
     onChange: (nextIndex, dir) => {
       const nextTab = profileTabs[nextIndex];
       if (!nextTab) return;
@@ -1729,9 +1751,27 @@ export default function Profile({
               label="VIP PASSES" 
             />
           )}
+          <div
+            ref={profileIndicatorRef}
+            style={{
+              position: "absolute",
+              bottom: 0,
+              left: 0,
+              width: `${100 / Math.max(1, profileTabs.length)}%`,
+              display: "flex",
+              justifyContent: "center",
+              pointerEvents: "none",
+              transform: `translate3d(${activeProfileTabIndex * 100}%, 0, 0)`,
+              transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+              willChange: "transform"
+            }}
+          >
+            <div style={{ width: isDesktop ? "44px" : "34px", height: "2px", borderRadius: "2px 2px 0 0", backgroundColor: "rgba(244, 244, 245, 0.88)" }} />
+          </div>
         </div>
 
         {/* 🌟 VIDEO FEED GRID / SUBSCRIPTIONS */}
+        <div style={{ width: "100%", overflowX: "clip" }}>
         <div
           ref={profileTabShiftRef}
           key={activeGroup ? "profile-group" : `profile-tab-${activeTab}`}
@@ -2090,6 +2130,7 @@ export default function Profile({
             </>
           )}
 
+        </div>
         </div>
     </>
   );
@@ -2587,12 +2628,12 @@ const TabButton = ({ active, onClick, icon, label, isDesktop }) => (
       minHeight: "46px",
       minWidth: 0,
       borderTop: "none",
-      borderBottom: active ? "2px solid #2e323b" : "2px solid transparent",
+      borderBottom: "2px solid transparent",
       opacity: active ? 1 : 0.65, 
       color: active ? "#f3f4f6" : "#9ca3af", 
       cursor: "pointer",
       flex: 1,
-      transition: "all 0.15s ease"
+      transition: "color 0.2s ease, opacity 0.2s ease"
     }}
   >
     {icon}

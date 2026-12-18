@@ -1400,7 +1400,29 @@ export default function CreatorProfileModal({
     ? ["posts", "reposts", "reels", "premium"]
     : ["posts", "reposts", "reels"];
   const activeCreatorTabIndex = Math.max(0, creatorTabs.indexOf(activeTab));
+  const creatorIndicatorRef = useRef(null);
+  const creatorActiveTabIndexRef = useRef(activeCreatorTabIndex);
+  creatorActiveTabIndexRef.current = activeCreatorTabIndex;
   const gesturesAllowed = Boolean(!isDesktop && isActive && !isExiting && !isCoveredByOverlay && !isAnyModalOpen);
+
+  const handleCreatorSwipeProgress = useCallback(({ progress, phase }) => {
+    const ind = creatorIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = creatorActiveTabIndexRef.current;
+    const total = creatorTabs.length;
+    if (phase === "drag") {
+      const clamped = Math.max(0, Math.min(total - 1, curIdx - progress));
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${(clamped * 100).toFixed(2)}%, 0, 0)`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
+    } else if (phase === "commit") {
+      const nextIdx = Math.max(0, Math.min(total - 1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
+    }
+  }, [creatorTabs.length]);
 
   useSwipeTabs({
     ref: mobileScrollRef,
@@ -1411,6 +1433,7 @@ export default function CreatorProfileModal({
     ignoreRightAtFirst: true,
     leftEdgeExcludePx: activeCreatorTabIndex > 0 ? 44 : 24,
     rebindKey: navPushSeq,
+    onDragProgress: handleCreatorSwipeProgress,
     onChange: (nextIndex, dir) => {
       const nextTab = creatorTabs[nextIndex];
       if (!nextTab) return;
@@ -2145,8 +2168,8 @@ export default function CreatorProfileModal({
             {/* 🌟 ATELIER PROFILE TABS */}
             <div style={{ 
               ...tabsContainerStyle, 
-              justifyContent: isDesktop ? "center" : "space-around",
-              gap: isDesktop ? "40px" : "0",
+              justifyContent: "space-around",
+              gap: "0",
               borderTop: "none",
               borderBottom: "1px solid var(--atelier-hairline, rgba(255, 255, 255, 0.068))",
               top: isDesktop ? "53px" : "0px",
@@ -2157,7 +2180,7 @@ export default function CreatorProfileModal({
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
-                  borderBottom: activeTab === "posts" ? "2px solid #2e323b" : "2px solid transparent",
+                  borderBottom: "2px solid transparent",
                   opacity: activeTab === "posts" ? 1 : 0.6, 
                   color: activeTab === "posts" ? "#ffffff" : "#9ca3af" 
                 }}
@@ -2170,7 +2193,7 @@ export default function CreatorProfileModal({
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
-                  borderBottom: activeTab === "reposts" ? "2px solid #2e323b" : "2px solid transparent",
+                  borderBottom: "2px solid transparent",
                   opacity: activeTab === "reposts" ? 1 : 0.6, 
                   color: activeTab === "reposts" ? "#ffffff" : "#9ca3af" 
                 }}
@@ -2183,7 +2206,7 @@ export default function CreatorProfileModal({
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
-                  borderBottom: activeTab === "reels" ? "2px solid #2e323b" : "2px solid transparent",
+                  borderBottom: "2px solid transparent",
                   opacity: activeTab === "reels" ? 1 : 0.6, 
                   color: activeTab === "reels" ? "#ffffff" : "#9ca3af" 
                 }}
@@ -2197,7 +2220,7 @@ export default function CreatorProfileModal({
                   style={{ 
                     ...tabBtnStyle, 
                     borderTop: "none",
-                    borderBottom: activeTab === "premium" ? "2px solid #2e323b" : "2px solid transparent",
+                    borderBottom: "2px solid transparent",
                     opacity: activeTab === "premium" ? 1 : 0.6, 
                     color: activeTab === "premium" ? "#ffffff" : "#9ca3af" 
                   }}
@@ -2206,9 +2229,41 @@ export default function CreatorProfileModal({
                   {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>VIP ARCHIVE</span>}
                 </button>
               )}
+              <div
+                ref={creatorIndicatorRef}
+                style={{
+                  position: "absolute",
+                  bottom: 0,
+                  left: 0,
+                  width: `${100 / Math.max(1, creatorTabs.length)}%`,
+                  display: "flex",
+                  justifyContent: "center",
+                  pointerEvents: "none",
+                  transform: `translate3d(${activeCreatorTabIndex * 100}%, 0, 0)`,
+                  transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  willChange: "transform"
+                }}
+              >
+                <div style={{ width: isDesktop ? "44px" : "36px", height: "2px", borderRadius: "2px 2px 0 0", backgroundColor: "rgba(244, 244, 245, 0.88)" }} />
+              </div>
             </div>
 
-            {/* 🌟 GALLERY MEDIA GRID */}
+            {/* 🌟 GALLERY MEDIA GRID (Unified keyed swipe/slide viewport across loading, empty, and populated tabs) */}
+            <div style={{ width: "100%", overflowX: "clip" }}>
+            <div
+              ref={creatorTabShiftRef}
+              key={activeGroup ? "creator-group" : `creator-tab-${activeTab}`}
+              className={
+                activeGroup
+                  ? "nhm-sub-forward-in"
+                  : tabSlideDir === "forward"
+                    ? "nhm-sub-forward-in"
+                    : tabSlideDir === "backward"
+                      ? "nhm-sub-backward-in"
+                      : ""
+              }
+              style={{ width: "100%", boxSizing: "border-box" }}
+            >
             {activeTab === "premium" && !hasAccess && price > 0 && !activeGroup && displayedVideos.length > 0 && (
               <div style={{
                 margin: isDesktop ? "12px 12px 2px 12px" : "10px 12px 2px 12px",
@@ -2280,17 +2335,6 @@ export default function CreatorProfileModal({
                 </div>
               ) : (
                 <div
-                  ref={creatorTabShiftRef}
-                  key={activeGroup ? "creator-group" : `creator-tab-${activeTab}`}
-                  className={
-                    activeGroup
-                      ? "nhm-sub-forward-in"
-                      : tabSlideDir === "forward"
-                        ? "nhm-sub-forward-in"
-                        : tabSlideDir === "backward"
-                          ? "nhm-sub-backward-in"
-                          : ""
-                  }
                   style={{ 
                     padding: !activeGroup && activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
                     width: "100%",
@@ -2399,6 +2443,8 @@ export default function CreatorProfileModal({
                   )}
                 </div>
             )}
+            </div>
+            </div>
 
     </>
   );

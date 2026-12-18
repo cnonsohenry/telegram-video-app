@@ -222,7 +222,7 @@ export default function App() {
     animatingTabTimerRef.current = setTimeout(() => {
       animatingTabTimerRef.current = null;
       setAnimatingTab(null);
-    }, 230);
+    }, 290);
   }, []);
 
   useEffect(() => {

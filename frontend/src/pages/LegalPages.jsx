@@ -97,14 +97,56 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
   const activeTabDetails = LEGAL_TABS[activeTabIndex] || LEGAL_TABS[0];
   const prevTab = activeTabIndex > 0 ? LEGAL_TABS[activeTabIndex - 1] : null;
   const nextTab = activeTabIndex < LEGAL_TABS.length - 1 ? LEGAL_TABS[activeTabIndex + 1] : null;
+  const contentShiftRef = useRef(null);
+  const legalIndicatorRef = useRef(null);
+  const activeLegalIdxRef = useRef(Math.max(0, activeTabIndex));
+  activeLegalIdxRef.current = Math.max(0, activeTabIndex);
+
+  const handleLegalSwipeProgress = ({ progress, phase }) => {
+    const ind = legalIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = activeLegalIdxRef.current;
+    const curTab = LEGAL_TABS[curIdx];
+    const curEl = curTab && tabRefs.current[curTab.id];
+    if (!curEl) return;
+
+    if (phase === "drag") {
+      const targetTab = LEGAL_TABS[progress < 0 ? curIdx + 1 : curIdx - 1];
+      const nextEl = targetTab && tabRefs.current[targetTab.id];
+      const frac = Math.min(1, Math.abs(progress));
+      const nextLeft = nextEl
+        ? curEl.offsetLeft + (nextEl.offsetLeft - curEl.offsetLeft) * frac
+        : curEl.offsetLeft - progress * 20;
+      const nextWidth = nextEl
+        ? curEl.offsetWidth + (nextEl.offsetWidth - curEl.offsetWidth) * frac
+        : curEl.offsetWidth;
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${nextLeft.toFixed(1)}px, 0, 0)`;
+      ind.style.width = `${nextWidth.toFixed(1)}px`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curEl.offsetLeft}px, 0, 0)`;
+      ind.style.width = `${curEl.offsetWidth}px`;
+    } else if (phase === "commit") {
+      const targetTab = LEGAL_TABS[progress < 0 ? curIdx + 1 : curIdx - 1];
+      const nextEl = targetTab && tabRefs.current[targetTab.id];
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      if (nextEl) {
+        ind.style.transform = `translate3d(${nextEl.offsetLeft}px, 0, 0)`;
+        ind.style.width = `${nextEl.offsetWidth}px`;
+      }
+    }
+  };
 
   useSwipeTabs({
     ref: containerRef,
+    visualShiftRef: contentShiftRef,
     activeIndex: Math.max(0, activeTabIndex),
     count: LEGAL_TABS.length,
     enabled: !isDesktop && !isExiting,
     ignoreRightAtFirst: true,
     leftEdgeExcludePx: activeTabIndex > 0 ? 44 : 24,
+    onDragProgress: handleLegalSwipeProgress,
     onChange: (nextIdx) => {
       const next = LEGAL_TABS[nextIdx];
       if (next) handleTabSelect(next.id);
@@ -203,9 +245,10 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
 
             {/* Sliding Champagne Indicator Pill */}
             <div 
+              ref={legalIndicatorRef}
               style={{ 
                 ...indicatorStyle, 
-                transform: `translateX(${indicatorStyleState.left}px)`, 
+                transform: `translate3d(${indicatorStyleState.left}px, 0, 0)`, 
                 width: `${indicatorStyleState.width}px` 
               }}
             >
@@ -216,12 +259,23 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
       </div>
 
       {/* 🟢 MAIN DOCUMENT VIEW (Atelier Editorial Layout) */}
-      <div style={contentContainerStyle}>
-        <main style={{
-          padding: isDesktop ? "40px 24px 72px" : "24px 18px 56px",
-          width: "100%",
-          boxSizing: "border-box"
-        }}>
+      <div style={{ ...contentContainerStyle, overflowX: "clip" }}>
+        <main
+          ref={contentShiftRef}
+          key={`legal-${activePage}`}
+          className={
+            tabDirection === "forward"
+              ? "nhm-sub-forward-in"
+              : tabDirection === "backward"
+                ? "nhm-sub-backward-in"
+                : ""
+          }
+          style={{
+            padding: isDesktop ? "40px 24px 72px" : "24px 18px 56px",
+            width: "100%",
+            boxSizing: "border-box"
+          }}
+        >
           {/* Hero Header */}
           <div style={heroHeaderStyle}>
             <div style={charterSealStyle}>
@@ -253,16 +307,7 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
           </div>
 
           {/* Editorial Article Content */}
-          <div
-            key={`legal-${activePage}`}
-            className={`legal-article-content selectable-text${
-              tabDirection === "forward"
-                ? " nhm-sub-forward-in"
-                : tabDirection === "backward"
-                  ? " nhm-sub-backward-in"
-                  : ""
-            }`}
-          >
+          <div className="legal-article-content selectable-text">
             {renderContent()}
           </div>
 
@@ -309,7 +354,6 @@ export default function LegalPages({ onBack, initialPage = "terms", isExiting = 
         }
 
         .legal-article-content {
-          animation: legalFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1);
           font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
         }
 

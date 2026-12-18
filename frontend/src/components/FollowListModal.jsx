@@ -109,26 +109,55 @@ export default function FollowListModal({
     }
   }, [initialTab]);
 
+  const [tabSlideDir, setTabSlideDir] = useState(null);
   const handleSwitchTab = (nextTab) => {
     if (nextTab === activeTab) return;
+    setTabSlideDir(nextTab === "following" ? "forward" : "backward");
     setActiveTab(nextTab);
     onTabChange?.(nextTab);
   };
 
   const panelRef = useRef(null);
+  const listShiftRef = useRef(null);
+  const followIndicatorRef = useRef(null);
   const followTabs = ["followers", "following"];
-  const activeFollowTabIndex = followTabs.indexOf(activeTab);
+  const activeFollowTabIndex = Math.max(0, followTabs.indexOf(activeTab));
+  const activeFollowIdxRef = useRef(activeFollowTabIndex);
+  activeFollowIdxRef.current = activeFollowTabIndex;
+
+  const handleFollowSwipeProgress = useCallback(({ progress, phase }) => {
+    const ind = followIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = activeFollowIdxRef.current;
+    if (phase === "drag") {
+      const clamped = Math.max(0, Math.min(1, curIdx - progress));
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${(clamped * 100).toFixed(2)}%, 0, 0)`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
+    } else if (phase === "commit") {
+      const nextIdx = Math.max(0, Math.min(1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
+    }
+  }, []);
 
   useSwipeTabs({
     ref: panelRef,
-    activeIndex: Math.max(0, activeFollowTabIndex),
+    visualShiftRef: listShiftRef,
+    activeIndex: activeFollowTabIndex,
     count: followTabs.length,
     enabled: !isDesktop && Boolean(isActive) && !isExiting,
     ignoreRightAtFirst: true,
     leftEdgeExcludePx: activeFollowTabIndex > 0 ? 44 : 24,
-    onChange: (nextIdx) => {
+    onDragProgress: handleFollowSwipeProgress,
+    onChange: (nextIdx, dir) => {
       const nextTab = followTabs[nextIdx];
-      if (nextTab) handleSwitchTab(nextTab);
+      if (nextTab) {
+        setTabSlideDir(dir);
+        handleSwitchTab(nextTab);
+      }
     }
   });
 
@@ -307,14 +336,14 @@ export default function FollowListModal({
   const renderFollowListBody = () => (
     <>
       {/* Segmented Tabs: Followers | Following */}
-      <div style={isDesktop ? styles.tabsRowDesktop : styles.tabsRow}>
+      <div style={{ ...(isDesktop ? styles.tabsRowDesktop : styles.tabsRow), position: "relative" }}>
         <button
           onClick={() => handleSwitchTab("followers")}
           className="follow-tab-btn"
           style={{
             ...styles.tabBtn,
             color: activeTab === "followers" ? "#f4f4f5" : "#8e929c",
-            borderBottom: activeTab === "followers" ? "2px solid #f3f4f6" : "2px solid transparent"
+            borderBottom: "2px solid transparent"
           }}
         >
           <span className="nhm-tabular" style={{ fontWeight: "700", color: activeTab === "followers" ? "#f4f4f5" : "#8e929c" }}>
@@ -328,7 +357,7 @@ export default function FollowListModal({
           style={{
             ...styles.tabBtn,
             color: activeTab === "following" ? "#f4f4f5" : "#8e929c",
-            borderBottom: activeTab === "following" ? "2px solid #f3f4f6" : "2px solid transparent"
+            borderBottom: "2px solid transparent"
           }}
         >
           <span className="nhm-tabular" style={{ fontWeight: "700", color: activeTab === "following" ? "#f4f4f5" : "#8e929c" }}>
@@ -336,6 +365,23 @@ export default function FollowListModal({
           </span>{" "}
           Following
         </button>
+        <div
+          ref={followIndicatorRef}
+          style={{
+            position: "absolute",
+            bottom: 0,
+            left: 0,
+            width: "50%",
+            display: "flex",
+            justifyContent: "center",
+            pointerEvents: "none",
+            transform: `translate3d(${activeFollowTabIndex * 100}%, 0, 0)`,
+            transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+            willChange: "transform"
+          }}
+        >
+          <div style={{ width: "56%", maxWidth: "110px", height: "2px", borderRadius: "2px 2px 0 0", backgroundColor: "#f3f4f6" }} />
+        </div>
       </div>
 
       {/* Search Input (hidden if private) */}
@@ -368,7 +414,19 @@ export default function FollowListModal({
       )}
 
       {/* List Body */}
-      <div style={isDesktop ? styles.listContainerDesktop : styles.listContainer}>
+      <div style={{ ...(isDesktop ? styles.listContainerDesktop : styles.listContainer), overflowX: "clip" }}>
+        <div
+          ref={listShiftRef}
+          key={`follow-tab-${activeTab}`}
+          className={
+            tabSlideDir === "forward"
+              ? "nhm-sub-forward-in"
+              : tabSlideDir === "backward"
+                ? "nhm-sub-backward-in"
+                : ""
+          }
+          style={{ width: "100%" }}
+        >
         {loading ? (
           <div style={styles.centerState}>
             <div className="spinner" style={{ width: 26, height: 26, borderWidth: 2 }} />
@@ -498,6 +556,7 @@ export default function FollowListModal({
             );
           })
         )}
+        </div>
       </div>
     </>
   );

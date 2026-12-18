@@ -101,6 +101,8 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   const [unlockedVideos, setUnlockedVideos] = useState(new Set());
   const [searchTerm, setSearchTerm] = useState("");
   const [videoCache, setVideoCache] = useState({});
+  const videoCacheRef = useRef(videoCache);
+  videoCacheRef.current = videoCache;
   const [cacheOrder, setCacheOrder] = useState([]); 
   const [isChangingTab, setIsChangingTab] = useState(false);
   const [activeGroup, setActiveGroup] = useState(null);
@@ -162,6 +164,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   // 🟢 Slidable Category Tabs & TikTok-Style Sliding Indicator
   const tabsNavRef = useRef(null);
   const tabRefs = useRef([]);
+  const homeIndicatorRef = useRef(null);
   const [indicatorStyleState, setIndicatorStyleState] = useState({ left: 0, width: 36 });
   const [scrollBlendSide, setScrollBlendSide] = useState(() => 
     activeTab >= Math.ceil(APP_CONFIG.tabs.length / 2) ? "left" : "right"
@@ -559,7 +562,15 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     if (index !== prevIdx) {
       setTabSlideDir(index > prevIdx ? "forward" : "backward");
     }
-    setIsChangingTab(true); 
+    const targetCatName = APP_CONFIG.categories[index];
+    const hasWarmCache = Boolean(
+      targetCatName &&
+      !["trends", "knacks", "baddies", "hotties", "amateurs", "premium"].includes(targetCatName) &&
+      videoCacheRef.current[targetCatName]?.length > 0
+    );
+    if (!hasWarmCache) {
+      setIsChangingTab(true);
+    }
     setActiveTab(index);
     activeCategoryRef.current = index;
     
@@ -638,12 +649,48 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   }, [scrollToTop, getScrollY, setScrollY]);
 
   // 🟢 Live finger-following swipe between categories & swipe-right to close opened album
+  const handleHomeSwipeProgress = useCallback(({ progress, phase }) => {
+    const ind = homeIndicatorRef.current;
+    if (!ind) return;
+    const curIdx = activeCategoryRef.current;
+    const curEl = tabRefs.current[curIdx];
+    if (!curEl) return;
+
+    if (phase === "drag") {
+      const targetIdx = progress < 0 ? curIdx + 1 : curIdx - 1;
+      const nextEl = tabRefs.current[targetIdx];
+      const frac = Math.min(1, Math.abs(progress));
+      const nextLeft = nextEl
+        ? curEl.offsetLeft + (nextEl.offsetLeft - curEl.offsetLeft) * frac
+        : curEl.offsetLeft - progress * 22;
+      const nextWidth = nextEl
+        ? curEl.offsetWidth + (nextEl.offsetWidth - curEl.offsetWidth) * frac
+        : curEl.offsetWidth;
+      ind.style.transition = "none";
+      ind.style.transform = `translate3d(${nextLeft.toFixed(1)}px, 0, 0)`;
+      ind.style.width = `${nextWidth.toFixed(1)}px`;
+    } else if (phase === "cancel") {
+      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transform = `translate3d(${curEl.offsetLeft}px, 0, 0)`;
+      ind.style.width = `${curEl.offsetWidth}px`;
+    } else if (phase === "commit") {
+      const targetIdx = progress < 0 ? curIdx + 1 : curIdx - 1;
+      const nextEl = tabRefs.current[targetIdx];
+      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      if (nextEl) {
+        ind.style.transform = `translate3d(${nextEl.offsetLeft}px, 0, 0)`;
+        ind.style.width = `${nextEl.offsetWidth}px`;
+      }
+    }
+  }, []);
+
   useSwipeTabs({
     ref: mobileFeedWrapRef,
     visualShiftRef: homeGridShiftRef,
     activeIndex: activeTab,
     count: APP_CONFIG.tabs.length,
     enabled: !isDesktop && isActive && !isAnyModalOpen && !activeGroup,
+    onDragProgress: handleHomeSwipeProgress,
     onChange: (nextIndex, dir) => {
       setTabSlideDir(dir);
       handleTabClick(nextIndex);
@@ -1232,9 +1279,10 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                 </button>
               ))}
               <div 
+                ref={homeIndicatorRef}
                 style={{ 
                   ...indicatorStyle, 
-                  transform: `translateX(${indicatorStyleState.left}px)`, 
+                  transform: `translate3d(${indicatorStyleState.left}px, 0, 0)`, 
                   width: `${indicatorStyleState.width}px` 
                 }}
               >
@@ -1301,12 +1349,12 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
               minHeight: "100svh"
             }}>
               <div
-                ref={homeGridShiftRef}
                 style={{ 
                   paddingTop: isDesktop ? "76px" : "92px", 
                   paddingLeft: isDesktop ? "25px" : "15px",
                   paddingRight: isDesktop ? "25px" : "15px",
-                  paddingBottom: "80px"
+                  paddingBottom: "80px",
+                  overflowX: "clip"
                 }}>
                  
                  {activeGroup && (
@@ -1385,6 +1433,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                  )}
 
                  <div
+                   ref={homeGridShiftRef}
                    key={activeGroup ? "home-group" : `home-cat-${currentCategory}`}
                    className={
                      activeGroup
@@ -1559,8 +1608,8 @@ const skeletonSocket = { width: "100%", aspectRatio: "9/16", background: "#14161
 const mobileNavWrapper = { position: "relative", width: "100%", background: "var(--bg-color, #0a0b0d)", borderBottom: "none", zIndex: 1000 };
 const mobileNavStyle = { display: "flex", alignItems: "center", overflowX: "auto", overflowY: "hidden", whiteSpace: "nowrap", scrollbarWidth: "none", msOverflowStyle: "none", WebkitOverflowScrolling: "touch", scrollBehavior: "smooth", position: "relative", padding: "0 8px" };
 const tabButtonStyle = { flexShrink: 0, padding: "10px 10px 9px 10px", background: "none", border: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer", WebkitTapHighlightColor: "transparent", outline: "none" };
-const indicatorStyle = { position: "absolute", bottom: 0, left: 0, display: "flex", justifyContent: "center", transition: "transform 0.3s cubic-bezier(0.25, 1, 0.5, 1), width 0.3s cubic-bezier(0.25, 1, 0.5, 1)", pointerEvents: "none", zIndex: 2 };
-const indicatorPillStyle = { width: "24px", height: "2px", borderRadius: "2px", background: "#2f333f" };
+const indicatorStyle = { position: "absolute", bottom: 0, left: 0, display: "flex", justifyContent: "center", transition: "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)", pointerEvents: "none", zIndex: 2, willChange: "transform, width" };
+const indicatorPillStyle = { width: "26px", height: "2px", borderRadius: "2px", background: "rgba(244, 244, 245, 0.88)" };
 const sidebarStyle = { width: "80px", height: "100%", position: "absolute", top: 0, left: 0, display: "flex", flexDirection: "column", gap: "6px", background: "var(--bg-color, #0a0b0d)", borderRight: "none", padding: "16px 0", boxSizing: "border-box" };
 const desktopTabButtonStyle = { display: "flex", alignItems: "center", justifyContent: "center", position: "relative", border: "none", borderRadius: "9999px", cursor: "pointer", width: "calc(100% - 16px)", margin: "0 8px", height: "46px", transition: "background-color 0.2s ease, color 0.2s ease", outline: "none" };
 const showMoreButtonStyle = { 

@@ -549,8 +549,8 @@ body.ad-free-mode #at-sharing-guide {
 /* 🟢 8. DIRECTIONAL FORWARD & BACKWARD NAVIGATION TRANSITIONS */
 @keyframes nhmTabForwardIn {
   0% {
-    opacity: 0.72;
-    transform: translate3d(26px, 0, 0);
+    opacity: 0.36;
+    transform: translate3d(18%, 0, 0);
   }
   100% {
     opacity: 1;
@@ -560,8 +560,8 @@ body.ad-free-mode #at-sharing-guide {
 
 @keyframes nhmTabBackwardIn {
   0% {
-    opacity: 0.72;
-    transform: translate3d(-26px, 0, 0);
+    opacity: 0.36;
+    transform: translate3d(-18%, 0, 0);
   }
   100% {
     opacity: 1;
@@ -571,12 +571,12 @@ body.ad-free-mode #at-sharing-guide {
 
 /* Important: no forwards fill so fixed child headers inside tabs keep viewport anchor */
 .nhm-tab-forward-in {
-  animation: nhmTabForwardIn 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nhmTabForwardIn 270ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, opacity;
 }
 
 .nhm-tab-backward-in {
-  animation: nhmTabBackwardIn 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nhmTabBackwardIn 270ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, opacity;
 }
 
@@ -622,8 +622,8 @@ body.ad-free-mode #at-sharing-guide {
 
 @keyframes nhmSubForwardIn {
   0% {
-    opacity: 0;
-    transform: translate3d(22px, 0, 0);
+    opacity: 0.14;
+    transform: translate3d(30%, 0, 0);
   }
   100% {
     opacity: 1;
@@ -633,8 +633,8 @@ body.ad-free-mode #at-sharing-guide {
 
 @keyframes nhmSubBackwardIn {
   0% {
-    opacity: 0;
-    transform: translate3d(-22px, 0, 0);
+    opacity: 0.14;
+    transform: translate3d(-30%, 0, 0);
   }
   100% {
     opacity: 1;
@@ -643,11 +643,13 @@ body.ad-free-mode #at-sharing-guide {
 }
 
 .nhm-sub-forward-in {
-  animation: nhmSubForwardIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nhmSubForwardIn 295ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 .nhm-sub-backward-in {
-  animation: nhmSubBackwardIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nhmSubBackwardIn 295ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 @keyframes nhmBackdropIn {
