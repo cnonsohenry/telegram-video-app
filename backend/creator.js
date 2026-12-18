@@ -657,6 +657,7 @@ router.post("/upload-image", authenticateToken, imageUploadLimiter, upload.singl
                    COALESCE(is_banned, FALSE) AS is_banned, ban_reason,
                    display_name, creator_bio, banner_url, creator_category, 
                    subscription_price, social_links, is_verified, location, website,
+                   public_telegram_username, public_telegram_url, public_telegram_created_at,
                    email_verified, kyc_status, kyc_verified_at`,
         [r2Res.url, effectiveUserId]
       );
@@ -1081,6 +1082,7 @@ router.post("/kyc/submit", authenticateToken, kycSubmitLimiter, async (req, res)
        RETURNING id, email, username, avatar_url, role, settings, is_premium,
                  is_creator, display_name, creator_bio, banner_url, creator_category,
                  subscription_price, social_links, is_verified, location, website,
+                 public_telegram_username, public_telegram_url, public_telegram_created_at,
                  COALESCE(stars_balance, 0)::int as stars_balance,
                  COALESCE(earned_stars, 0)::int as earned_stars,
                  email_verified, kyc_status, kyc_rejection_reason, kyc_verified_at`,
@@ -1214,6 +1216,7 @@ router.post("/upgrade", authenticateToken, async (req, res) => {
       RETURNING id, email, username, avatar_url, role, settings, is_premium,
                 is_creator, display_name, creator_bio, banner_url, creator_category, 
                 subscription_price, social_links, is_verified, location, website,
+                public_telegram_username, public_telegram_url, public_telegram_created_at,
                 COALESCE(stars_balance, 0)::int as stars_balance,
                 COALESCE(earned_stars, 0)::int as earned_stars,
                 email_verified, kyc_status, kyc_verified_at;
@@ -1314,6 +1317,7 @@ const handleUpdateProfile = async (req, res) => {
                 COALESCE(is_banned, FALSE) as is_banned, ban_reason,
                 display_name, creator_bio, banner_url, creator_category, 
                 subscription_price, social_links, is_verified, location, website,
+                public_telegram_username, public_telegram_url, public_telegram_created_at,
                 COALESCE(stars_balance, 0)::int as stars_balance,
                 COALESCE(earned_stars, 0)::int as earned_stars,
                 email_verified, kyc_status, kyc_verified_at;
@@ -3373,6 +3377,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
               (password_hash IS NOT NULL) AS has_password,
               telegram_user_id, source_channel, display_name, creator_bio, banner_url, creator_category, 
               subscription_price, social_links, is_verified, location, website, created_at,
+              public_telegram_channel_id, public_telegram_username, public_telegram_url, public_telegram_created_at,
               COALESCE(email_verified, FALSE) as email_verified, COALESCE(kyc_status, 'unverified') as kyc_status
        FROM app_users 
        WHERE LOWER(username) = LOWER($1) 
@@ -3846,6 +3851,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
       delete safeCreatorPayload.stars_balance;
       delete safeCreatorPayload.earned_stars;
       delete safeCreatorPayload.has_password;
+      delete safeCreatorPayload.public_telegram_channel_id;
     }
 
     res.json({

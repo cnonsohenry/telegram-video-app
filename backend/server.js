@@ -296,6 +296,11 @@ async function initDatabase() {
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS kyc_status VARCHAR(20) DEFAULT 'none';
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS kyc_rejection_reason TEXT;
         ALTER TABLE app_users ADD COLUMN IF NOT EXISTS kyc_verified_at TIMESTAMP;
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS public_telegram_channel_id TEXT;
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS public_telegram_username TEXT;
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS public_telegram_url TEXT;
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS public_telegram_created_at TIMESTAMP;
+        CREATE INDEX IF NOT EXISTS idx_app_users_public_tg_channel ON app_users(public_telegram_channel_id) WHERE public_telegram_channel_id IS NOT NULL;
 
         UPDATE app_users SET email_verified = TRUE WHERE google_id IS NOT NULL OR is_managed = TRUE OR is_verified = TRUE;
         UPDATE app_users SET kyc_status = 'verified' WHERE (is_managed = TRUE OR is_verified = TRUE) AND (kyc_status IS NULL OR kyc_status IN ('none', 'unverified'));

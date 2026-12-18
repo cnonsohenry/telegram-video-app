@@ -4908,6 +4908,411 @@ router.post("/engine-tasks/service/restart", authenticateToken, isAdmin, (req, r
   forwardEngineTaskProxy(req, res, { method: "POST", enginePath: "/api/admin-tasks/service/restart", data: req.body || {}, timeout: 30000 })
 );
 
+/* =====================================================================
+   PUBLIC TELEGRAM CREATOR CHANNELS (ISOLATED ACCOUNT #2 PIPELINE API)
+   - Never mutates app_users.source_channel (Account #1 private intake)
+   - Strictly filters to public/non-VIP r2: preview clips
+===================================================================== */
+const PUBLIC_CHANNELS_ENGINE_KEYS = () =>
+  [
+    process.env.API_UPLOAD_KEY,
+    process.env.SIGNING_SECRET,
+    process.env.JWT_SECRET,
+    process.env.ADMIN_PASSWORD,
+    process.env.WATERMARK_API_KEY,
+    process.env.ENGINE_API_KEY,
+  ].filter(Boolean);
+
+const requireAdminOrEngineKey = (req, res, next) => {
+  const providedKey = String(
+    req.headers["x-api-key"] ||
+    req.headers["x-api-secret"] ||
+    req.query?.api_key ||
+    ""
+  ).trim();
+  if (providedKey && PUBLIC_CHANNELS_ENGINE_KEYS().includes(providedKey)) {
+    req.isEngineApiAuth = true;
+    return next();
+  }
+  return authenticateToken(req, res, () => isAdmin(req, res, next));
+};
+
+const OFFICIAL_CANONICAL_CREATORS = new Set(["naijaxxx", "naijahomemade"]);
+
+router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res) => {
+  try {
+    const minTotalVideos = Math.max(1, Math.min(500, parseInt(req.query.min_total_videos, 10) || 15));
+    const min7dVideos = Math.max(0, Math.min(200, parseInt(req.query.min_7d_videos, 10) || 10));
+    const minPublicVideos = Math.max(1, Math.min(100, parseInt(req.query.min_public_videos, 10) || 3));
+    const includeExisting = ["1", "true", "yes"].includes(String(req.query.include_existing || "0").toLowerCase());
+    const onlyExisting = ["1", "true", "yes"].includes(String(req.query.only_existing || "0").toLowerCase());
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 30));
+    const videosPerCreator = Math.max(0, Math.min(15, parseInt(req.query.videos_per_creator, 10) || 8));
+
+    let channelFilterSql = "";
+    if (onlyExisting) {
+      channelFilterSql = "AND COALESCE(public_telegram_channel_id, '') <> ''";
+    } else if (!includeExisting) {
+      channelFilterSql = "AND COALESCE(public_telegram_channel_id, '') = ''";
+    }
+
+    const creatorsRes = await pool.query(
+      `SELECT id, username, display_name, creator_bio, creator_category, avatar_url,
+              subscription_price, is_verified, telegram_user_id,
+              public_telegram_channel_id, public_telegram_username,
+              public_telegram_url, public_telegram_created_at, created_at
+       FROM app_users
+       WHERE is_managed = TRUE
+         AND COALESCE(is_banned, FALSE) = FALSE
+         AND COALESCE(is_userbot, FALSE) = FALSE
+         AND LOWER(username) NOT IN ('naijaxxx', 'naijahomemade')
+         ${channelFilterSql}
+       ORDER BY id ASC`
+    );
+
+    const creators = creatorsRes.rows || [];
+    if (creators.length === 0) {
+      return res.json({
+        success: true,
+        criteria: { min_total_videos: minTotalVideos, min_7d_videos: min7dVideos, min_public_videos: minPublicVideos, include_existing: includeExisting, only_existing: onlyExisting },
+        total_eligible: 0,
+        creators: [],
+      });
+    }
+
+    // Build numeric uploader ID -> creator ID map (strictly bigint, zero ::text casts)
+    const uploaderToCreatorId = new Map();
+    const uploaderIdSet = new Set();
+    for (const c of creators) {
+      const cidStr = String(c.id);
+      uploaderToCreatorId.set(cidStr, c.id);
+      uploaderIdSet.add(cidStr);
+      if (c.telegram_user_id != null && /^-?\d+$/.test(String(c.telegram_user_id))) {
+        const tgStr = String(c.telegram_user_id);
+        if (!uploaderToCreatorId.has(tgStr)) {
+          uploaderToCreatorId.set(tgStr, c.id);
+        }
+        uploaderIdSet.add(tgStr);
+      }
+    }
+    const allUploaderIds = Array.from(uploaderIdSet);
+
+    const [videoStatsRes, followStatsRes] = await Promise.all([
+      pool.query(
+        `SELECT v.uploader_id,
+                COUNT(*)::int AS total_videos,
+                COUNT(*) FILTER (
+                  WHERE LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
+                    AND COALESCE(v.is_premium, FALSE) = FALSE
+                    AND v.cloudflare_id LIKE 'r2:%'
+                    AND (v.duration IS NULL OR v.duration <= 95)
+                )::int AS public_videos_total,
+                COUNT(*) FILTER (WHERE v.created_at >= NOW() - INTERVAL '7 days')::int AS videos_7d,
+                COUNT(*) FILTER (
+                  WHERE v.created_at >= NOW() - INTERVAL '7 days'
+                    AND LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
+                    AND COALESCE(v.is_premium, FALSE) = FALSE
+                    AND v.cloudflare_id LIKE 'r2:%'
+                    AND (v.duration IS NULL OR v.duration <= 95)
+                )::int AS public_videos_7d,
+                COALESCE(SUM(CASE WHEN v.created_at >= NOW() - INTERVAL '30 days' THEN COALESCE(v.views, 0) ELSE 0 END), 0)::bigint AS views_30d,
+                MAX(v.created_at) AS last_video_at
+         FROM videos v
+         WHERE v.uploader_id = ANY($1::BIGINT[])
+           AND LOWER(COALESCE(v.category, '')) != 'community'
+         GROUP BY v.uploader_id`,
+        [allUploaderIds]
+      ),
+      pool.query(
+        `SELECT creator_id, COUNT(*)::int AS followers_count
+         FROM creator_follows
+         WHERE creator_id = ANY($1::BIGINT[])
+         GROUP BY creator_id`,
+        [allUploaderIds]
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const statsByCreator = new Map();
+    for (const row of videoStatsRes.rows || []) {
+      const cid = uploaderToCreatorId.get(String(row.uploader_id));
+      if (!cid) continue;
+      const cur = statsByCreator.get(cid) || {
+        total_videos: 0,
+        public_videos_total: 0,
+        videos_7d: 0,
+        public_videos_7d: 0,
+        views_30d: 0,
+        last_video_at: null,
+      };
+      cur.total_videos += Number(row.total_videos || 0);
+      cur.public_videos_total += Number(row.public_videos_total || 0);
+      cur.videos_7d += Number(row.videos_7d || 0);
+      cur.public_videos_7d += Number(row.public_videos_7d || 0);
+      cur.views_30d += Number(row.views_30d || 0);
+      if (row.last_video_at && (!cur.last_video_at || new Date(row.last_video_at) > new Date(cur.last_video_at))) {
+        cur.last_video_at = row.last_video_at;
+      }
+      statsByCreator.set(cid, cur);
+    }
+
+    const followersByCreator = new Map();
+    for (const row of followStatsRes.rows || []) {
+      const cid = uploaderToCreatorId.get(String(row.creator_id));
+      if (!cid) continue;
+      followersByCreator.set(cid, (followersByCreator.get(cid) || 0) + Number(row.followers_count || 0));
+    }
+
+    const ranked = [];
+    for (const c of creators) {
+      const st = statsByCreator.get(c.id) || {
+        total_videos: 0,
+        public_videos_total: 0,
+        videos_7d: 0,
+        public_videos_7d: 0,
+        views_30d: 0,
+        last_video_at: null,
+      };
+      const followersCount = followersByCreator.get(c.id) || 0;
+      const hasChannel = Boolean(c.public_telegram_channel_id);
+
+      // Existing channels stay eligible for daily feed sync even if 7d dips slightly;
+      // newly created channels must pass full "very active" gate.
+      if (!onlyExisting && !hasChannel) {
+        if (st.total_videos < minTotalVideos) continue;
+        if (st.videos_7d < min7dVideos) continue;
+        if (st.public_videos_total < minPublicVideos) continue;
+      } else if (onlyExisting && st.public_videos_total < 1) {
+        continue;
+      }
+
+      const activityScore = Number(
+        (
+          st.public_videos_7d * 18 +
+          st.videos_7d * 8 +
+          Math.min(st.total_videos, 150) * 1.5 +
+          Math.log10(st.views_30d + 10) * 20 +
+          Math.min(followersCount, 500) * 0.4
+        ).toFixed(2)
+      );
+
+      ranked.push({
+        id: c.id,
+        username: c.username,
+        display_name: c.display_name || c.username,
+        creator_bio: c.creator_bio || "",
+        creator_category: c.creator_category || "Creator",
+        avatar_url: c.avatar_url || "",
+        subscription_price: Number(c.subscription_price || 0),
+        is_verified: Boolean(c.is_verified),
+        public_telegram_channel_id: c.public_telegram_channel_id || null,
+        public_telegram_username: c.public_telegram_username || null,
+        public_telegram_url: c.public_telegram_url || null,
+        public_telegram_created_at: c.public_telegram_created_at || null,
+        total_videos: st.total_videos,
+        public_videos_total: st.public_videos_total,
+        videos_7d: st.videos_7d,
+        public_videos_7d: st.public_videos_7d,
+        views_30d: st.views_30d,
+        followers_count: followersCount,
+        last_video_at: st.last_video_at,
+        activity_score: activityScore,
+        recent_public_videos: [],
+        _tg_id: c.telegram_user_id || null,
+      });
+    }
+
+    ranked.sort((a, b) => b.activity_score - a.activity_score || b.videos_7d - a.videos_7d || b.total_videos - a.total_videos);
+    const totalEligible = ranked.length;
+    const selected = ranked.slice(0, limit);
+
+    // Fetch up to N recent strictly non-VIP r2: preview clips ONLY for selected creators
+    if (videosPerCreator > 0 && selected.length > 0) {
+      const selectedUploaderIds = [];
+      const selectedMap = new Map();
+      for (const item of selected) {
+        selectedUploaderIds.push(String(item.id));
+        selectedMap.set(String(item.id), item);
+        if (item._tg_id != null && /^-?\d+$/.test(String(item._tg_id))) {
+          selectedUploaderIds.push(String(item._tg_id));
+          if (!selectedMap.has(String(item._tg_id))) {
+            selectedMap.set(String(item._tg_id), item);
+          }
+        }
+      }
+
+      const recentClipsRes = await pool.query(
+        `WITH RankedPublicClips AS (
+           SELECT v.message_id, v.uploader_id, v.cloudflare_id, v.caption, v.category,
+                  v.duration, v.views, v.created_at,
+                  ROW_NUMBER() OVER (PARTITION BY v.uploader_id ORDER BY v.created_at DESC) AS rn
+           FROM videos v
+           WHERE v.uploader_id = ANY($1::BIGINT[])
+             AND LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
+             AND COALESCE(v.is_premium, FALSE) = FALSE
+             AND v.cloudflare_id LIKE 'r2:%'
+             AND (v.duration IS NULL OR v.duration <= 95)
+         )
+         SELECT message_id, uploader_id, cloudflare_id, caption, category, duration, views, created_at
+         FROM RankedPublicClips
+         WHERE rn <= $2
+         ORDER BY created_at DESC`,
+        [Array.from(new Set(selectedUploaderIds)), videosPerCreator]
+      );
+
+      for (const clip of recentClipsRes.rows || []) {
+        const target = selectedMap.get(String(clip.uploader_id));
+        if (!target) continue;
+        if (target.recent_public_videos.length >= videosPerCreator) continue;
+        target.recent_public_videos.push({
+          message_id: clip.message_id,
+          cloudflare_id: clip.cloudflare_id,
+          r2_key: String(clip.cloudflare_id || "").replace(/^r2:/, ""),
+          caption: clip.caption || "",
+          category: clip.category || "baddies",
+          duration: clip.duration != null ? Number(clip.duration) : null,
+          views: Number(clip.views || 0),
+          created_at: clip.created_at,
+        });
+      }
+    }
+
+    const cleaned = selected.map(({ _tg_id, ...rest }) => rest);
+    return res.json({
+      success: true,
+      criteria: {
+        min_total_videos: minTotalVideos,
+        min_7d_videos: min7dVideos,
+        min_public_videos: minPublicVideos,
+        include_existing: includeExisting,
+        only_existing: onlyExisting,
+      },
+      total_eligible: totalEligible,
+      returned: cleaned.length,
+      creators: cleaned,
+    });
+  } catch (err) {
+    console.error("[PUBLIC CHANNELS ELIGIBLE ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to fetch eligible creators" });
+  }
+});
+
+router.post("/public-channels/register", requireAdminOrEngineKey, async (req, res) => {
+  try {
+    const {
+      creator_id,
+      username,
+      channel_id,
+      channel_username,
+      channel_url,
+      sync_social_link = true,
+      allow_official = false,
+    } = req.body || {};
+
+    if (!creator_id && !username) {
+      return res.status(400).json({ error: "creator_id or username is required" });
+    }
+    const cleanChannelId = String(channel_id || "").trim();
+    const cleanUrl = String(channel_url || "").trim();
+    const cleanChannelUsername = String(channel_username || "").trim().replace(/^@+/, "") || null;
+
+    if (!cleanChannelId || !/^-?\d+$/.test(cleanChannelId)) {
+      return res.status(400).json({ error: "Valid numeric channel_id is required" });
+    }
+    if (!cleanUrl || !/^https?:\/\/(t\.me|telegram\.me)\//i.test(cleanUrl)) {
+      return res.status(400).json({ error: "Valid https://t.me/... channel_url is required" });
+    }
+
+    const lookupRes = creator_id
+      ? await pool.query(
+          `SELECT id, username, is_managed, source_channel, social_links
+           FROM app_users WHERE id = $1 LIMIT 1`,
+          [Number(creator_id)]
+        )
+      : await pool.query(
+          `SELECT id, username, is_managed, source_channel, social_links
+           FROM app_users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
+          [String(username).trim()]
+        );
+
+    if (lookupRes.rows.length === 0) {
+      return res.status(404).json({ error: "Creator not found" });
+    }
+
+    const target = lookupRes.rows[0];
+    if (!allow_official && OFFICIAL_CANONICAL_CREATORS.has(String(target.username || "").toLowerCase())) {
+      return res.status(403).json({ error: "Canonical official accounts are excluded by default" });
+    }
+    if (String(target.source_channel || "").trim() === cleanChannelId) {
+      return res.status(409).json({ error: "Security guard: public channel_id cannot match private source_channel" });
+    }
+
+    // NEVER touch source_channel; update public_telegram_* and sync social_links.telegram cleanly
+    const updateRes = await pool.query(
+      `UPDATE app_users
+       SET public_telegram_channel_id = $1,
+           public_telegram_username = $2,
+           public_telegram_url = $3,
+           public_telegram_created_at = COALESCE(public_telegram_created_at, NOW()),
+           social_links = CASE
+             WHEN $4::BOOLEAN = TRUE
+             THEN jsonb_set(COALESCE(social_links, '{}'::jsonb), '{telegram}', to_jsonb($3::text), true)
+             ELSE social_links
+           END
+       WHERE id = $5
+       RETURNING id, username, display_name, is_managed,
+                 public_telegram_channel_id, public_telegram_username,
+                 public_telegram_url, public_telegram_created_at, social_links`,
+      [cleanChannelId, cleanChannelUsername, cleanUrl, Boolean(sync_social_link), target.id]
+    );
+
+    return res.json({
+      success: true,
+      creator: updateRes.rows[0],
+    });
+  } catch (err) {
+    console.error("[PUBLIC CHANNELS REGISTER ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to register public channel" });
+  }
+});
+
+router.get("/public-channels/overview", requireAdminOrEngineKey, async (req, res) => {
+  try {
+    const [summaryRes, recentRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE is_managed = TRUE AND COALESCE(is_banned, FALSE) = FALSE AND COALESCE(is_userbot, FALSE) = FALSE)::int AS total_managed,
+           COUNT(*) FILTER (WHERE is_managed = TRUE AND COALESCE(public_telegram_channel_id, '') <> '')::int AS provisioned_count,
+           COUNT(*) FILTER (WHERE is_managed = TRUE AND COALESCE(public_telegram_username, '') <> '')::int AS public_username_count,
+           COUNT(*) FILTER (WHERE is_managed = TRUE AND COALESCE(public_telegram_channel_id, '') <> '' AND COALESCE(public_telegram_username, '') = '')::int AS invite_link_count
+         FROM app_users`
+      ),
+      pool.query(
+        `SELECT id, username, display_name, avatar_url, creator_category,
+                public_telegram_channel_id, public_telegram_username,
+                public_telegram_url, public_telegram_created_at
+         FROM app_users
+         WHERE is_managed = TRUE AND COALESCE(public_telegram_channel_id, '') <> ''
+         ORDER BY public_telegram_created_at DESC NULLS LAST, id DESC
+         LIMIT 50`
+      ),
+    ]);
+
+    return res.json({
+      success: true,
+      summary: summaryRes.rows[0] || {
+        total_managed: 0,
+        provisioned_count: 0,
+        public_username_count: 0,
+        invite_link_count: 0,
+      },
+      channels: recentRes.rows || [],
+    });
+  } catch (err) {
+    console.error("[PUBLIC CHANNELS OVERVIEW ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to load public channels overview" });
+  }
+});
+
 router.use(
   "/ai-audit",
   createAdminAiAuditRouter({

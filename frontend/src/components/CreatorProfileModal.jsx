@@ -32,7 +32,7 @@ import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { formatStars, getPremiumVideoUnlockStars, openPremiumUnlockModal } from "../utils/stars";
 import { isUserSubscribedToCreator } from "../utils/subscription";
-import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks } from "../utils/bioLinks";
+import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks, resolveCreatorTelegramLink } from "../utils/bioLinks";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
@@ -1860,27 +1860,45 @@ export default function CreatorProfileModal({
                 )}
 
                 {/* Links & Meta */}
-                {(creatorData?.website || creatorData?.location) && (
-                  <div style={metaRowStyle}>
-                    {creatorData?.website && (
-                      <a 
-                        href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
-                        target="_blank" 
-                        rel="noopener noreferrer" 
-                        style={websiteLinkStyle}
-                      >
-                        <Link2 size={13} color={CALM_LINK_BLUE} />
-                        <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
-                      </a>
-                    )}
-                    {creatorData?.location && (
-                      <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <MapPin size={13} color="#8e8e93" />
-                        <span>{creatorData.location}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const telegramChannelLink = resolveCreatorTelegramLink(creatorData);
+                  if (!creatorData?.website && !telegramChannelLink && !creatorData?.location) return null;
+                  return (
+                    <div style={metaRowStyle}>
+                      {telegramChannelLink && (
+                        <a
+                          href={telegramChannelLink.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                          title="Open Telegram Channel"
+                        >
+                          <FaTelegram size={13} color={CALM_LINK_BLUE} />
+                          <span>{telegramChannelLink.label}</span>
+                        </a>
+                      )}
+                      {creatorData?.website && (
+                        <a 
+                          href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
+                          target="_blank" 
+                          rel="noopener noreferrer" 
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                        >
+                          <Link2 size={13} color={CALM_LINK_BLUE} />
+                          <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
+                        </a>
+                      )}
+                      {creatorData?.location && (
+                        <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          <MapPin size={13} color="#8e8e93" />
+                          <span>{creatorData.location}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               /* DESKTOP HEADER */
@@ -2081,27 +2099,45 @@ export default function CreatorProfileModal({
                 )}
 
                 {/* Links & Meta */}
-                {(creatorData?.website || creatorData?.location) && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#8e8e93" }}>
-                    {creatorData?.website && (
-                      <a 
-                        href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
-                        target="_blank" 
-                        rel="noopener noreferrer" 
-                        style={websiteLinkStyle}
-                      >
-                        <Link2 size={13} color={CALM_LINK_BLUE} />
-                        <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
-                      </a>
-                    )}
-                    {creatorData?.location && (
-                      <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <MapPin size={13} color="#8e8e93" />
-                        <span>{creatorData.location}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const telegramChannelLink = resolveCreatorTelegramLink(creatorData);
+                  if (!creatorData?.website && !telegramChannelLink && !creatorData?.location) return null;
+                  return (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#8e8e93" }}>
+                      {telegramChannelLink && (
+                        <a
+                          href={telegramChannelLink.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                          title="Open Telegram Channel"
+                        >
+                          <FaTelegram size={14} color={CALM_LINK_BLUE} />
+                          <span>{telegramChannelLink.label}</span>
+                        </a>
+                      )}
+                      {creatorData?.website && (
+                        <a 
+                          href={creatorData.website.startsWith("http://") || creatorData.website.startsWith("https://") ? creatorData.website : `https://${creatorData.website}`} 
+                          target="_blank" 
+                          rel="noopener noreferrer" 
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                        >
+                          <Link2 size={13} color={CALM_LINK_BLUE} />
+                          <span>{creatorData.website.replace(/^https?:\/\//, "")}</span>
+                        </a>
+                      )}
+                      {creatorData?.location && (
+                        <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          <MapPin size={13} color="#8e8e93" />
+                          <span>{creatorData.location}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

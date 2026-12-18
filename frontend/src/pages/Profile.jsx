@@ -3,7 +3,8 @@ import {
   ArrowLeft, Settings, Grid3X3, Heart, Lock,
   Camera, Sparkles, Edit3, MapPin, Globe, Award, ExternalLink, ShieldCheck, Eye,
   Film, Play, Plus, ChevronRight, TrendingUp, Link2, ChevronDown, Bookmark, Copy, UserPlus, Loader2, Clock, Trash2, Repeat2, Star
-} from "lucide-react"; 
+} from "lucide-react";
+import { FaTelegram } from "react-icons/fa6";
 import TwitterVerifiedBadge from "../components/TwitterVerifiedBadge";
 import DirectMessageIcon from "../components/DirectMessageIcon"; 
 import { AtelierBellGlyph } from "../components/AtelierIdentity";
@@ -44,7 +45,7 @@ import { resolveAvatar, handleAvatarError } from "../utils/avatar";
 import { getCreatorDisplayNameStyle } from "../utils/creatorTypography";
 import { getAuthAndViewerHeaders, navigateSpa } from "../utils/viewer";
 import { formatStars, openStarStoreModal, openPremiumUnlockModal } from "../utils/stars";
-import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks } from "../utils/bioLinks";
+import { CALM_LINK_BLUE, PROFILE_LINK_STYLE, renderBioWithLinks, resolveCreatorTelegramLink } from "../utils/bioLinks";
 import { StarMark } from "../components/StarEmblems";
 
 export default function Profile({ 
@@ -1446,28 +1447,46 @@ export default function Profile({
                 );
               })()}
 
-              {/* Website Link & Location */}
-              {(user?.website || user?.location) && (
-                <div style={metaRowStyle}>
-                  {user?.website && (
-                    <a 
-                      href={user.website.startsWith("http") ? user.website : `https://${user.website}`} 
-                      target="_blank" 
-                      rel="noopener noreferrer" 
-                      style={websiteLinkStyle}
-                    >
-                      <Link2 size={13} color={CALM_LINK_BLUE} />
-                      <span>{user.website.replace(/^https?:\/\//, "")}</span>
-                    </a>
-                  )}
-                  {user?.location && (
-                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "var(--atelier-muted, #8a877f)" }}>
-                      <MapPin size={13} color="var(--atelier-muted, #8a877f)" />
-                      <span>{user.location}</span>
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* Telegram Channel, Website Link & Location */}
+              {(() => {
+                const telegramChannelLink = resolveCreatorTelegramLink(user);
+                if (!user?.website && !telegramChannelLink && !user?.location) return null;
+                return (
+                  <div style={metaRowStyle}>
+                    {telegramChannelLink && (
+                      <a
+                        href={telegramChannelLink.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        style={websiteLinkStyle}
+                        title="Open Telegram Channel"
+                      >
+                        <FaTelegram size={13} color={CALM_LINK_BLUE} />
+                        <span>{telegramChannelLink.label}</span>
+                      </a>
+                    )}
+                    {user?.website && (
+                      <a 
+                        href={user.website.startsWith("http") ? user.website : `https://${user.website}`} 
+                        target="_blank" 
+                        rel="noopener noreferrer" 
+                        onClick={(e) => e.stopPropagation()}
+                        style={websiteLinkStyle}
+                      >
+                        <Link2 size={13} color={CALM_LINK_BLUE} />
+                        <span>{user.website.replace(/^https?:\/\//, "")}</span>
+                      </a>
+                    )}
+                    {user?.location && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "var(--atelier-muted, #8a877f)" }}>
+                        <MapPin size={13} color="var(--atelier-muted, #8a877f)" />
+                        <span>{user.location}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             /* DESKTOP HEADER LAYOUT */
@@ -1622,27 +1641,45 @@ export default function Profile({
                 })()}
 
                 {/* Links & Meta */}
-                {(user?.website || user?.location) && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#9ca3af" }}>
-                    {user?.website && (
-                      <a 
-                        href={user.website.startsWith("http") ? user.website : `https://${user.website}`} 
-                        target="_blank" 
-                        rel="noopener noreferrer" 
-                        style={websiteLinkStyle}
-                      >
-                        <Link2 size={14} color={CALM_LINK_BLUE} />
-                        <span>{user.website.replace(/^https?:\/\//, "")}</span>
-                      </a>
-                    )}
-                    {user?.location && (
-                      <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <MapPin size={14} color="#9ca3af" />
-                        <span>{user.location}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const telegramChannelLink = resolveCreatorTelegramLink(user);
+                  if (!user?.website && !telegramChannelLink && !user?.location) return null;
+                  return (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center", fontSize: "13px", color: "#9ca3af" }}>
+                      {telegramChannelLink && (
+                        <a
+                          href={telegramChannelLink.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                          title="Open Telegram Channel"
+                        >
+                          <FaTelegram size={14} color={CALM_LINK_BLUE} />
+                          <span>{telegramChannelLink.label}</span>
+                        </a>
+                      )}
+                      {user?.website && (
+                        <a 
+                          href={user.website.startsWith("http") ? user.website : `https://${user.website}`} 
+                          target="_blank" 
+                          rel="noopener noreferrer" 
+                          onClick={(e) => e.stopPropagation()}
+                          style={websiteLinkStyle}
+                        >
+                          <Link2 size={14} color={CALM_LINK_BLUE} />
+                          <span>{user.website.replace(/^https?:\/\//, "")}</span>
+                        </a>
+                      )}
+                      {user?.location && (
+                        <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          <MapPin size={14} color="#9ca3af" />
+                          <span>{user.location}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Desktop Avatar (Right column 150px, Story ring if active) */}

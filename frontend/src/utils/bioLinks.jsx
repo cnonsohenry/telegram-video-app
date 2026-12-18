@@ -40,3 +40,71 @@ export function renderBioWithLinks(bioText) {
     return part;
   });
 }
+
+/**
+ * Resolves a creator's public Telegram channel link for clean display inside Profile bios.
+ * Prefers dedicated public_telegram_url/username (Account #2 pipeline) and falls back
+ * to a valid public social_links.telegram handle/URL, while strictly ignoring numeric IDs.
+ */
+export function resolveCreatorTelegramLink(profile) {
+  if (!profile || typeof profile !== "object") return null;
+
+  const rawPublicUrl = String(profile.public_telegram_url || "").trim();
+  const rawPublicUsername = String(profile.public_telegram_username || "").trim().replace(/^@+/, "");
+  const rawSocialTg = String(profile.social_links?.telegram || "").trim();
+
+  let href = "";
+  let label = "";
+
+  if (rawPublicUrl) {
+    href = /^https?:\/\//i.test(rawPublicUrl)
+      ? rawPublicUrl
+      : `https://${rawPublicUrl.replace(/^\/+/, "")}`;
+    if (rawPublicUsername) {
+      label = `t.me/${rawPublicUsername}`;
+    } else if (/t\.me\/\+/i.test(href) || /t\.me\/joinchat\//i.test(href)) {
+      label = "Telegram Channel";
+    } else {
+      label = href.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    }
+  } else if (rawPublicUsername) {
+    href = `https://t.me/${rawPublicUsername}`;
+    label = `t.me/${rawPublicUsername}`;
+  } else if (rawSocialTg) {
+    if (/^-?\d+$/.test(rawSocialTg)) return null;
+    if (/^https?:\/\//i.test(rawSocialTg)) {
+      href = rawSocialTg;
+      label = /t\.me\/\+/i.test(href) || /t\.me\/joinchat\//i.test(href)
+        ? "Telegram Channel"
+        : href.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    } else if (/^(t\.me|telegram\.me)\//i.test(rawSocialTg)) {
+      href = `https://${rawSocialTg}`;
+      label = /t\.me\/\+/i.test(href) || /t\.me\/joinchat\//i.test(href)
+        ? "Telegram Channel"
+        : rawSocialTg.replace(/\/+$/, "");
+    } else {
+      const handle = rawSocialTg.replace(/^@+/, "");
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/.test(handle)) return null;
+      href = `https://t.me/${handle}`;
+      label = `t.me/${handle}`;
+    }
+  } else {
+    return null;
+  }
+
+  // Deduplicate if the profile's website field already renders the exact same Telegram URL
+  const normWebsite = String(profile.website || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  const normHref = href
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (normWebsite && normWebsite === normHref) {
+    return null;
+  }
+
+  return { href, label };
+}
