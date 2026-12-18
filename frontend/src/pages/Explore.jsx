@@ -2198,22 +2198,15 @@ export default function Explore({
                     onClick={() => handleMobileExploreTabPress("community")}
                     style={exploreTabBtnStyle}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                      <span style={{
-                        fontSize: "14px",
-                        fontWeight: activeTab === "community" ? "600" : "500",
-                        color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
-                        letterSpacing: "0.015em",
-                        transition: "color 0.2s ease, font-weight 0.15s ease"
-                      }}>
-                        Community
-                      </span>
-                      {communityCount > 0 && (
-                        <span style={communityCountPillStyle}>
-                          {communityCount}
-                        </span>
-                      )}
-                    </div>
+                    <span style={{
+                      fontSize: "14px",
+                      fontWeight: activeTab === "community" ? "600" : "500",
+                      color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
+                      letterSpacing: "0.015em",
+                      transition: "color 0.2s ease, font-weight 0.15s ease"
+                    }}>
+                      Community
+                    </span>
                   </button>
 
                   <div
@@ -2479,21 +2472,14 @@ export default function Explore({
                       }}
                       style={desktopTabBtnStyle}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span style={{
-                          fontSize: "14.5px",
-                          fontWeight: activeTab === "community" ? "600" : "500",
-                          color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
-                          transition: "color 0.2s ease"
-                        }}>
-                          Community
-                        </span>
-                        {communityCount > 0 && (
-                          <span style={communityCountPillStyle}>
-                            {communityCount}
-                          </span>
-                        )}
-                      </div>
+                      <span style={{
+                        fontSize: "14.5px",
+                        fontWeight: activeTab === "community" ? "600" : "500",
+                        color: activeTab === "community" ? "var(--atelier-ivory, #f2efe9)" : "var(--atelier-muted, #8a877f)",
+                        transition: "color 0.2s ease"
+                      }}>
+                        Community
+                      </span>
                     </button>
 
                     <div

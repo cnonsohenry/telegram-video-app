@@ -237,20 +237,13 @@ export default function DesktopLeftSidebar({
             <div style={desktopNavIconBox}>
               <AtelierCommunityGlyph size={21} active={isCommunityActive} color={isCommunityActive ? "#f3f4f6" : "#9ca3af"} />
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1 }}>
-              <span style={{
-                ...desktopNavLabelStyle,
-                fontWeight: isCommunityActive ? "600" : "500",
-                color: isCommunityActive ? "#f3f4f6" : "#9ca3af"
-              }}>
-                Community
-              </span>
-              {communityCount > 0 && (
-                <span className="nhm-tabular" style={communityCountPillStyle}>
-                  {communityCount}
-                </span>
-              )}
-            </div>
+            <span style={{
+              ...desktopNavLabelStyle,
+              fontWeight: isCommunityActive ? "600" : "500",
+              color: isCommunityActive ? "#f3f4f6" : "#9ca3af"
+            }}>
+              Community
+            </span>
           </button>
 
           {/* Creators */}

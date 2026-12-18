@@ -1837,24 +1837,25 @@ function FeedPost({
         width: "34px",
         height: "34px",
         borderRadius: "9999px",
-        background: "rgba(9, 9, 11, 0.22)",
-        border: "1px solid rgba(255, 255, 255, 0.2)",
+        background: "rgba(9, 9, 11, 0.42)",
+        border: "none",
+        outline: "none",
         color: "#f4f4f5",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         cursor: "pointer",
         padding: 0,
-        boxShadow: "0 2px 8px rgba(0, 0, 0, 0.28)",
+        boxShadow: "none",
         touchAction: "manipulation",
         WebkitTapHighlightColor: "transparent",
         ...extraStyle
       }}
     >
       {isMuted ? (
-        <VolumeOff size={16} strokeWidth={2.1} color="#f4f4f5" />
+        <VolumeOff size={16} strokeWidth={2.1} color="#f4f4f5" style={{ filter: "drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5))" }} />
       ) : (
-        <Volume2 size={16} strokeWidth={2.1} color="#f4f4f5" />
+        <Volume2 size={16} strokeWidth={2.1} color="#f4f4f5" style={{ filter: "drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5))" }} />
       )}
     </button>
   );
