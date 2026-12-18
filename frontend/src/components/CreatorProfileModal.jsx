@@ -38,7 +38,8 @@ import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { useScrollLock } from "../utils/scrollLock";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
-import { useSwipeBack, useSwipeTabs } from "../hooks/useSwipeGestures";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
+import SwipeTabPager from "./SwipeTabPager";
 import { 
   getCachedCreator, 
   setCachedCreator, 
@@ -1401,11 +1402,29 @@ export default function CreatorProfileModal({
     : ["posts", "reposts", "reels"];
   const activeCreatorTabIndex = Math.max(0, creatorTabs.indexOf(activeTab));
   const creatorIndicatorRef = useRef(null);
+  const creatorPagerRef = useRef(null);
+  const creatorTabsBarRef = useRef(null);
   const creatorActiveTabIndexRef = useRef(activeCreatorTabIndex);
   creatorActiveTabIndexRef.current = activeCreatorTabIndex;
   const gesturesAllowed = Boolean(!isDesktop && isActive && !isExiting && !isCoveredByOverlay && !isAnyModalOpen);
 
-  const handleCreatorSwipeProgress = useCallback(({ progress, phase }) => {
+  // 🟢 Preload immediate adjacent creator tabs (prev & next) on idle so side-by-side swiping shows real content immediately
+  useEffect(() => {
+    if (!gesturesAllowed || !creatorData || activeGroup) return;
+    const t = setTimeout(() => {
+      const neighbors = [activeCreatorTabIndex - 1, activeCreatorTabIndex + 1]
+        .map((i) => creatorTabs[i])
+        .filter(Boolean);
+      neighbors.forEach((tabKey) => {
+        if (!loadedTabs[tabKey] && !tabLoading[tabKey]) {
+          fetchTabVideos(tabKey, 1, false);
+        }
+      });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [gesturesAllowed, creatorData, activeGroup, activeCreatorTabIndex, creatorTabs, loadedTabs, tabLoading, fetchTabVideos]);
+
+  const handleCreatorSwipeProgress = useCallback(({ progress, phase, targetIndex }) => {
     const ind = creatorIndicatorRef.current;
     if (!ind) return;
     const curIdx = creatorActiveTabIndexRef.current;
@@ -1415,32 +1434,26 @@ export default function CreatorProfileModal({
       ind.style.transition = "none";
       ind.style.transform = `translate3d(${(clamped * 100).toFixed(2)}%, 0, 0)`;
     } else if (phase === "cancel") {
-      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transition = "transform 250ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
     } else if (phase === "commit") {
-      const nextIdx = Math.max(0, Math.min(total - 1, curIdx + (progress < 0 ? 1 : -1)));
-      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const nextIdx =
+        typeof targetIndex === "number"
+          ? targetIndex
+          : Math.max(0, Math.min(total - 1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 265ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
     }
   }, [creatorTabs.length]);
 
-  useSwipeTabs({
-    ref: mobileScrollRef,
-    visualShiftRef: creatorTabShiftRef,
-    activeIndex: activeCreatorTabIndex,
-    count: creatorTabs.length,
-    enabled: gesturesAllowed && !activeGroup,
-    ignoreRightAtFirst: true,
-    leftEdgeExcludePx: activeCreatorTabIndex > 0 ? 44 : 24,
-    rebindKey: navPushSeq,
-    onDragProgress: handleCreatorSwipeProgress,
-    onChange: (nextIndex, dir) => {
-      const nextTab = creatorTabs[nextIndex];
-      if (!nextTab) return;
-      setTabSlideDir(dir);
-      handleTabChange(nextTab);
+  const handleMobileCreatorTabPress = useCallback((targetTab) => {
+    const targetIdx = creatorTabs.indexOf(targetTab);
+    if (!isDesktop && !activeGroupRef.current && targetTab !== activeTab && targetIdx !== -1 && creatorPagerRef.current) {
+      creatorPagerRef.current.slideTo(targetIdx);
+      return;
     }
-  });
+    handleTabChange(targetTab);
+  }, [isDesktop, creatorTabs, activeTab, handleTabChange]);
 
   useSwipeBack({
     ref: mobileScrollRef,
@@ -2166,7 +2179,9 @@ export default function CreatorProfileModal({
             )}
 
             {/* 🌟 ATELIER PROFILE TABS */}
-            <div style={{ 
+            <div
+              ref={creatorTabsBarRef}
+              style={{ 
               ...tabsContainerStyle, 
               justifyContent: "space-around",
               gap: "0",
@@ -2176,7 +2191,7 @@ export default function CreatorProfileModal({
               zIndex: 90
             }}>
               <button 
-                onClick={() => handleTabChange("posts")} 
+                onClick={() => handleMobileCreatorTabPress("posts")} 
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
@@ -2189,7 +2204,7 @@ export default function CreatorProfileModal({
                 {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>POSTS</span>}
               </button>
               <button 
-                onClick={() => handleTabChange("reposts")} 
+                onClick={() => handleMobileCreatorTabPress("reposts")} 
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
@@ -2202,7 +2217,7 @@ export default function CreatorProfileModal({
                 {isDesktop && <span style={{ fontSize: "11px", fontWeight: "600", letterSpacing: "0.12em" }}>REPOSTS</span>}
               </button>
               <button 
-                onClick={() => handleTabChange("reels")} 
+                onClick={() => handleMobileCreatorTabPress("reels")} 
                 style={{ 
                   ...tabBtnStyle, 
                   borderTop: "none",
@@ -2216,7 +2231,7 @@ export default function CreatorProfileModal({
               </button>
               {isMonetizedCreator && !isOfficialFreeBrand && (
                 <button 
-                  onClick={() => handleTabChange("premium")} 
+                  onClick={() => handleMobileCreatorTabPress("premium")} 
                   style={{ 
                     ...tabBtnStyle, 
                     borderTop: "none",
@@ -2248,203 +2263,254 @@ export default function CreatorProfileModal({
               </div>
             </div>
 
-            {/* 🌟 GALLERY MEDIA GRID (Unified keyed swipe/slide viewport across loading, empty, and populated tabs) */}
-            <div style={{ width: "100%", overflowX: "clip" }}>
-            <div
-              ref={creatorTabShiftRef}
-              key={activeGroup ? "creator-group" : `creator-tab-${activeTab}`}
-              className={
-                activeGroup
-                  ? "nhm-sub-forward-in"
-                  : tabSlideDir === "forward"
-                    ? "nhm-sub-forward-in"
-                    : tabSlideDir === "backward"
-                      ? "nhm-sub-backward-in"
-                      : ""
+            {/* 🌟 GALLERY MEDIA GRID (True TikTok-style side-by-side panes on mobile) */}
+            {(() => {
+              const renderCreatorTabPane = (tabKey, { isAdjacent = false } = {}) => {
+                const paneVideos = tabVideos[tabKey] || [];
+                const paneLoading = Boolean(tabLoading[tabKey]);
+                const paneHasMore = Boolean(tabHasMore[tabKey]);
+                const panePaused = Boolean(isMediaPaused || isAdjacent);
+                const paneGridList = !isAdjacent && activeGroup
+                  ? activeGroup.videos
+                  : (isAdjacent ? paneVideos.slice(0, tabKey === "posts" ? 5 : 12) : paneVideos);
+
+                return (
+                  <div style={{ width: "100%", boxSizing: "border-box" }}>
+                    {tabKey === "premium" && !hasAccess && price > 0 && (!activeGroup || isAdjacent) && paneVideos.length > 0 && (
+                      <div style={{
+                        margin: isDesktop ? "12px 12px 2px 12px" : "10px 12px 2px 12px",
+                        padding: "14px 16px",
+                        borderRadius: "18px",
+                        backgroundColor: "#111215",
+                        border: "none",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        flexWrap: "wrap"
+                      }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5", display: "flex", alignItems: "center", gap: "6px" }}>
+                            <StarMark size={13} tone="gold" />
+                            <span>VIP Archive · {getPremiumVideoUnlockStars(price)} Stars / clip</span>
+                          </div>
+                          <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "3px" }}>
+                            Tap any drop to unlock with Stars, or subscribe to unlock everything.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="nhm-tactile"
+                          onClick={handleSubscribeToggle}
+                          style={{
+                            backgroundColor: "#f3f4f6",
+                            color: "#0a0b0d",
+                            border: "none",
+                            borderRadius: "9999px",
+                            padding: "9px 15px",
+                            fontSize: "12px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                            transition: "background-color 0.18s ease, transform 0.16s ease"
+                          }}
+                        >
+                          Subscribe · {formatStars(price)} ⭐/mo
+                        </button>
+                      </div>
+                    )}
+
+                    {paneLoading && (!activeGroup || isAdjacent) && paneVideos.length === 0 ? (
+                      <div style={{ ...loaderCenterStyle, padding: "80px 20px" }}>
+                        <Loader2 size={28} className="animate-spin" color="#9ca3af" />
+                        <span style={{ marginTop: "12px", color: "#9ca3af", fontSize: "13.5px" }}>
+                          {tabKey === "premium" ? "Loading VIP exclusive drops..." : tabKey === "reposts" ? "Loading reposts..." : tabKey === "reels" ? "Loading reels..." : "Loading posts..."}
+                        </span>
+                      </div>
+                    ) : (!activeGroup || isAdjacent) && paneVideos.length === 0 ? (
+                      <div style={emptyVideosStyle}>
+                        <div style={{ width: "54px", height: "54px", borderRadius: "10px", border: "1px solid #1d2028", background: "#111216", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "14px" }}>
+                          {tabKey === "premium" ? <Lock size={22} strokeWidth={1.75} color="#d1d5db" /> : tabKey === "reposts" ? <Repeat2 size={22} strokeWidth={1.6} color="#9ca3af" /> : tabKey === "reels" ? <Film size={22} strokeWidth={1.6} color="#9ca3af" /> : <Grid3X3 size={22} strokeWidth={1.6} color="#9ca3af" />}
+                        </div>
+                        <span style={{ fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)", color: "#f3f4f6", fontWeight: "700", fontSize: "18px" }}>
+                          {tabKey === "premium" ? "No VIP Exclusive Drops Yet" : tabKey === "reposts" ? "No Reposts Yet" : tabKey === "reels" ? "No Reels Yet" : "No Posts Yet"}
+                        </span>
+                        <span style={{ marginTop: "4px", color: "#8e8e93", fontSize: "13px" }}>
+                          {tabKey === "premium" 
+                            ? `When @${creatorUsername} publishes VIP exclusive drops, they will appear here.`
+                            : tabKey === "reposts"
+                            ? `When @${creatorUsername} reposts fellow creators, they will appear here.`
+                            : tabKey === "reels"
+                            ? `When @${creatorUsername} uploads videos or albums, they will appear here.`
+                            : `When @${creatorUsername} uploads posts, they will appear here.`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        style={{ 
+                          padding: (!activeGroup || isAdjacent) && tabKey === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
+                          width: "100%",
+                          boxSizing: "border-box"
+                        }}
+                      >
+                        {!isAdjacent && activeGroup && (
+                          <div key={`grp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
+                            <button type="button" onClick={handleCloseGroup} style={groupBackBtnStyle}>
+                              <ArrowLeft size={20} strokeWidth={2.4} color="#f4f4f5" />
+                              <span>Back to profile</span>
+                            </button>
+                            <span style={groupTitleStyle} title={activeGroup.title || "Collection"}>
+                              {(activeGroup.title || "Collection").slice(0, 32)} ({activeGroup.videos.length} clips)
+                            </span>
+                          </div>
+                        )}
+
+                        {(!activeGroup || isAdjacent) && tabKey === "posts" ? (
+                          <div style={{ width: "100%" }}>
+                            {paneGridList.map((v, idx) => (
+                              <FeedPost 
+                                key={`${tabKey}-${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`}
+                                video={v}
+                                priority={!isAdjacent && idx < 2}
+                                isLast={!isAdjacent && idx === paneGridList.length - 1}
+                                onVideoClick={(vData) => handleVideoCardClick(vData)}
+                                onCommentClick={(vData) => {
+                                  if (onCommentClick) {
+                                    onCommentClick(vData);
+                                  } else {
+                                    window.dispatchEvent(new CustomEvent("openCommentModal", { detail: { video: vData } }));
+                                  }
+                                }}
+                                isAnyModalOpen={panePaused}
+                                onCreatorClick={(handle, opts) => {
+                                  if (opts?.autoSubscribe) {
+                                    setShowSubscribeModal(true);
+                                    return;
+                                  }
+                                  const cleanHandle = String(handle || "").replace(/^@/, "").trim().toLowerCase();
+                                  const currentHandle = String(creatorData?.username || creatorUsername || "").replace(/^@/, "").trim().toLowerCase();
+                                  if (cleanHandle && cleanHandle !== currentHandle) {
+                                    const currentScroll = isDesktop
+                                      ? (desktopScrollRef.current?.scrollTop || 0)
+                                      : (mobileScrollRef.current?.scrollTop || 0);
+                                    saveCreatorScroll(normalizedTarget, currentScroll);
+                                    updateCachedCreator(normalizedTarget, {
+                                      showDiscoverCreators,
+                                      activeTab
+                                    });
+                                    window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: { username: cleanHandle } }));
+                                  }
+                                }}
+                                onReportClick={(vData) => {
+                                  if (!localStorage.getItem("token")) return promptLogin("report");
+                                  setReportedVideo(vData);
+                                }}
+                                onOptionsClick={(vData) => setOptionsVideo(vData)}
+                                user={currentUser}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                            gap: isDesktop ? "3px" : "2px",
+                            background: "#121318",
+                            borderRadius: "4px",
+                            alignItems: "start",
+                            width: "100%"
+                          }}>
+                            {paneGridList.map((v, idx) => (
+                              <VideoCard 
+                                key={`${tabKey}-${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ""}:${v.message_id || v.id || idx}`}
+                                video={v}
+                                priority={!isAdjacent && idx < (isDesktop ? 8 : 6)}
+                                isAnyModalOpen={panePaused}
+                                onOpen={(vData, e) => handleVideoCardClick(vData, e)}
+                                showDetails={false}
+                                surface="profile"
+                              />
+                            ))}
+                            {!isAdjacent && paneLoading && paneGridList.length > 0 && (
+                              [...Array(isDesktop ? 4 : 3)].map((_, i) => (
+                                <div
+                                  key={`creator-more-skel-${i}`}
+                                  style={{
+                                    width: "100%",
+                                    aspectRatio: "9 / 16",
+                                    borderRadius: "8px",
+                                    background: "#18181b",
+                                    animation: "pulse 1.5s ease-in-out infinite"
+                                  }}
+                                />
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        {!isAdjacent && paneHasMore && !activeGroup && (
+                          <div ref={loaderSentinelRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              if (isDesktop || activeGroup) {
+                return (
+                  <div style={{ width: "100%", overflowX: "clip" }}>
+                    <div
+                      key={activeGroup ? "creator-group" : `creator-tab-${activeTab}`}
+                      className={
+                        activeGroup
+                          ? "nhm-sub-forward-in"
+                          : tabSlideDir === "forward"
+                            ? "nhm-sub-forward-in"
+                            : tabSlideDir === "backward"
+                              ? "nhm-sub-backward-in"
+                              : ""
+                      }
+                    >
+                      {renderCreatorTabPane(activeTab, { isAdjacent: false })}
+                    </div>
+                  </div>
+                );
               }
-              style={{ width: "100%", boxSizing: "border-box" }}
-            >
-            {activeTab === "premium" && !hasAccess && price > 0 && !activeGroup && displayedVideos.length > 0 && (
-              <div style={{
-                margin: isDesktop ? "12px 12px 2px 12px" : "10px 12px 2px 12px",
-                padding: "14px 16px",
-                borderRadius: "18px",
-                backgroundColor: "#111215",
-                border: "none",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "12px",
-                flexWrap: "wrap"
-              }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontSize: "13px", fontWeight: "700", color: "#f4f4f5", display: "flex", alignItems: "center", gap: "6px" }}>
-                    <StarMark size={13} tone="gold" />
-                    <span>VIP Archive · {getPremiumVideoUnlockStars(price)} Stars / clip</span>
-                  </div>
-                  <div style={{ fontSize: "11.5px", color: "#71717a", marginTop: "3px" }}>
-                    Tap any drop to unlock with Stars, or subscribe to unlock everything.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="nhm-tactile"
-                  onClick={handleSubscribeToggle}
-                  style={{
-                    backgroundColor: "#f3f4f6",
-                    color: "#0a0b0d",
-                    border: "none",
-                    borderRadius: "9999px",
-                    padding: "9px 15px",
-                    fontSize: "12px",
-                    fontWeight: "700",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                    transition: "background-color 0.18s ease, transform 0.16s ease"
+
+              return (
+                <SwipeTabPager
+                  ref={creatorPagerRef}
+                  gestureTargetRef={mobileScrollRef}
+                  stickyAnchorRef={creatorTabsBarRef}
+                  stickyTopOffset={48}
+                  activeIndex={activeCreatorTabIndex}
+                  count={creatorTabs.length}
+                  enabled={gesturesAllowed && !activeGroup}
+                  ignoreRightAtFirst={true}
+                  leftEdgeExcludePx={activeCreatorTabIndex > 0 ? 44 : 24}
+                  rebindKey={navPushSeq}
+                  getPaneScrollY={(idx) => {
+                    const key = creatorTabs[idx];
+                    const saved = key ? (tabScrollsRef.current[`${normalizedTarget}:${key}`] || 0) : 0;
+                    const tabsOffset = creatorTabsBarRef.current ? creatorTabsBarRef.current.offsetTop : 0;
+                    return Math.max(0, saved - tabsOffset);
                   }}
-                >
-                  Subscribe · {formatStars(price)} ⭐/mo
-                </button>
-              </div>
-            )}
-
-            {loadingMoreVideos && !activeGroup && displayedVideos.length === 0 ? (
-                <div style={{ ...loaderCenterStyle, padding: "80px 20px" }}>
-                  <Loader2 size={28} className="animate-spin" color="#9ca3af" />
-                  <span style={{ marginTop: "12px", color: "#9ca3af", fontSize: "13.5px" }}>
-                    {activeTab === "premium" ? "Loading VIP exclusive drops..." : activeTab === "reposts" ? "Loading reposts..." : activeTab === "reels" ? "Loading reels..." : "Loading posts..."}
-                  </span>
-                </div>
-              ) : !activeGroup && displayedVideos.length === 0 ? (
-                <div style={emptyVideosStyle}>
-                  <div style={{ width: "54px", height: "54px", borderRadius: "10px", border: "1px solid #1d2028", background: "#111216", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: "14px" }}>
-                    {activeTab === "premium" ? <Lock size={22} strokeWidth={1.75} color="#d1d5db" /> : activeTab === "reposts" ? <Repeat2 size={22} strokeWidth={1.6} color="#9ca3af" /> : activeTab === "reels" ? <Film size={22} strokeWidth={1.6} color="#9ca3af" /> : <Grid3X3 size={22} strokeWidth={1.6} color="#9ca3af" />}
-                  </div>
-                  <span style={{ fontFamily: "var(--font-display, 'Space Grotesk', 'Inter', sans-serif)", color: "#f3f4f6", fontWeight: "700", fontSize: "18px" }}>
-                    {activeTab === "premium" ? "No VIP Exclusive Drops Yet" : activeTab === "reposts" ? "No Reposts Yet" : activeTab === "reels" ? "No Reels Yet" : "No Posts Yet"}
-                  </span>
-                  <span style={{ marginTop: "4px", color: "#8e8e93", fontSize: "13px" }}>
-                    {activeTab === "premium" 
-                      ? `When @${creatorUsername} publishes VIP exclusive drops, they will appear here.`
-                      : activeTab === "reposts"
-                      ? `When @${creatorUsername} reposts fellow creators, they will appear here.`
-                      : activeTab === "reels"
-                      ? `When @${creatorUsername} uploads videos or albums, they will appear here.`
-                      : `When @${creatorUsername} uploads posts, they will appear here.`}
-                  </span>
-                </div>
-              ) : (
-                <div
-                  style={{ 
-                    padding: !activeGroup && activeTab === "posts" ? "0 0 30px 0" : (isDesktop ? "14px 12px 30px 12px" : "10px 0 24px 0"),
-                    width: "100%",
-                    boxSizing: "border-box"
+                  onDragProgress={handleCreatorSwipeProgress}
+                  onChange={(nextIndex, dir) => {
+                    const nextTab = creatorTabs[nextIndex];
+                    if (!nextTab) return;
+                    setTabSlideDir(dir);
+                    handleTabChange(nextTab);
                   }}
-                >
-                  {activeGroup && (
-                    <div key={`grp-hd-${activeGroup.id || activeGroup.title || "g"}`} className="nhm-sub-forward-in" style={groupHeaderStyle}>
-                      <button type="button" onClick={handleCloseGroup} style={groupBackBtnStyle}>
-                        <ArrowLeft size={20} strokeWidth={2.4} color="#f4f4f5" />
-                        <span>Back to profile</span>
-                      </button>
-                      <span style={groupTitleStyle} title={activeGroup.title || "Collection"}>
-                        {(activeGroup.title || "Collection").slice(0, 32)} ({activeGroup.videos.length} clips)
-                      </span>
-                    </div>
-                  )}
-
-                  {!activeGroup && activeTab === "posts" ? (
-                    <div style={{
-                      width: "100%"
-                    }}>
-                      {displayedVideos.map((v, idx) => (
-                        <FeedPost 
-                          key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ''}:${v.message_id || v.id || idx}`}
-                          video={v}
-                          priority={idx < 2}
-                          isLast={idx === displayedVideos.length - 1}
-                          onVideoClick={(vData) => handleVideoCardClick(vData)}
-                          onCommentClick={(vData) => {
-                            if (onCommentClick) {
-                              onCommentClick(vData);
-                            } else {
-                              window.dispatchEvent(new CustomEvent("openCommentModal", { detail: { video: vData } }));
-                            }
-                          }}
-                          isAnyModalOpen={isMediaPaused}
-                          onCreatorClick={(handle, opts) => {
-                            if (opts?.autoSubscribe) {
-                              setShowSubscribeModal(true);
-                              return;
-                            }
-                            const cleanHandle = String(handle || "").replace(/^@/, "").trim().toLowerCase();
-                            const currentHandle = String(creatorData?.username || creatorUsername || "").replace(/^@/, "").trim().toLowerCase();
-                            if (cleanHandle && cleanHandle !== currentHandle) {
-                              const currentScroll = isDesktop
-                                ? (desktopScrollRef.current?.scrollTop || 0)
-                                : (mobileScrollRef.current?.scrollTop || 0);
-                              saveCreatorScroll(normalizedTarget, currentScroll);
-                              updateCachedCreator(normalizedTarget, {
-                                showDiscoverCreators,
-                                activeTab
-                              });
-                              window.dispatchEvent(new CustomEvent("openCreatorProfile", { detail: { username: cleanHandle } }));
-                            }
-                          }}
-                          onReportClick={(vData) => {
-                            if (!localStorage.getItem("token")) return promptLogin("report");
-                            setReportedVideo(vData);
-                          }}
-                          onOptionsClick={(vData) => setOptionsVideo(vData)}
-                          user={currentUser}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <div style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                      gap: isDesktop ? "3px" : "2px",
-                      background: "#121318",
-                      borderRadius: "4px",
-                      alignItems: "start",
-                      width: "100%"
-                    }}>
-                      {activeGridVideos.map((v, idx) => (
-                        <VideoCard 
-                          key={`${v.reposted_by?.id ? `rp-${v.reposted_by.id}-` : ""}${v.chat_id || ""}:${v.message_id || v.id || idx}`}
-                          video={v}
-                          priority={idx < (isDesktop ? 8 : 6)}
-                          isAnyModalOpen={isMediaPaused}
-                          onOpen={(vData, e) => handleVideoCardClick(vData, e)}
-                          showDetails={false}
-                          surface="profile"
-                        />
-                      ))}
-                      {loadingMoreVideos && activeGridVideos.length > 0 && (
-                        [...Array(isDesktop ? 4 : 3)].map((_, i) => (
-                          <div
-                            key={`creator-more-skel-${i}`}
-                            style={{
-                              width: "100%",
-                              aspectRatio: "9 / 16",
-                              borderRadius: "8px",
-                              background: "#18181b",
-                              animation: "pulse 1.5s ease-in-out infinite"
-                            }}
-                          />
-                        ))
-                      )}
-                    </div>
-                  )}
-
-                  {hasMoreVideos && !activeGroup && (
-                    <div ref={loaderSentinelRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />
-                  )}
-                </div>
-            )}
-            </div>
-            </div>
+                  renderPane={(paneIdx, { isAdjacent }) => {
+                    const paneTab = creatorTabs[paneIdx];
+                    if (!paneTab) return null;
+                    return renderCreatorTabPane(paneTab, { isAdjacent });
+                  }}
+                />
+              );
+            })()}
 
     </>
   );

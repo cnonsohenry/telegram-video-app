@@ -32,7 +32,8 @@ import { getGlobalFollow, setGlobalFollow } from "../utils/creatorProfileCache";
 import { getAuthAndViewerHeaders } from "../utils/viewer";
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
-import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
+import SwipeTabPager from "../components/SwipeTabPager";
 import {
   getBootAuthReturnState,
   consumeBootScrollRestore,
@@ -243,7 +244,7 @@ export default function Explore({
   });
   const [tabSlideDir, setTabSlideDir] = useState(null);
   const mobileExploreWrapRef = useRef(null);
-  const mobileFeedShiftRef = useRef(null);
+  const explorePagerRef = useRef(null);
   const exploreIndicatorRef = useRef(null);
 
   const [searchQuery, setSearchQuery] = useState(() => {
@@ -1151,6 +1152,18 @@ export default function Explore({
     }
   }, [user?.id, followingRequiresAuth, activeTab, loadFollowingFeed]);
 
+  // 🟢 Preload Following feed on idle when logged in so side-by-side swiping shows real Following posts instantly
+  useEffect(() => {
+    if (!isActive || isDesktop || !user?.id) return;
+    if (followingFeed.length > 0 || followingLoading) return;
+    const t = setTimeout(() => {
+      if (followingFeed.length === 0 && !isFetchingFollowingRef.current) {
+        loadFollowingFeed(1, false);
+      }
+    }, 450);
+    return () => clearTimeout(t);
+  }, [isActive, isDesktop, user?.id, followingFeed.length, followingLoading, loadFollowingFeed]);
+
   // 🟢 Resume Community upload intent after login when user clicked Upload while logged out
   const launchDirectVideoUploadRef = useRef(launchDirectVideoUpload);
   launchDirectVideoUploadRef.current = launchDirectVideoUpload;
@@ -1515,7 +1528,7 @@ export default function Explore({
   const isSearching = Boolean(searchQuery.trim());
   const activeExploreTabIndex = Math.max(0, EXPLORE_TABS.indexOf(activeTab));
 
-  const handleExploreSwipeProgress = useCallback(({ progress, phase }) => {
+  const handleExploreSwipeProgress = useCallback(({ progress, phase, targetIndex }) => {
     const ind = exploreIndicatorRef.current;
     if (!ind) return;
     const curIdx = Math.max(0, EXPLORE_TABS.indexOf(activeSubTabRef.current));
@@ -1524,30 +1537,26 @@ export default function Explore({
       ind.style.transition = "none";
       ind.style.transform = `translate3d(${(clampedOffset * 100).toFixed(2)}%, 0, 0)`;
     } else if (phase === "cancel") {
-      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transition = "transform 250ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
     } else if (phase === "commit") {
-      const nextIdx = Math.max(0, Math.min(EXPLORE_TABS.length - 1, curIdx + (progress < 0 ? 1 : -1)));
-      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const nextIdx =
+        typeof targetIndex === "number"
+          ? targetIndex
+          : Math.max(0, Math.min(EXPLORE_TABS.length - 1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 265ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
     }
   }, []);
 
-  // 🟢 Live finger-following swipe across For You / Following / Community & swipe-right to exit Search
-  useSwipeTabs({
-    ref: mobileExploreWrapRef,
-    visualShiftRef: mobileFeedShiftRef,
-    activeIndex: activeExploreTabIndex,
-    count: EXPLORE_TABS.length,
-    enabled: !isDesktop && isActive && !isAnyModalOpen && !isSearching,
-    onDragProgress: handleExploreSwipeProgress,
-    onChange: (nextIndex, dir) => {
-      const nextTab = EXPLORE_TABS[nextIndex];
-      if (!nextTab) return;
-      setTabSlideDir(dir);
-      handleTabSwitchRef.current?.(nextTab);
+  const handleMobileExploreTabPress = useCallback((tab) => {
+    const targetIdx = EXPLORE_TABS.indexOf(tab);
+    if (!isDesktop && !isSearching && tab !== activeSubTabRef.current && targetIdx !== -1 && explorePagerRef.current) {
+      explorePagerRef.current.slideTo(targetIdx);
+      return;
     }
-  });
+    handleTabSwitchRef.current?.(tab);
+  }, [isDesktop, isSearching]);
 
   useSwipeBack({
     ref: mobileExploreWrapRef,
@@ -1555,10 +1564,14 @@ export default function Explore({
     onBack: handleExitSearch
   });
 
-  // 🟢 COMMON TIMELINE FEED CONTENT (Shared between mobile and desktop feeds)
-  const renderTimelineContent = () => {
+  // 🟢 COMMON TIMELINE FEED CONTENT (Shared between mobile side-by-side panes and desktop feed)
+  const renderTimelineContent = (targetTab = activeTab, { isAdjacent = false } = {}) => {
+    const paneModalLocked = Boolean(isAnyModalOpen || isAdjacent);
+    const savedPaneY = subTabScrollRef.current[targetTab] || 0;
+    const peekLimit = savedPaneY > 200 ? 16 : 6;
+
     // 1. Search Results View
-    if (isSearching) {
+    if (isSearching && !isAdjacent) {
       if (searchLoading && searchFeed.length === 0) {
         return [...Array(5)].map((_, i) => (
           <div key={i} style={postStyle}>
@@ -1710,9 +1723,9 @@ export default function Explore({
     }
 
     // 2. Following Tab View (Creators the user follows or subscribes to)
-    if (activeTab === "following") {
+    if (targetTab === "following") {
       if (followingLoading && followingFeed.length === 0) {
-        return [...Array(5)].map((_, i) => (
+        return [...Array(isAdjacent ? 3 : 5)].map((_, i) => (
           <div key={i} style={postStyle}>
             <div style={avatarColumnStyle}><div style={skeletonAvatar} /></div>
             <div style={contentColumnStyle}>
@@ -1778,18 +1791,19 @@ export default function Explore({
           </div>
         );
       }
+      const visibleFollowing = isAdjacent ? followingFeed.slice(0, peekLimit) : followingFeed;
       return (
         <div>
           <ActiveStoriesBar user={user} isDesktop={isDesktop} />
-          {followingFeed.map((video, idx) => (
+          {visibleFollowing.map((video, idx) => (
             <FeedPost
               key={`follow-${video.message_id || video.id}-${idx}`}
               video={video}
-              isLast={followingFeed.length === idx + 1}
-              lastElementRef={lastElementRef}
+              isLast={!isAdjacent && visibleFollowing.length === idx + 1}
+              lastElementRef={isAdjacent ? undefined : lastElementRef}
               onVideoClick={handleFeedVideoClick}
               onCommentClick={handleCommentClick}
-              isAnyModalOpen={isAnyModalOpen}
+              isAnyModalOpen={paneModalLocked}
               onCreatorClick={onCreatorClick}
               onReportClick={handleOpenReport}
               onOptionsClick={handleOpenOptions}
@@ -1801,9 +1815,9 @@ export default function Explore({
     }
 
     // 3. Community Tab View (Web creator uploads only)
-    if (activeTab === "community") {
+    if (targetTab === "community") {
       if (communityLoading && communityFeed.length === 0) {
-        return [...Array(5)].map((_, i) => (
+        return [...Array(isAdjacent ? 3 : 5)].map((_, i) => (
           <div key={i} style={postStyle}>
             <div style={avatarColumnStyle}><div style={skeletonAvatar} /></div>
             <div style={contentColumnStyle}>
@@ -1852,15 +1866,16 @@ export default function Explore({
           </div>
         );
       }
-      return communityFeed.map((video, idx) => (
+      const visibleCommunity = isAdjacent ? communityFeed.slice(0, peekLimit) : communityFeed;
+      return visibleCommunity.map((video, idx) => (
         <FeedPost 
           key={`comm-${video.message_id || video.id}-${idx}`}
           video={video}
-          isLast={communityFeed.length === idx + 1}
-          lastElementRef={lastElementRef}
+          isLast={!isAdjacent && visibleCommunity.length === idx + 1}
+          lastElementRef={isAdjacent ? undefined : lastElementRef}
           onVideoClick={handleFeedVideoClick}
           onCommentClick={handleCommentClick} 
-          isAnyModalOpen={isAnyModalOpen} 
+          isAnyModalOpen={paneModalLocked} 
           onCreatorClick={onCreatorClick}
           onReportClick={handleOpenReport}
           onOptionsClick={handleOpenOptions}
@@ -1869,9 +1884,9 @@ export default function Explore({
       ));
     }
 
-    // 3. For You Tab View (Platform content & Suggested Creators)
+    // 4. For You Tab View (Platform content & Suggested Creators)
     if (forYouLoading && forYouFeed.length === 0) {
-      return [...Array(5)].map((_, i) => (
+      return [...Array(isAdjacent ? 3 : 5)].map((_, i) => (
         <div key={i} style={postStyle}>
           <div style={avatarColumnStyle}><div style={skeletonAvatar} /></div>
           <div style={contentColumnStyle}>
@@ -1889,17 +1904,18 @@ export default function Explore({
         </div>
       );
     }
+    const visibleForYou = isAdjacent ? forYouFeed.slice(0, peekLimit) : forYouFeed;
     return (
       <div>
         {!selectedCategory && <ActiveStoriesBar user={user} isDesktop={isDesktop} />}
-        {forYouFeed.map((video, idx) => {
-          const isLast = forYouFeed.length === idx + 1;
+        {visibleForYou.map((video, idx) => {
+          const isLast = !isAdjacent && visibleForYou.length === idx + 1;
           const isFirstSuggestedSpot = featuredCreators.length > 0 && !selectedCategory && (
             (idx === suggestedIndex) ||
-            (idx === forYouFeed.length - 1 && forYouFeed.length <= suggestedIndex)
+            (idx === visibleForYou.length - 1 && visibleForYou.length <= suggestedIndex)
           );
-          const isSecondSuggestedSpot = featuredCreators.length > 8 && !selectedCategory && (
-            forYouFeed.length > 15 && idx === suggestedIndex + 14
+          const isSecondSuggestedSpot = !isAdjacent && featuredCreators.length > 8 && !selectedCategory && (
+            visibleForYou.length > 15 && idx === suggestedIndex + 14
           );
 
           return (
@@ -1908,10 +1924,10 @@ export default function Explore({
                 video={video}
                 isLast={isLast}
                 hideBottomBorder={isFirstSuggestedSpot || isSecondSuggestedSpot}
-                lastElementRef={lastElementRef}
+                lastElementRef={isAdjacent ? undefined : lastElementRef}
                 onVideoClick={handleFeedVideoClick}
                 onCommentClick={handleCommentClick} 
-                isAnyModalOpen={isAnyModalOpen} 
+                isAnyModalOpen={paneModalLocked} 
                 onCreatorClick={onCreatorClick}
                 onReportClick={handleOpenReport}
                 onOptionsClick={handleOpenOptions}
@@ -2147,7 +2163,7 @@ export default function Explore({
                 <div style={{ ...exploreTabsNavInner, position: "relative" }}>
                   <button
                     type="button"
-                    onClick={() => handleTabSwitch("for_you")}
+                    onClick={() => handleMobileExploreTabPress("for_you")}
                     style={exploreTabBtnStyle}
                   >
                     <span style={{
@@ -2163,7 +2179,7 @@ export default function Explore({
 
                   <button
                     type="button"
-                    onClick={() => handleTabSwitch("following")}
+                    onClick={() => handleMobileExploreTabPress("following")}
                     style={exploreTabBtnStyle}
                   >
                     <span style={{
@@ -2179,7 +2195,7 @@ export default function Explore({
 
                   <button
                     type="button"
-                    onClick={() => handleTabSwitch("community")}
+                    onClick={() => handleMobileExploreTabPress("community")}
                     style={exploreTabBtnStyle}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -2258,30 +2274,61 @@ export default function Explore({
                 }
               }}
             >
-              <div style={{ overflowX: "clip", width: "100%" }}>
-                <div
-                  ref={mobileFeedShiftRef}
-                  key={isSearching ? "explore-search" : `explore-tab-${activeTab}`}
-                  className={
-                    isSearching
-                      ? "nhm-sub-forward-in"
-                      : tabSlideDir === "forward"
-                        ? "nhm-sub-forward-in"
-                        : tabSlideDir === "backward"
-                          ? "nhm-sub-backward-in"
-                          : ""
-                  }
-                  style={feedWrapper}
-                >
-                  {renderTimelineContent()}
+              {isSearching ? (
+                <div style={{ overflowX: "clip", width: "100%" }}>
+                  <div
+                    key="explore-search"
+                    className="nhm-sub-forward-in"
+                    style={feedWrapper}
+                  >
+                    {renderTimelineContent(activeTab)}
 
-                  {(isSearching ? searchLoadingMore : (activeTab === "following" ? followingLoadingMore : activeTab === "community" ? communityLoadingMore : forYouLoadingMore)) && (
-                    <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                      <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
-                    </div>
-                  )}
+                    {searchLoadingMore && (
+                      <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                        <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <SwipeTabPager
+                  ref={explorePagerRef}
+                  gestureTargetRef={mobileExploreWrapRef}
+                  stickyAnchorRef={mobileHeaderRef}
+                  stickyTopOffset={90}
+                  activeIndex={activeExploreTabIndex}
+                  count={EXPLORE_TABS.length}
+                  enabled={!isDesktop && isActive && !isAnyModalOpen && !isSearching}
+                  getPaneScrollY={(idx) => subTabScrollRef.current[EXPLORE_TABS[idx]] || 0}
+                  onDragProgress={handleExploreSwipeProgress}
+                  onChange={(nextIndex, dir) => {
+                    const nextTab = EXPLORE_TABS[nextIndex];
+                    if (!nextTab) return;
+                    setTabSlideDir(dir);
+                    handleTabSwitchRef.current?.(nextTab);
+                  }}
+                  renderPane={(paneIdx, { isActive: isPaneActive, isAdjacent }) => {
+                    const paneTab = EXPLORE_TABS[paneIdx];
+                    const paneLoadingMore =
+                      isPaneActive &&
+                      (paneTab === "following"
+                        ? followingLoadingMore
+                        : paneTab === "community"
+                          ? communityLoadingMore
+                          : forYouLoadingMore);
+                    return (
+                      <div style={feedWrapper}>
+                        {renderTimelineContent(paneTab, { isAdjacent })}
+                        {paneLoadingMore && (
+                          <div style={{ padding: "12px 16px 24px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                            <div style={{ height: "180px", borderRadius: "14px", background: "#18181b", animation: "skeleton-loading 1.4s ease-in-out infinite" }} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }}
+                />
+              )}
             </PullToRefresh>
           </div>
 

@@ -25,7 +25,8 @@ import {
 } from "../utils/viewer";
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
-import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
+import SwipeTabPager from "../components/SwipeTabPager";
 import {
   getBootAuthReturnState,
   consumeBootScrollRestore,
@@ -33,7 +34,7 @@ import {
   registerTabScrollGetter
 } from "../utils/authReturnState";
 
-const MAX_CACHE_SIZE = 4;
+const MAX_CACHE_SIZE = 6;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
 const CATEGORY_FEED_MODES = ["for_you", "weekly_best", "recent"];
 
@@ -108,7 +109,8 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   const [activeGroup, setActiveGroup] = useState(null);
   const [tabSlideDir, setTabSlideDir] = useState(null);
   const mobileFeedWrapRef = useRef(null);
-  const homeGridShiftRef = useRef(null);
+  const homePagerRef = useRef(null);
+  const prefetchingCatsRef = useRef(new Set());
 
   // 🟢 Refs to keep track of current category & open album for history popstate events
   const activeCategoryRef = useRef(activeTab);
@@ -447,6 +449,53 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     }
   }, [videos, currentCategory, loading, updateCache, isVideosFresh]);
 
+  // 🟢 Prefetch immediate adjacent categories (prev & next) on idle so side-by-side swiping shows REAL content instantly
+  useEffect(() => {
+    if (!isActive || loading || activeGroup || isDesktop) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const neighborIndices = [activeTab - 1, activeTab + 1].filter(
+        (idx) => idx >= 0 && idx < APP_CONFIG.categories.length
+      );
+      neighborIndices.forEach((idx) => {
+        const cat = APP_CONFIG.categories[idx];
+        if (!cat) return;
+        if (videoCacheRef.current[cat]?.length > 0) return;
+        if (prefetchingCatsRef.current.has(cat)) return;
+        prefetchingCatsRef.current.add(cat);
+
+        const sortSuffix =
+          cat === "trends"
+            ? `&timeframe=${encodeURIComponent(trendsTimeframe)}`
+            : ["knacks", "baddies", "hotties", "amateurs"].includes(cat)
+              ? `&sort=${encodeURIComponent(categoryFeedModes[cat] || "for_you")}`
+              : "";
+        fetch(
+          `${APP_CONFIG.apiUrl}/api/videos?category=${encodeURIComponent(cat)}&page=1&limit=10${sortSuffix}`,
+          { headers: getAuthAndViewerHeaders() }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (cancelled || !data) return;
+            const list = Array.isArray(data.videos) ? data.videos : Array.isArray(data) ? data : [];
+            if (list.length > 0) {
+              warmGalleryThumbnails(list, { limit: 6 });
+              updateCache(cat, list);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            prefetchingCatsRef.current.delete(cat);
+          });
+      });
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isActive, loading, activeGroup, isDesktop, activeTab, trendsTimeframe, categoryFeedModes, updateCache]);
+
   const getScrollY = useCallback(() => {
     if (isDesktop && scrollContainerRef.current) {
       return scrollContainerRef.current.scrollTop || 0;
@@ -564,9 +613,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     }
     const targetCatName = APP_CONFIG.categories[index];
     const hasWarmCache = Boolean(
-      targetCatName &&
-      !["trends", "knacks", "baddies", "hotties", "amateurs", "premium"].includes(targetCatName) &&
-      videoCacheRef.current[targetCatName]?.length > 0
+      targetCatName && videoCacheRef.current[targetCatName]?.length > 0
     );
     if (!hasWarmCache) {
       setIsChangingTab(true);
@@ -585,38 +632,16 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
         dedupMs: 500
       });
     }
-    let shouldResetCategoryScroll = false;
-    if (catName === "trends") {
-      const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
-      setTrendsTimeframe(newTimeframe);
-      
-      // 🟢 Always clear the cache for Trends so it pulls fresh data/timeframes on each visit
-      setVideoCache(prev => {
-        const newCache = { ...prev };
-        delete newCache["trends"];
-        return newCache;
-      });
-      shouldResetCategoryScroll = !fromHistory;
-    } else if (["knacks", "baddies", "hotties", "amateurs"].includes(catName)) {
-      // 🎲 Randomly select one of the 3 modes: random feed, best performing for the week, most recent posts
-      const newMode = CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
-      setCategoryFeedModes(prev => ({ ...prev, [catName]: newMode }));
-      
-      // 🟢 Clear the cache for this category so each visit loads the freshly picked randomized feed mode
-      setVideoCache(prev => {
-        const newCache = { ...prev };
-        delete newCache[catName];
-        return newCache;
-      });
-      shouldResetCategoryScroll = !fromHistory;
-    } else if (catName === "premium" && !fromHistory) {
-      // 🟢 Always clear the cache for VIP/Premium on direct click so it generates a fresh random seed and feed
-      setVideoCache(prev => {
-        const newCache = { ...prev };
-        delete newCache["premium"];
-        return newCache;
-      });
-      shouldResetCategoryScroll = true;
+    // Preserve warm cached/prefetched categories during side-by-side tab slides so content never flashes to skeletons
+    const shouldResetCategoryScroll = !fromHistory && !hasWarmCache;
+    if (!hasWarmCache) {
+      if (catName === "trends") {
+        const newTimeframe = TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
+        setTrendsTimeframe(newTimeframe);
+      } else if (["knacks", "baddies", "hotties", "amateurs"].includes(catName)) {
+        const newMode = CATEGORY_FEED_MODES[Math.floor(Math.random() * CATEGORY_FEED_MODES.length)];
+        setCategoryFeedModes(prev => ({ ...prev, [catName]: newMode }));
+      }
     }
 
     const nextY = shouldResetCategoryScroll ? 0 : (categoryScrollRef.current[catName] || 0);
@@ -648,8 +673,8 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     }
   }, [scrollToTop, getScrollY, setScrollY]);
 
-  // 🟢 Live finger-following swipe between categories & swipe-right to close opened album
-  const handleHomeSwipeProgress = useCallback(({ progress, phase }) => {
+  // 🟢 Live finger-following side-by-side category indicator sync
+  const handleHomeSwipeProgress = useCallback(({ progress, phase, targetIndex }) => {
     const ind = homeIndicatorRef.current;
     if (!ind) return;
     const curIdx = activeCategoryRef.current;
@@ -657,8 +682,8 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     if (!curEl) return;
 
     if (phase === "drag") {
-      const targetIdx = progress < 0 ? curIdx + 1 : curIdx - 1;
-      const nextEl = tabRefs.current[targetIdx];
+      const nextTargetIdx = progress < 0 ? curIdx + 1 : curIdx - 1;
+      const nextEl = tabRefs.current[nextTargetIdx];
       const frac = Math.min(1, Math.abs(progress));
       const nextLeft = nextEl
         ? curEl.offsetLeft + (nextEl.offsetLeft - curEl.offsetLeft) * frac
@@ -670,13 +695,13 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
       ind.style.transform = `translate3d(${nextLeft.toFixed(1)}px, 0, 0)`;
       ind.style.width = `${nextWidth.toFixed(1)}px`;
     } else if (phase === "cancel") {
-      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), width 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transition = "transform 250ms cubic-bezier(0.22, 1, 0.36, 1), width 250ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${curEl.offsetLeft}px, 0, 0)`;
       ind.style.width = `${curEl.offsetWidth}px`;
     } else if (phase === "commit") {
-      const targetIdx = progress < 0 ? curIdx + 1 : curIdx - 1;
-      const nextEl = tabRefs.current[targetIdx];
-      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const nextTargetIdx = typeof targetIndex === "number" ? targetIndex : (progress < 0 ? curIdx + 1 : curIdx - 1);
+      const nextEl = tabRefs.current[nextTargetIdx];
+      ind.style.transition = "transform 265ms cubic-bezier(0.22, 1, 0.36, 1), width 265ms cubic-bezier(0.22, 1, 0.36, 1)";
       if (nextEl) {
         ind.style.transform = `translate3d(${nextEl.offsetLeft}px, 0, 0)`;
         ind.style.width = `${nextEl.offsetWidth}px`;
@@ -684,18 +709,13 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     }
   }, []);
 
-  useSwipeTabs({
-    ref: mobileFeedWrapRef,
-    visualShiftRef: homeGridShiftRef,
-    activeIndex: activeTab,
-    count: APP_CONFIG.tabs.length,
-    enabled: !isDesktop && isActive && !isAnyModalOpen && !activeGroup,
-    onDragProgress: handleHomeSwipeProgress,
-    onChange: (nextIndex, dir) => {
-      setTabSlideDir(dir);
-      handleTabClick(nextIndex);
+  const handleMobileTabButtonPress = useCallback((index) => {
+    if (!isDesktop && !activeGroupRef.current && index !== activeCategoryRef.current && homePagerRef.current) {
+      homePagerRef.current.slideTo(index);
+      return;
     }
-  });
+    handleTabClick(index);
+  }, [isDesktop, handleTabClick]);
 
   useSwipeBack({
     ref: mobileFeedWrapRef,
@@ -1270,7 +1290,7 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                 <button 
                   key={index} 
                   ref={el => tabRefs.current[index] = el}
-                  onClick={() => handleTabClick(index)} 
+                  onClick={() => handleMobileTabButtonPress(index)} 
                   style={tabButtonStyle}
                 >
                   <span style={getTabStyle(index)}>
@@ -1351,14 +1371,12 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
               <div
                 style={{ 
                   paddingTop: isDesktop ? "76px" : "92px", 
-                  paddingLeft: isDesktop ? "25px" : "15px",
-                  paddingRight: isDesktop ? "25px" : "15px",
                   paddingBottom: "80px",
                   overflowX: "clip"
                 }}>
                  
                  {activeGroup && (
-                   <div style={groupHeaderStyle}>
+                   <div style={{ ...groupHeaderStyle, marginLeft: isDesktop ? "25px" : "15px", marginRight: isDesktop ? "25px" : "15px" }}>
                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: "12px" }}>
                        <button onClick={handleCloseGroup} style={backButtonStyle}>
                          <ArrowLeft size={22} strokeWidth={2.4} color="#f4f4f5" />
@@ -1432,44 +1450,100 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
                    </div>
                  )}
 
-                 <div
-                   ref={homeGridShiftRef}
-                   key={activeGroup ? "home-group" : `home-cat-${currentCategory}`}
-                   className={
-                     activeGroup
-                       ? "nhm-sub-forward-in"
-                       : tabSlideDir === "forward"
-                         ? "nhm-sub-forward-in"
-                         : tabSlideDir === "backward"
-                           ? "nhm-sub-backward-in"
-                           : ""
-                   }
-                   data-home-video-grid="true"
-                   style={{ 
-                     display: "grid", 
-                     gridTemplateColumns: isDesktop ? "repeat(5, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", 
-                     gap: isDesktop ? "20px" : "10px",
-                     alignItems: "start"
-                   }}
-                 >
-                  
-                    {actualVideosToDisplay.map((v, idx) => (
-                      <VideoCard 
-                        key={`${v.chat_id}:${v.message_id}`} 
-                        video={v} 
-                        priority={idx < (isDesktop ? 10 : 6)}
-                        isAnyModalOpen={isAnyModalOpen || !isActive}
-                        onOpen={onCardOpen} 
-                      />
-                    ))}
-                    
-                    {(loading || isChangingTab) && !activeGroup && actualVideosToDisplay.length === 0 && (
-                      [...Array(fetchLimit)].map((_, i) => <div key={i} style={skeletonSocket} />)
-                    )}
-                    {loadingMore && !activeGroup && actualVideosToDisplay.length > 0 && (
-                      [...Array(isDesktop ? 5 : 4)].map((_, i) => <div key={`more-skel-${i}`} style={skeletonSocket} />)
-                    )}
-                 </div>
+                 {isDesktop || activeGroup ? (
+                   <div style={{ paddingLeft: isDesktop ? "25px" : "15px", paddingRight: isDesktop ? "25px" : "15px" }}>
+                     <div
+                       key={activeGroup ? "home-group" : `home-cat-${currentCategory}`}
+                       className={
+                         activeGroup
+                           ? "nhm-sub-forward-in"
+                           : tabSlideDir === "forward"
+                             ? "nhm-sub-forward-in"
+                             : tabSlideDir === "backward"
+                               ? "nhm-sub-backward-in"
+                               : ""
+                       }
+                       data-home-video-grid="true"
+                       style={{ 
+                         display: "grid", 
+                         gridTemplateColumns: isDesktop ? "repeat(5, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", 
+                         gap: isDesktop ? "20px" : "10px",
+                         alignItems: "start"
+                       }}
+                     >
+                        {actualVideosToDisplay.map((v, idx) => (
+                          <VideoCard 
+                            key={`${v.chat_id}:${v.message_id}`} 
+                            video={v} 
+                            priority={idx < (isDesktop ? 10 : 6)}
+                            isAnyModalOpen={isAnyModalOpen || !isActive}
+                            onOpen={onCardOpen} 
+                          />
+                        ))}
+                        
+                        {(loading || isChangingTab) && !activeGroup && actualVideosToDisplay.length === 0 && (
+                          [...Array(fetchLimit)].map((_, i) => <div key={i} style={skeletonSocket} />)
+                        )}
+                        {loadingMore && !activeGroup && actualVideosToDisplay.length > 0 && (
+                          [...Array(isDesktop ? 5 : 4)].map((_, i) => <div key={`more-skel-${i}`} style={skeletonSocket} />)
+                        )}
+                     </div>
+                   </div>
+                 ) : (
+                   <SwipeTabPager
+                     ref={homePagerRef}
+                     gestureTargetRef={mobileFeedWrapRef}
+                     stickyAnchorRef={mobileHeaderRef}
+                     stickyTopOffset={92}
+                     activeIndex={activeTab}
+                     count={APP_CONFIG.tabs.length}
+                     enabled={!isDesktop && isActive && !isAnyModalOpen && !activeGroup}
+                     getPaneScrollY={(idx) => categoryScrollRef.current[APP_CONFIG.categories[idx]] || 0}
+                     onDragProgress={handleHomeSwipeProgress}
+                     onChange={(nextIndex, dir) => {
+                       setTabSlideDir(dir);
+                       handleTabClick(nextIndex);
+                     }}
+                     renderPane={(paneIdx, { isActive: isPaneActive, isAdjacent }) => {
+                       const paneCat = APP_CONFIG.categories[paneIdx];
+                       const paneVideos = isPaneActive
+                         ? actualVideosToDisplay
+                         : (videoCache[paneCat] || []).slice(0, 10);
+                       const showSkeletons = isPaneActive
+                         ? (loading || isChangingTab) && paneVideos.length === 0
+                         : paneVideos.length === 0;
+                       return (
+                         <div style={{ paddingLeft: "15px", paddingRight: "15px", boxSizing: "border-box" }}>
+                           <div
+                             data-home-video-grid={isPaneActive ? "true" : undefined}
+                             style={{
+                               display: "grid",
+                               gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                               gap: "10px",
+                               alignItems: "start"
+                             }}
+                           >
+                             {paneVideos.map((v, idx) => (
+                               <VideoCard
+                                 key={`${paneCat}:${v.chat_id}:${v.message_id}`}
+                                 video={v}
+                                 priority={isPaneActive && idx < 6}
+                                 isAnyModalOpen={isAnyModalOpen || !isActive || isAdjacent}
+                                 onOpen={onCardOpen}
+                               />
+                             ))}
+                             {showSkeletons &&
+                               [...Array(isAdjacent ? 8 : fetchLimit)].map((_, i) => (
+                                 <div key={`${paneCat}-skel-${i}`} style={skeletonSocket} />
+                               ))}
+                             {isPaneActive && loadingMore && paneVideos.length > 0 &&
+                               [...Array(4)].map((_, i) => <div key={`more-skel-${i}`} style={skeletonSocket} />)}
+                           </div>
+                         </div>
+                       );
+                     }}
+                   />
+                 )}
 
                  {!activeGroup && hasMore && actualVideosToDisplay.length > 0 && (
                    <div ref={homeLoadSentinelRef} style={{ height: "1px", width: "100%", pointerEvents: "none" }} aria-hidden="true" />

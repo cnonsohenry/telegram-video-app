@@ -6,7 +6,8 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Users } from "lucide-react";
-import { useSwipeBack, useSwipeTabs } from "../hooks/useSwipeGestures";
+import { useSwipeBack } from "../hooks/useSwipeGestures";
+import SwipeTabPager from "./SwipeTabPager";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import DesktopLeftSidebar from "./DesktopLeftSidebar";
 import DesktopRightSidebar from "./DesktopRightSidebar";
@@ -118,14 +119,48 @@ export default function FollowListModal({
   };
 
   const panelRef = useRef(null);
-  const listShiftRef = useRef(null);
+  const followPagerRef = useRef(null);
+  const followTabsRowRef = useRef(null);
   const followIndicatorRef = useRef(null);
   const followTabs = ["followers", "following"];
   const activeFollowTabIndex = Math.max(0, followTabs.indexOf(activeTab));
   const activeFollowIdxRef = useRef(activeFollowTabIndex);
   activeFollowIdxRef.current = activeFollowTabIndex;
+  const [siblingCacheTick, setSiblingCacheTick] = useState(0);
 
-  const handleFollowSwipeProgress = useCallback(({ progress, phase }) => {
+  // 🟢 Prefetch sibling tab (followers <-> following) on idle so side-by-side swiping shows real users immediately
+  useEffect(() => {
+    if (!username || isDesktop || !isActive || isExiting) return;
+    const siblingTab = activeTab === "followers" ? "following" : "followers";
+    const key = `${cleanUname}:${siblingTab}:${searchQuery.trim().toLowerCase()}`;
+    if (followListCache.has(key)) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const qParam = searchQuery.trim() ? `?q=${encodeURIComponent(searchQuery.trim())}&limit=80` : `?limit=80`;
+        const res = await fetch(
+          `${API_BASE_URL}/api/creator/${encodeURIComponent(cleanUname)}/${siblingTab}${qParam}`,
+          { headers: getAuthHeaders() }
+        );
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          followListCache.set(key, {
+            users: Array.isArray(data.users) ? data.users : [],
+            isPrivate: Boolean(data.is_private),
+            privateMessage: data.message || `This account's ${siblingTab} list is private.`,
+            totalCount: Number(data.total || 0)
+          });
+          setSiblingCacheTick((n) => n + 1);
+        }
+      } catch (_) {}
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [username, cleanUname, activeTab, searchQuery, isDesktop, isActive, isExiting]);
+
+  const handleFollowSwipeProgress = useCallback(({ progress, phase, targetIndex }) => {
     const ind = followIndicatorRef.current;
     if (!ind) return;
     const curIdx = activeFollowIdxRef.current;
@@ -134,32 +169,28 @@ export default function FollowListModal({
       ind.style.transition = "none";
       ind.style.transform = `translate3d(${(clamped * 100).toFixed(2)}%, 0, 0)`;
     } else if (phase === "cancel") {
-      ind.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      ind.style.transition = "transform 250ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${curIdx * 100}%, 0, 0)`;
     } else if (phase === "commit") {
-      const nextIdx = Math.max(0, Math.min(1, curIdx + (progress < 0 ? 1 : -1)));
-      ind.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+      const nextIdx =
+        typeof targetIndex === "number"
+          ? targetIndex
+          : Math.max(0, Math.min(1, curIdx + (progress < 0 ? 1 : -1)));
+      ind.style.transition = "transform 265ms cubic-bezier(0.22, 1, 0.36, 1)";
       ind.style.transform = `translate3d(${nextIdx * 100}%, 0, 0)`;
     }
   }, []);
 
-  useSwipeTabs({
-    ref: panelRef,
-    visualShiftRef: listShiftRef,
-    activeIndex: activeFollowTabIndex,
-    count: followTabs.length,
-    enabled: !isDesktop && Boolean(isActive) && !isExiting,
-    ignoreRightAtFirst: true,
-    leftEdgeExcludePx: activeFollowTabIndex > 0 ? 44 : 24,
-    onDragProgress: handleFollowSwipeProgress,
-    onChange: (nextIdx, dir) => {
-      const nextTab = followTabs[nextIdx];
-      if (nextTab) {
-        setTabSlideDir(dir);
-        handleSwitchTab(nextTab);
+  const handleMobileFollowTabPress = (nextTab) => {
+    if (!isDesktop && nextTab !== activeTab && followPagerRef.current) {
+      const idx = followTabs.indexOf(nextTab);
+      if (idx !== -1) {
+        followPagerRef.current.slideTo(idx);
+        return;
       }
     }
-  });
+    handleSwitchTab(nextTab);
+  };
 
   useSwipeBack({
     ref: panelRef,
@@ -336,9 +367,9 @@ export default function FollowListModal({
   const renderFollowListBody = () => (
     <>
       {/* Segmented Tabs: Followers | Following */}
-      <div style={{ ...(isDesktop ? styles.tabsRowDesktop : styles.tabsRow), position: "relative" }}>
+      <div ref={followTabsRowRef} style={{ ...(isDesktop ? styles.tabsRowDesktop : styles.tabsRow), position: "relative" }}>
         <button
-          onClick={() => handleSwitchTab("followers")}
+          onClick={() => handleMobileFollowTabPress("followers")}
           className="follow-tab-btn"
           style={{
             ...styles.tabBtn,
@@ -352,7 +383,7 @@ export default function FollowListModal({
           Followers
         </button>
         <button
-          onClick={() => handleSwitchTab("following")}
+          onClick={() => handleMobileFollowTabPress("following")}
           className="follow-tab-btn"
           style={{
             ...styles.tabBtn,
@@ -413,72 +444,78 @@ export default function FollowListModal({
         </div>
       )}
 
-      {/* List Body */}
-      <div style={{ ...(isDesktop ? styles.listContainerDesktop : styles.listContainer), overflowX: "clip" }}>
-        <div
-          ref={listShiftRef}
-          key={`follow-tab-${activeTab}`}
-          className={
-            tabSlideDir === "forward"
-              ? "nhm-sub-forward-in"
-              : tabSlideDir === "backward"
-                ? "nhm-sub-backward-in"
-                : ""
+      {/* List Body (Side-by-side interactive pager on mobile) */}
+      {(() => {
+        void siblingCacheTick;
+        const renderFollowPane = (tabKey, isAdjacent = false) => {
+          const cached = isAdjacent
+            ? followListCache.get(`${cleanUname}:${tabKey}:${searchQuery.trim().toLowerCase()}`)
+            : null;
+          const paneLoading = isAdjacent ? !cached : loading;
+          const panePrivate = isAdjacent ? Boolean(cached?.isPrivate) : isPrivate;
+          const panePrivateMsg = isAdjacent ? (cached?.privateMessage || "") : privateMessage;
+          const paneUsers = isAdjacent ? (cached?.users || []).slice(0, 14) : users;
+
+          if (paneLoading) {
+            return (
+              <div style={styles.centerState}>
+                <div className="spinner" style={{ width: 26, height: 26, borderWidth: 2 }} />
+                <span style={{ color: "#71717a", fontSize: 13, marginTop: 10 }}>
+                  Loading {tabKey}...
+                </span>
+              </div>
+            );
           }
-          style={{ width: "100%" }}
-        >
-        {loading ? (
-          <div style={styles.centerState}>
-            <div className="spinner" style={{ width: 26, height: 26, borderWidth: 2 }} />
-            <span style={{ color: "#71717a", fontSize: 13, marginTop: 10 }}>
-              Loading {activeTab}...
-            </span>
-          </div>
-        ) : isPrivate ? (
-          <div style={styles.privateState}>
-            <div style={styles.lockCircle}>
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            </div>
-            <h4 style={{ margin: "12px 0 6px", fontSize: 16, fontWeight: 700, color: "#f4f4f5" }}>
-              This List is Private
-            </h4>
-            <p style={{ margin: 0, fontSize: 13, color: "#a1a1aa", lineHeight: 1.5, maxWidth: 280 }}>
-              {privateMessage || `Only @${cleanUname} can see who they follow or who follows them.`}
-            </p>
-          </div>
-        ) : users.length === 0 ? (
-          <div style={styles.centerState}>
-            <div style={{ ...styles.lockCircle, marginBottom: 14 }}>
-              <Users size={24} strokeWidth={1.5} color="#8a877f" />
-            </div>
-            <div style={{
-              fontFamily: "inherit",
-              fontSize: 18,
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
-              color: "#f4f4f5"
-            }}>
-              {searchQuery ? "No matching accounts found" : activeTab === "followers" ? "No followers yet" : "Not following anyone yet"}
-            </div>
-            <div style={{ fontSize: 12.5, color: "var(--atelier-muted, #8a877f)", marginTop: 6 }}>
-              {searchQuery
-                ? "Try searching for a different username or name."
-                : activeTab === "followers"
-                ? `When people follow @${cleanUname}, they'll appear here.`
-                : `Accounts followed by @${cleanUname} will appear here.`}
-            </div>
-          </div>
-        ) : (
-          users.map((u) => {
+          if (panePrivate) {
+            return (
+              <div style={styles.privateState}>
+                <div style={styles.lockCircle}>
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </div>
+                <h4 style={{ margin: "12px 0 6px", fontSize: 16, fontWeight: 700, color: "#f4f4f5" }}>
+                  This List is Private
+                </h4>
+                <p style={{ margin: 0, fontSize: 13, color: "#a1a1aa", lineHeight: 1.5, maxWidth: 280 }}>
+                  {panePrivateMsg || `Only @${cleanUname} can see who they follow or who follows them.`}
+                </p>
+              </div>
+            );
+          }
+          if (paneUsers.length === 0) {
+            return (
+              <div style={styles.centerState}>
+                <div style={{ ...styles.lockCircle, marginBottom: 14 }}>
+                  <Users size={24} strokeWidth={1.5} color="#8a877f" />
+                </div>
+                <div style={{
+                  fontFamily: "inherit",
+                  fontSize: 18,
+                  fontWeight: 700,
+                  letterSpacing: "-0.02em",
+                  color: "#f4f4f5"
+                }}>
+                  {searchQuery ? "No matching accounts found" : tabKey === "followers" ? "No followers yet" : "Not following anyone yet"}
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--atelier-muted, #8a877f)", marginTop: 6 }}>
+                  {searchQuery
+                    ? "Try searching for a different username or name."
+                    : tabKey === "followers"
+                    ? `When people follow @${cleanUname}, they'll appear here.`
+                    : `Accounts followed by @${cleanUname} will appear here.`}
+                </div>
+              </div>
+            );
+          }
+          return paneUsers.map((u) => {
             const isMe = currentUser && Number(currentUser.id) === Number(u.id);
             const avatarSrc = resolveAvatar(u.avatar_url, u.display_name || u.username, u.id || u.username);
 
             return (
               <div
-                key={`${activeTab}_${u.id}_${u.username}`}
+                key={`${tabKey}_${u.id}_${u.username}`}
                 className="follow-user-row"
                 style={isDesktop ? styles.userRowDesktop : styles.userRow}
                 onClick={() => handleUserRowClick(u)}
@@ -532,7 +569,7 @@ export default function FollowListModal({
                         </button>
                       )}
 
-                      {isOwner && activeTab === "followers" && !isMe && (
+                      {isOwner && tabKey === "followers" && !isMe && (
                         <button
                           onClick={(e) => handleRemoveFollower(u, e)}
                           disabled={Boolean(pendingActionIds[`rm_${u.id}`])}
@@ -554,10 +591,54 @@ export default function FollowListModal({
                 </div>
               </div>
             );
-          })
-        )}
-        </div>
-      </div>
+          });
+        };
+
+        return (
+          <div style={{ ...(isDesktop ? styles.listContainerDesktop : styles.listContainer), overflowX: "clip" }}>
+            {isDesktop ? (
+              <div
+                key={`follow-tab-${activeTab}`}
+                className={
+                  tabSlideDir === "forward"
+                    ? "nhm-sub-forward-in"
+                    : tabSlideDir === "backward"
+                      ? "nhm-sub-backward-in"
+                      : ""
+                }
+                style={{ width: "100%" }}
+              >
+                {renderFollowPane(activeTab, false)}
+              </div>
+            ) : (
+              <SwipeTabPager
+                ref={followPagerRef}
+                gestureTargetRef={panelRef}
+                stickyAnchorRef={followTabsRowRef}
+                stickyTopOffset={104}
+                activeIndex={activeFollowTabIndex}
+                count={followTabs.length}
+                enabled={!isDesktop && Boolean(isActive) && !isExiting}
+                ignoreRightAtFirst={true}
+                leftEdgeExcludePx={activeFollowTabIndex > 0 ? 44 : 24}
+                onDragProgress={handleFollowSwipeProgress}
+                onChange={(nextIdx, dir) => {
+                  const nextTab = followTabs[nextIdx];
+                  if (nextTab) {
+                    setTabSlideDir(dir);
+                    handleSwitchTab(nextTab);
+                  }
+                }}
+                renderPane={(paneIdx, { isAdjacent }) => {
+                  const paneTab = followTabs[paneIdx];
+                  if (!paneTab) return null;
+                  return renderFollowPane(paneTab, isAdjacent);
+                }}
+              />
+            )}
+          </div>
+        );
+      })()}
     </>
   );
 
