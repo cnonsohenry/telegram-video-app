@@ -261,7 +261,7 @@ export default function DiscoverCreatorsSection({
   // If loading and no creators in cache yet, show instant skeleton placeholder cards
   if (visibleCreators.length === 0 && isLoadingFeatured) {
     return (
-      <div style={{ ...igSuggestedWrapper, ...style }}>
+      <div data-swipe-tabs-ignore="true" style={{ ...igSuggestedWrapper, ...style }}>
         <div style={igSuggestedHeader}>
           <div style={{ display: "flex", alignItems: "center" }}>
             <span style={igSuggestedTitle}>{title}</span>
@@ -284,7 +284,7 @@ export default function DiscoverCreatorsSection({
   if (visibleCreators.length === 0) return null;
 
   return (
-    <div style={{ ...igSuggestedWrapper, ...style }}>
+    <div data-swipe-tabs-ignore="true" style={{ ...igSuggestedWrapper, ...style }}>
       <div style={igSuggestedHeader}>
         <div style={{ display: "flex", alignItems: "center" }}>
           <span style={igSuggestedTitle}>{title}</span>

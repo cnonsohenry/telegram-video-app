@@ -9,11 +9,11 @@ function prefersReducedMotion() {
 /**
  * Checks whether the touch originated inside a horizontal scroll container (e.g. album carousel,
  * stories bar, highlights strip, category nav) or interactive range/input control that should own
- * horizontal dragging in the given direction (`dx > 0` = swiping right, `dx < 0` = swiping left).
+ * horizontal dragging so reaching the start/end of a carousel never accidentally flips tabs.
  */
-export function hasCompetingHorizontalScroller(target, stopAtEl, dx = 0) {
+export function hasCompetingHorizontalScroller(target, stopAtEl) {
   if (!target || !(target instanceof Element)) return false;
-  if (target.closest('input[type="range"], [data-gesture-ignore="true"]')) {
+  if (target.closest('input[type="range"], [data-gesture-ignore="true"], [data-swipe-tabs-ignore="true"]')) {
     return true;
   }
   let el = target;
@@ -24,16 +24,6 @@ export function hasCompetingHorizontalScroller(target, stopAtEl, dx = 0) {
         (style.overflowX === "auto" || style.overflowX === "scroll") &&
         el.scrollWidth > el.clientWidth + 4;
       if (isScrollableX) {
-        // Allow swipe-back/prev-tab if swiping right while already at left edge of carousel
-        if (dx > 0 && el.scrollLeft <= 2) {
-          el = el.parentElement;
-          continue;
-        }
-        // Allow swipe-next-tab if swiping left while already at right edge of carousel
-        if (dx < 0 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 2) {
-          el = el.parentElement;
-          continue;
-        }
         return true;
       }
     }

@@ -153,6 +153,7 @@ export default function StoryHighlightsTray({
 
   return (
     <div
+      data-swipe-tabs-ignore="true"
       style={{
         display: "flex",
         alignItems: "center",

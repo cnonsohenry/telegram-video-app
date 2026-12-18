@@ -2232,7 +2232,7 @@ function FeedPost({
 
         {/* 🟢 Album: Responsive 2-up desktop grid or smooth horizontal swipe carousel with per-slide autoplay & lock controls */}
         {isAlbumRendered ? (
-          <div ref={containerRef} style={albumWrapperStyle}>
+          <div ref={containerRef} data-swipe-tabs-ignore="true" style={albumWrapperStyle}>
             {/* Desktop Nav Arrows (only when real horizontal overflow exists in that direction) */}
             {carouselMetrics.trackWidth >= 440 && carouselMetrics.canLeft && (
               <button
