@@ -5003,7 +5003,7 @@ router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res
                 COUNT(*)::int AS total_videos,
                 COUNT(*) FILTER (
                   WHERE LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
-                    AND COALESCE(v.is_premium, FALSE) = FALSE
+                    AND COALESCE(v.is_community, FALSE) = FALSE
                     AND v.cloudflare_id LIKE 'r2:%'
                     AND (v.duration IS NULL OR v.duration <= 95)
                 )::int AS public_videos_total,
@@ -5011,7 +5011,7 @@ router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res
                 COUNT(*) FILTER (
                   WHERE v.created_at >= NOW() - INTERVAL '7 days'
                     AND LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
-                    AND COALESCE(v.is_premium, FALSE) = FALSE
+                    AND COALESCE(v.is_community, FALSE) = FALSE
                     AND v.cloudflare_id LIKE 'r2:%'
                     AND (v.duration IS NULL OR v.duration <= 95)
                 )::int AS public_videos_7d,
@@ -5020,6 +5020,7 @@ router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res
          FROM videos v
          WHERE v.uploader_id = ANY($1::BIGINT[])
            AND LOWER(COALESCE(v.category, '')) != 'community'
+           AND COALESCE(v.is_community, FALSE) = FALSE
          GROUP BY v.uploader_id`,
         [allUploaderIds]
       ),
@@ -5148,7 +5149,7 @@ router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res
            FROM videos v
            WHERE v.uploader_id = ANY($1::BIGINT[])
              AND LOWER(COALESCE(v.category, '')) NOT IN ('premium', 'vip', 'community')
-             AND COALESCE(v.is_premium, FALSE) = FALSE
+             AND COALESCE(v.is_community, FALSE) = FALSE
              AND v.cloudflare_id LIKE 'r2:%'
              AND (v.duration IS NULL OR v.duration <= 95)
          )
