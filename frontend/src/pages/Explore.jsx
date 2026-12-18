@@ -33,6 +33,12 @@ import { getAuthAndViewerHeaders } from "../utils/viewer";
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
+import {
+  getBootAuthReturnState,
+  consumeBootScrollRestore,
+  updateLiveNavState,
+  registerTabScrollGetter
+} from "../utils/authReturnState";
 
 // 🌟 UNIFIED CREATOR SEARCH CARD
 const SearchCreatorCard = ({ creator, onCreatorClick, onFollowToggle, isFollowing, isLoadingFollow }) => {
@@ -204,8 +210,12 @@ export default function Explore({
   onCreatorClick,
   onOpenDiscoverCreators
 }) {
-  // 🟢 Personalized Default Mode: starts on "for_you" (real affinity ranker)
-  const [feedMode, setFeedMode] = useState("for_you");
+  // 🟢 Personalized Default Mode: starts on "for_you" (or restores post-login return mode)
+  const [feedMode, setFeedMode] = useState(() => {
+    const bootMode = getBootAuthReturnState()?.exploreFeedMode;
+    if (bootMode && EXPLORE_FEED_MODES.includes(bootMode)) return bootMode;
+    return "for_you";
+  });
   const feedModeRef = useRef(feedMode);
   useEffect(() => {
     feedModeRef.current = feedMode;
@@ -214,9 +224,8 @@ export default function Explore({
   // Track whether the user explicitly chose or deep-linked a sub-tab so random initial selection doesn't rewrite the URL
   const hasExplicitExploreTabRef = useRef(
     typeof window !== "undefined" &&
-      ["for_you", "following", "community"].includes(
-        new URLSearchParams(window.location.search).get("explore_tab")
-      )
+      (EXPLORE_TABS.includes(new URLSearchParams(window.location.search).get("explore_tab")) ||
+        EXPLORE_TABS.includes(getBootAuthReturnState()?.exploreTab))
   );
 
   // 🟢 THREE TABS: "for_you" | "following" | "community"
@@ -226,7 +235,9 @@ export default function Explore({
     if (tabParam === "community") return "community";
     if (tabParam === "following") return "following";
     if (tabParam === "for_you") return "for_you";
-    if (params.get("q")) return "for_you";
+    const bootTab = getBootAuthReturnState()?.exploreTab;
+    if (bootTab && EXPLORE_TABS.includes(bootTab)) return bootTab;
+    if (params.get("q") || getBootAuthReturnState()?.exploreSearchQuery) return "for_you";
     // 🎲 Randomly default Explore landing between For You and Community
     return Math.random() < 0.5 ? "for_you" : "community";
   });
@@ -236,7 +247,7 @@ export default function Explore({
 
   const [searchQuery, setSearchQuery] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get("q") || "";
+    return params.get("q") || getBootAuthReturnState()?.exploreSearchQuery || "";
   });
 
   // 🟢 Isolated search term for AppHeader portal modal to prevent overriding Explore For You timeline
@@ -365,7 +376,13 @@ export default function Explore({
   }, [handleNotInterested]);
 
   // 🟢 DESKTOP CATEGORY FILTER & HIGHLIGHTS STATE
-  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [selectedCategory, setSelectedCategory] = useState(() => {
+    try {
+      const urlCat = new URLSearchParams(window.location.search).get("category");
+      if (urlCat) return urlCat;
+    } catch (_) {}
+    return getBootAuthReturnState()?.exploreCategory || null;
+  });
   const [highlightVideos, setHighlightVideos] = useState([]);
   const [highlightLoading, setHighlightLoading] = useState(false);
 
@@ -536,6 +553,20 @@ export default function Explore({
     return window.scrollY || document.documentElement.scrollTop || 0;
   }, [isDesktop]);
 
+  // Keep passive live nav state synced so auth return capture always preserves exact Explore sub-tab, filter & scroll
+  useEffect(() => {
+    updateLiveNavState({
+      exploreTab: activeTab,
+      exploreFeedMode: feedMode,
+      exploreCategory: selectedCategory,
+      exploreSearchQuery: searchQuery
+    });
+  }, [activeTab, feedMode, selectedCategory, searchQuery]);
+
+  useEffect(() => {
+    return registerTabScrollGetter("explore", () => getScrollY());
+  }, [getScrollY]);
+
   const setScrollY = useCallback((y, smooth = false) => {
     if (isDesktop && scrollContainerRef.current) {
       if (smooth) scrollContainerRef.current.scrollTo({ top: y, behavior: "smooth" });
@@ -544,6 +575,52 @@ export default function Explore({
       window.scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
     }
   }, [isDesktop]);
+
+  // Restore scroll position once after Google OAuth redirect return into Explore
+  const pendingPostLoginScrollRef = useRef(null);
+  const activeExploreFeedCount =
+    searchQuery.trim()
+      ? searchFeed.length + searchCreators.length
+      : activeTab === "following"
+        ? followingFeed.length
+        : activeTab === "community"
+          ? communityFeed.length
+          : forYouFeed.length;
+
+  useEffect(() => {
+    if (pendingPostLoginScrollRef.current === null) {
+      pendingPostLoginScrollRef.current = consumeBootScrollRestore("explore");
+    }
+    const targetY = pendingPostLoginScrollRef.current;
+    if (!targetY || !isActive || isAnyModalOpen || activeExploreFeedCount === 0) return;
+
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      pendingPostLoginScrollRef.current = 0;
+    };
+    window.addEventListener("wheel", cancel, { passive: true, once: true });
+    window.addEventListener("touchstart", cancel, { passive: true, once: true });
+
+    const apply = () => {
+      if (cancelled || isBackgroundScrollLocked()) return;
+      setScrollY(targetY, false);
+    };
+    const r1 = requestAnimationFrame(apply);
+    const t1 = setTimeout(apply, 140);
+    const t2 = setTimeout(() => {
+      apply();
+      pendingPostLoginScrollRef.current = 0;
+    }, 360);
+
+    return () => {
+      cancelAnimationFrame(r1);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener("wheel", cancel);
+      window.removeEventListener("touchstart", cancel);
+    };
+  }, [isActive, isAnyModalOpen, activeExploreFeedCount, setScrollY]);
 
   // 🟢 Split Footer Broadcast Effects (Desktop state; Mobile uses imperative GPU transform)
   useEffect(() => {
@@ -1052,14 +1129,43 @@ export default function Explore({
     }
   }, []);
 
-  // 🟢 INITIAL LOAD IF Q PARAM EXISTS ON MOUNT
+  // 🟢 INITIAL LOAD IF Q PARAM OR RESTORED SEARCH QUERY EXISTS ON MOUNT
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const initialQ = params.get("q");
+    const initialQ = params.get("q") || getBootAuthReturnState()?.exploreSearchQuery || "";
     if (initialQ && initialQ.trim()) {
       loadSearchFeed(1, false, "all", initialQ.trim());
     }
   }, []);
+
+  // 🟢 Auto-reload Following feed when user logs in while viewing Explore -> Following
+  const prevExploreUserIdRef = useRef(user?.id || null);
+  useEffect(() => {
+    const nextUserId = user?.id || null;
+    const justLoggedIn = !prevExploreUserIdRef.current && Boolean(nextUserId);
+    prevExploreUserIdRef.current = nextUserId;
+    if (justLoggedIn && (followingRequiresAuth || activeTab === "following")) {
+      setFollowingRequiresAuth(false);
+      loadFollowingFeed(1, false);
+    }
+  }, [user?.id, followingRequiresAuth, activeTab, loadFollowingFeed]);
+
+  // 🟢 Resume Community upload intent after login when user clicked Upload while logged out
+  const launchDirectVideoUploadRef = useRef(launchDirectVideoUpload);
+  launchDirectVideoUploadRef.current = launchDirectVideoUpload;
+  useEffect(() => {
+    const handleOpenUploadAfterLogin = (e) => {
+      const authedUser = e?.detail?.user || user;
+      if (authedUser?.is_creator || authedUser?.role === "creator" || authedUser?.role === "admin") {
+        launchDirectVideoUploadRef.current?.();
+      } else {
+        window.dispatchEvent(new CustomEvent("openCreatorSetup"));
+        if (onProfileClick) onProfileClick();
+      }
+    };
+    window.addEventListener("openUploadAfterLogin", handleOpenUploadAfterLogin);
+    return () => window.removeEventListener("openUploadAfterLogin", handleOpenUploadAfterLogin);
+  }, [user, onProfileClick]);
 
   // 🟢 SYNCHRONIZE BROWSER BACK/FORWARD BUTTONS WITH EXPLORE SEARCH
   useEffect(() => {
@@ -1394,7 +1500,7 @@ export default function Explore({
   const handleCommunityAction = () => {
     const token = localStorage.getItem("token");
     if (!token) {
-      promptLogin("upload");
+      promptLogin("upload", { intent: { type: "upload" } });
       return;
     }
     if (user?.is_creator || user?.role === "creator") {

@@ -16,11 +16,14 @@ export function showToast(message, type = "info", duration = 3200, options = {})
   }
 }
 
-export function promptLogin(action = "continue") {
+export function promptLogin(action = "continue", options = null) {
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("openLoginPrompt", {
-        detail: { action }
+        detail: {
+          action,
+          ...(options && typeof options === "object" ? options : {})
+        }
       })
     );
   }

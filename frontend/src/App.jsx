@@ -69,8 +69,28 @@ import { claimAnonymousViewer, getAuthAndViewerHeaders, dispatchPauseAllMedia } 
 import { initBehaviorTracker, trackEvent } from "./utils/behaviorTracker";
 import { resolveAvatar, handleAvatarError } from "./utils/avatar";
 import { getNextOverlayZIndex, TIER2_Z } from "./utils/zIndex";
+import {
+  captureAuthReturnState,
+  clearAuthReturnState,
+  consumePendingAuthIntent,
+  getBootAuthReturnInfo,
+  getBootAuthReturnState,
+  buildTabBaseUrl
+} from "./utils/authReturnState";
+
+const RESUMABLE_AUTH_INTENT_TYPES = new Set([
+  "messages",
+  "notifications",
+  "starStore",
+  "premiumUnlock",
+  "story",
+  "upload"
+]);
 
 export default function App() {
+  const bootReturnInfo = getBootAuthReturnInfo();
+  const bootReturn = getBootAuthReturnState();
+
   const [token, setToken] = useState(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -86,7 +106,7 @@ export default function App() {
   });
   const [user, setUser] = useState(null);
   
-  // 🟢 Initialize activeTab from URL search params if present (?tab=explore, ?tab=profile, etc.)
+  // 🟢 Initialize activeTab from URL search params or post-login return state if present
   // When a user visits the domain without explicit parameters, randomly display between Home or Explore
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -99,6 +119,14 @@ export default function App() {
     if (cleanPath === "/login") return "profile";
     if (cleanPath === "/explore") return "explore";
     if (params.get("cat")) return "home";
+
+    // Preserve exact pre-login tab across Google OAuth redirect (never roll random on return)
+    if (
+      bootReturn?.activeTab &&
+      ["home", "explore", "profile", "admin"].includes(bootReturn.activeTab)
+    ) {
+      return bootReturn.activeTab;
+    }
 
     // Deterministic root tab for search crawlers; 50/50 split for human visitors
     if (/bot|googlebot|crawler|spider|robot|crawling|lighthouse/i.test(navigator.userAgent || "")) {
@@ -119,8 +147,8 @@ export default function App() {
     }
   }, []);
   const [activeVideo, setActiveVideo] = useState(null); 
-  const [showPaywall, setShowPaywall] = useState(false);
-  // 🟢 Initialize activeLegalPage from URL query param (?legal=about, ?legal=terms) OR direct path (/privacy, /terms)
+  const [showPaywall, setShowPaywall] = useState(() => Boolean(bootReturn?.showPaywall));
+  // 🟢 Initialize activeLegalPage from URL query param (?legal=about, ?legal=terms) OR direct path (/privacy, /terms) OR post-login return state
   const [activeLegalPage, setActiveLegalPage] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const legalParam = params.get("legal");
@@ -135,7 +163,7 @@ export default function App() {
     if (path === "/contact") return "contact";
     if (path === "/cookies") return "cookies";
 
-    return null;
+    return bootReturn?.activeLegalPage || null;
   }); 
   const [isSharedVideoView, setIsSharedVideoView] = useState(false);
   
@@ -144,10 +172,13 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("creator")) return params.get("creator");
     const path = window.location.pathname;
-    if (path.startsWith("/@")) return path.slice(2).trim();
+    if (path.startsWith("/@")) return decodeURIComponent(path.slice(2)).trim();
+    if (bootReturn?.viewingCreator) return bootReturn.viewingCreator;
     return null;
   });
-  const [creatorAutoSubscribe, setCreatorAutoSubscribe] = useState(false);
+  const [creatorAutoSubscribe, setCreatorAutoSubscribe] = useState(() =>
+    Boolean(bootReturn?.creatorAutoSubscribe)
+  );
   // 🟢 Dynamic Window Manager: Shared two-tier monotonic Z-Index stacking
   const getNextZIndex = useCallback(() => getNextOverlayZIndex(), []);
 
@@ -223,7 +254,11 @@ export default function App() {
   );
   const [showDiscoverCreators, setShowDiscoverCreators] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get("page") === "discover-creators" || params.get("discover") === "creators";
+    return (
+      params.get("page") === "discover-creators" ||
+      params.get("discover") === "creators" ||
+      Boolean(bootReturn?.showDiscoverCreators)
+    );
   });
   const showDiscoverCreatorsRef = useRef(false);
   useEffect(() => {
@@ -551,6 +586,7 @@ export default function App() {
 
   // 🟢 Normalize initial history state on mount
   useEffect(() => {
+    if (bootReturnInfo.isAuthRedirect) return;
     const currentState = window.history.state || {};
     if (!currentState.tab) {
       const params = new URLSearchParams(window.location.search);
@@ -570,7 +606,7 @@ export default function App() {
         ...(creatorParam ? { creatorProfile: creatorParam } : {})
       }, document.title, window.location.href);
     }
-  }, [activeTab]);
+  }, [activeTab, bootReturnInfo.isAuthRedirect]);
 
   // 🟢 2. Create exclusive, stable callbacks for each specific tab (imperative GPU transform, zero root re-render)
   const handleHomeHideFooter = useCallback((hide) => {
@@ -588,11 +624,41 @@ export default function App() {
   // 🟢 Browser History & Back Button Management for Video/Modals
   const activeVideoRef = useRef(null);
   const activeCommentVideoRef = useRef(null);
-  const showPaywallRef = useRef(false);
-  const activeLegalPageRef = useRef(null);
-  const viewingCreatorRef = useRef(null);
+  const showPaywallRef = useRef(showPaywall);
+  const activeLegalPageRef = useRef(activeLegalPage);
+  const viewingCreatorRef = useRef(viewingCreator);
+  const creatorAutoSubscribeRef = useRef(creatorAutoSubscribe);
   const lastOpenCreatorTargetRef = useRef(null);
   const lastOpenCreatorTimeRef = useRef(0);
+  const hasRestoredBootRedirectRef = useRef(false);
+  const hasHandledBootAuthMeRef = useRef(false);
+
+  useEffect(() => {
+    creatorAutoSubscribeRef.current = creatorAutoSubscribe;
+  }, [creatorAutoSubscribe]);
+
+  const captureCurrentAppReturnState = useCallback((extra = {}) => {
+    return captureAuthReturnState({
+      activeTab: activeTabRef.current,
+      viewingCreator: viewingCreatorRef.current,
+      creatorAutoSubscribe: creatorAutoSubscribeRef.current,
+      activeVideo: activeVideoRef.current,
+      activeCommentVideo: activeCommentVideoRef.current,
+      showDiscoverCreators: showDiscoverCreatorsRef.current,
+      showPaywall: showPaywallRef.current,
+      activeLegalPage: activeLegalPageRef.current,
+      ...extra
+    });
+  }, []);
+
+  useEffect(() => {
+    window.__nhmCaptureAuthReturnState = captureCurrentAppReturnState;
+    return () => {
+      if (window.__nhmCaptureAuthReturnState === captureCurrentAppReturnState) {
+        delete window.__nhmCaptureAuthReturnState;
+      }
+    };
+  }, [captureCurrentAppReturnState]);
 
   useEffect(() => {
     activeVideoRef.current = activeVideo;
@@ -1037,6 +1103,8 @@ export default function App() {
     };
     const handleOpenLoginPrompt = (e) => {
       const reason = e.detail?.action || "continue";
+      const intent = e.detail?.intent || { type: "action", action: reason };
+      captureCurrentAppReturnState({ pendingIntent: intent });
       trackEvent("login_prompt_shown", { target_type: "auth", target_id: reason, dedupMs: 1500 });
       setLoginPromptAction(reason);
     };
@@ -1058,6 +1126,7 @@ export default function App() {
       }
     } catch (e) {}
     const handleOpenAuthModal = (e) => {
+      captureCurrentAppReturnState(e?.detail?.intent ? { pendingIntent: e.detail.intent } : {});
       setAuthModalConfig({
         mode:
           e?.detail?.mode === "signup"
@@ -1070,13 +1139,13 @@ export default function App() {
       setShowAuthModal(true);
     };
     const handleOpenMessagesEvent = (e) => {
-      const currentToken = localStorage.getItem("token");
-      if (!currentToken) {
-        promptLogin("message");
-        return;
-      }
       const detail = e?.detail;
       const partner = detail && typeof detail === "object" && detail.username ? detail : null;
+      const currentToken = localStorage.getItem("token");
+      if (!currentToken) {
+        promptLogin("message", { intent: { type: "messages", partner } });
+        return;
+      }
       if (
         messagesModalOpenRef.current &&
         partner &&
@@ -1144,7 +1213,7 @@ export default function App() {
     const handleOpenNotificationsEvent = () => {
       const currentToken = localStorage.getItem("token");
       if (!currentToken) {
-        promptLogin("continue");
+        promptLogin("continue", { intent: { type: "notifications" } });
         return;
       }
       setNotificationsZIndex(getNextZIndex());
@@ -1157,12 +1226,19 @@ export default function App() {
     };
 
     const handleOpenStarStoreEvent = (e) => {
+      const d = e?.detail || {};
       const currentToken = localStorage.getItem("token");
       if (!currentToken) {
-        promptLogin("continue");
+        promptLogin("continue", {
+          intent: {
+            type: "starStore",
+            initialTab: d.initialTab || "buy",
+            shortfall: Number(d.shortfall || 0),
+            recommendedBundleId: d.recommendedBundleId || null
+          }
+        });
         return;
       }
-      const d = e?.detail || {};
       setStarStoreZIndex(getNextZIndex());
       setStarStoreState({
         isOpen: true,
@@ -1186,7 +1262,13 @@ export default function App() {
 
       const currentToken = localStorage.getItem("token");
       if (!currentToken) {
-        promptLogin("subscribe");
+        promptLogin("subscribe", {
+          intent: {
+            type: "premiumUnlock",
+            message_id: targetVideo.message_id,
+            chat_id: targetVideo.chat_id || null
+          }
+        });
         return;
       }
       let stored = null;
@@ -1295,7 +1377,7 @@ export default function App() {
       window.removeEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
       window.removeEventListener("creatorUsernameUpdated", handleCreatorUsernameUpdated);
     };
-  }, [handleTabSwitch, handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex]);
+  }, [handleTabSwitch, handleOpenCreator, handleCloseCreator, handleOpenDiscoverCreators, refreshUser, getNextZIndex, captureCurrentAppReturnState]);
 
   // 🟢 Sync unread direct messages & in-app notifications count globally
   useEffect(() => {
@@ -1795,6 +1877,78 @@ export default function App() {
     return () => window.removeEventListener("openCommentModal", handleCustomCommentModal);
   }, [handleOpenComments]);
 
+  const handleOpenVideoRef = useRef(null);
+
+  const resumePendingAuthIntent = useCallback(async (intent, authedUser = null) => {
+    if (!intent || !RESUMABLE_AUTH_INTENT_TYPES.has(intent.type)) return;
+    try {
+      if (intent.type === "messages") {
+        setMessagesZIndex(getNextZIndex());
+        setMessagesModalState({ isOpen: true, partner: intent.partner || null });
+        return;
+      }
+      if (intent.type === "notifications") {
+        setNotificationsZIndex(getNextZIndex());
+        setShowNotificationsModal(true);
+        return;
+      }
+      if (intent.type === "starStore") {
+        setStarStoreZIndex(getNextZIndex());
+        setStarStoreState({
+          isOpen: true,
+          initialTab: intent.initialTab || "buy",
+          shortfall: Number(intent.shortfall || 0),
+          recommendedBundleId: intent.recommendedBundleId || null
+        });
+        return;
+      }
+      if (intent.type === "story" && intent.username) {
+        window.dispatchEvent(new CustomEvent("openStoryPlayer", { detail: { username: intent.username } }));
+        return;
+      }
+      if (intent.type === "upload") {
+        window.dispatchEvent(new CustomEvent("openUploadAfterLogin", { detail: { user: authedUser } }));
+        return;
+      }
+      if (intent.type === "premiumUnlock" && intent.message_id) {
+        const res = await fetch(
+          `${APP_CONFIG.apiUrl}/api/video/details?message_id=${encodeURIComponent(intent.message_id)}`
+        );
+        if (!res.ok) return;
+        const videoData = await res.json();
+        const activeToken = localStorage.getItem("token");
+        const hasAccess = isUserSubscribedToCreator(authedUser, videoData);
+        if (hasAccess && activeToken) {
+          const playRes = await fetch(
+            `${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(videoData.chat_id)}&message_id=${encodeURIComponent(videoData.message_id)}`,
+            { headers: { Authorization: `Bearer ${activeToken}` } }
+          );
+          if (playRes.ok) {
+            const playData = await playRes.json();
+            if (playData.video_url) {
+              setVideoZIndex(getNextZIndex());
+              activeVideoRef.current = { ...videoData, video_url: playData.video_url };
+              setActiveVideo({ ...videoData, video_url: playData.video_url });
+              return;
+            }
+          }
+        }
+        if (authedUser && !authedUser.email_verified && authedUser.role !== "admin") {
+          promptEmailVerification({ reason: "subscribe", email: authedUser.email || "" });
+          return;
+        }
+        const creatorHandle = getVideoCreatorHandle(videoData);
+        openPremiumUnlockModal({
+          video: videoData,
+          onUnlocked: (unlockedVid) => handleOpenVideoRef.current?.(unlockedVid),
+          onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+        });
+      }
+    } catch (err) {
+      console.warn("[AUTH RETURN INTENT] Unable to resume pending intent:", err);
+    }
+  }, [getNextZIndex, handleOpenCreator]);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     let sharedVideoId = params.get("v");
@@ -1802,43 +1956,62 @@ export default function App() {
     if (!sharedVideoId && window.location.pathname.startsWith('/v/')) {
       sharedVideoId = window.location.pathname.split('/')[2];
     }
+    if (!sharedVideoId && bootReturn?.activeVideo?.message_id) {
+      sharedVideoId = String(bootReturn.activeVideo.message_id);
+    }
 
     if (sharedVideoId) {
       setIsSharedVideoView(true);
-      // Replace direct URL with '/' so browser back button returns to the home feed instead of leaving the site
-      window.history.replaceState({ tab: 'home' }, document.title, "/");
+      const baseTab = activeTabRef.current || bootReturn?.activeTab || "home";
+      const baseState = {
+        tab: baseTab,
+        ...(bootReturn?.homeCategory ? { cat: bootReturn.homeCategory } : {}),
+        ...(bootReturn?.viewingCreator ? { creatorProfile: bootReturn.viewingCreator, creatorPushed: true } : {})
+      };
+      const baseUrl = bootReturn?.viewingCreator
+        ? `/@${encodeURIComponent(bootReturn.viewingCreator)}`
+        : buildTabBaseUrl(bootReturn || { activeTab: baseTab });
+      // Replace direct URL with underlying tab/creator so browser Back returns there cleanly instead of exiting
+      window.history.replaceState(baseState, document.title, baseUrl);
       window.history.pushState(
-        { videoPlayer: true, messageId: String(sharedVideoId) },
+        { ...baseState, videoPlayer: true, messageId: String(sharedVideoId) },
         document.title,
         `/v/${sharedVideoId}`
       );
       const fetchSharedVideo = async () => {
         try {
-          const res = await fetch(`${APP_CONFIG.apiUrl}/api/video/details?message_id=${sharedVideoId}`);
+          const res = await fetch(`${APP_CONFIG.apiUrl}/api/video/details?message_id=${encodeURIComponent(sharedVideoId)}`);
           if (res.ok) {
             const videoData = await res.json();
             const isPremium = videoData.category === "premium" || videoData.is_premium === true;
-            if (isPremium) {
-              const hasAccess = isUserSubscribedToCreator(user, videoData);
-              if (!hasAccess) {
-                const creatorHandle = getVideoCreatorHandle(videoData);
-                openPremiumUnlockModal({
-                  video: videoData,
-                  onUnlocked: (unlockedVid) => handleOpenVideo(unlockedVid),
-                  onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
-                });
-                return;
-              }
+            const activeToken = localStorage.getItem("token");
+            const headers = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
+
+            if (isPremium && !activeToken) {
+              const creatorHandle = getVideoCreatorHandle(videoData);
+              openPremiumUnlockModal({
+                video: videoData,
+                onUnlocked: (unlockedVid) => handleOpenVideoRef.current?.(unlockedVid),
+                onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+              });
+              return;
             }
-            
-            const token = localStorage.getItem("token");
-            const headers = token ? { Authorization: `Bearer ${token}` } : {};
-            const playRes = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${videoData.chat_id}&message_id=${videoData.message_id}`, { headers });
+
+            const playRes = await fetch(`${APP_CONFIG.apiUrl}/api/video?chat_id=${encodeURIComponent(videoData.chat_id)}&message_id=${encodeURIComponent(videoData.message_id)}`, { headers });
             if (playRes.ok) {
               const playData = await playRes.json();
               if (playData.video_url) {
+                setVideoZIndex(getNextZIndex());
+                activeVideoRef.current = { ...videoData, video_url: playData.video_url };
                 setActiveVideo({ ...videoData, video_url: playData.video_url });
               }
+            } else if (isPremium) {
+              const creatorHandle = getVideoCreatorHandle(videoData);
+              openPremiumUnlockModal({
+                video: videoData,
+                onUnlocked: (unlockedVid) => handleOpenVideoRef.current?.(unlockedVid),
+                onOpenCreator: (uname, opts) => handleOpenCreator(uname || creatorHandle, opts || { autoSubscribe: true })
+              });
             }
           }
         } catch (error) {
@@ -1854,7 +2027,8 @@ export default function App() {
     }
   }, []);
 
-  const onLoginSuccess = (userData, userToken) => {
+  const onLoginSuccess = (userData, userToken, options = {}) => {
+    const pendingIntent = consumePendingAuthIntent();
     localStorage.setItem("token", userToken);
     try {
       localStorage.setItem("user", JSON.stringify(userData));
@@ -1866,31 +2040,47 @@ export default function App() {
     if (userData.settings?.theme) applyTheme(userData.settings.theme);
     window.dispatchEvent(new CustomEvent("refreshUser", { detail: userData }));
 
+    const hasResumableIntent = Boolean(
+      pendingIntent && RESUMABLE_AUTH_INTENT_TYPES.has(pendingIntent.type)
+    );
+    const hasActiveContext = Boolean(
+      viewingCreatorRef.current ||
+      activeVideoRef.current ||
+      activeCommentVideoRef.current ||
+      showPaywallRef.current ||
+      showDiscoverCreatorsRef.current ||
+      hasResumableIntent
+    );
+
+    if (hasResumableIntent) {
+      // Delay briefly when closing AuthModal so history.back() settles before the resumed modal pushes history
+      const delayMs = options.fromAuthModal ? 150 : 60;
+      setTimeout(() => {
+        resumePendingAuthIntent(pendingIntent, userData);
+      }, delayMs);
+    }
+
     // Trigger lightweight 2-step personalization onboarding once for new/non-onboarded users
-    if (userData?.id && userData?.settings?.onboarding_completed !== true) {
+    if (!hasActiveContext && userData?.id && userData?.settings?.onboarding_completed !== true) {
       const promptKey = `nhm_onboard_prompted_${userData.id}`;
       if (!localStorage.getItem(promptKey)) {
         localStorage.setItem(promptKey, "1");
         setTimeout(() => {
-          if (!viewingCreatorRef.current && !activeVideoRef.current) {
+          if (
+            !viewingCreatorRef.current &&
+            !activeVideoRef.current &&
+            !activeCommentVideoRef.current &&
+            !messagesModalOpenRef.current
+          ) {
             setShowOnboardingModal(true);
           }
         }, 550);
       }
     }
-
-    // Never switch tabs away if the user was interacting with a creator profile or watching a video
-    if (viewingCreatorRef.current || activeVideoRef.current) {
-      return;
-    }
-
-    // Only switch to profile if user logged in directly from the profile tab
-    if (activeTabRef.current === "profile") {
-      handleTabSwitch("profile");
-    }
   };
 
   const onLogout = useCallback(() => {
+    clearAuthReturnState();
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     localStorage.removeItem("post_login_ad_free");
@@ -1904,6 +2094,76 @@ export default function App() {
     if (window.google?.accounts?.id) window.google.accounts.id.disableAutoSelect();
     window.location.href = "/"; 
   }, [handleTabSwitch]);
+
+  // 🟢 Restore clean URL, history stack, and comment overlay once after Google OAuth redirect
+  useEffect(() => {
+    if (!bootReturnInfo.isAuthRedirect || hasRestoredBootRedirectRef.current) return;
+    hasRestoredBootRedirectRef.current = true;
+
+    const params = new URLSearchParams(window.location.search);
+    const bootErrorMsg = bootReturnInfo.authError || params.get("auth_error");
+    if (bootErrorMsg) {
+      try {
+        showToast(decodeURIComponent(bootErrorMsg), "error");
+      } catch (e) {
+        showToast(String(bootErrorMsg), "error");
+      }
+    }
+    params.delete("auth_token");
+    params.delete("auth_error");
+
+    const cleanedCurrentUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+    const hasSharedVideoRestore = Boolean(
+      window.location.pathname.startsWith("/v/") ||
+      params.get("v") ||
+      bootReturn?.activeVideo?.message_id
+    );
+
+    if (bootReturn && !hasSharedVideoRestore) {
+      const baseTab = bootReturn.activeTab || activeTabRef.current || "home";
+      const baseState = {
+        ...(window.history.state || {}),
+        tab: baseTab,
+        ...(bootReturn.homeCategory ? { cat: bootReturn.homeCategory } : {})
+      };
+      const baseTabUrl = buildTabBaseUrl(bootReturn);
+
+      if (bootReturn.viewingCreator) {
+        const cleanHandle = String(bootReturn.viewingCreator).replace(/^@+/, "").trim();
+        window.history.replaceState(baseState, document.title, baseTabUrl);
+        window.history.pushState(
+          { ...baseState, creatorProfile: cleanHandle, creatorPushed: true },
+          document.title,
+          `/@${encodeURIComponent(cleanHandle)}`
+        );
+      } else {
+        const nextState = {
+          ...baseState,
+          ...(bootReturn.showDiscoverCreators ? { discoverCreators: true } : {}),
+          ...(bootReturn.activeLegalPage ? { legal: bootReturn.activeLegalPage } : {}),
+          ...(bootReturn.showPaywall ? { paywall: true } : {})
+        };
+        const targetUrl =
+          bootReturn.path && bootReturn.path !== "/" ? bootReturn.path : cleanedCurrentUrl;
+        window.history.replaceState(nextState, document.title, targetUrl);
+      }
+    } else if (!hasSharedVideoRestore) {
+      window.history.replaceState(window.history.state || {}, document.title, cleanedCurrentUrl);
+    }
+
+    // Re-open comment sheet if user was prompted to log in while viewing comments
+    if (bootReturn?.activeCommentVideo?.message_id) {
+      const commentMsgId = bootReturn.activeCommentVideo.message_id;
+      fetch(`${APP_CONFIG.apiUrl}/api/video/details?message_id=${encodeURIComponent(commentMsgId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((vid) => {
+          if (vid && vid.message_id) {
+            handleOpenComments(vid);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [bootReturnInfo.isAuthRedirect, bootReturn, handleOpenComments]);
 
   useEffect(() => {
     if (token && !user) {
@@ -1919,6 +2179,17 @@ export default function App() {
         setUser(data);
         syncVipAdFreeState(data, { isHydrating: false });
         if (data.settings?.theme) applyTheme(data.settings.theme);
+
+        if (bootReturnInfo.hadAuthToken && !hasHandledBootAuthMeRef.current) {
+          hasHandledBootAuthMeRef.current = true;
+          claimAnonymousViewer();
+          window.dispatchEvent(new CustomEvent("refreshUser", { detail: data }));
+          if (bootReturn?.pendingIntent && RESUMABLE_AUTH_INTENT_TYPES.has(bootReturn.pendingIntent.type)) {
+            setTimeout(() => {
+              resumePendingAuthIntent(bootReturn.pendingIntent, data);
+            }, 140);
+          }
+        }
       })
       .catch(() => {
         localStorage.removeItem("token");
@@ -1932,16 +2203,16 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("auth_token")) {
       params.delete("auth_token");
-      const cleanQs = params.toString() ? `?${params.toString()}` : window.location.pathname;
-      window.history.replaceState(window.history.state || {}, document.title, cleanQs);
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+      window.history.replaceState(window.history.state || {}, document.title, cleanUrl);
     }
     if (params.get("auth_error")) {
       try {
         showToast(decodeURIComponent(params.get("auth_error")), "error");
       } catch (e) {}
       params.delete("auth_error");
-      const cleanQs = params.toString() ? `?${params.toString()}` : window.location.pathname;
-      window.history.replaceState(window.history.state || {}, document.title, cleanQs);
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+      window.history.replaceState(window.history.state || {}, document.title, cleanUrl);
     }
     if (params.get("admin") === "true") handleTabSwitch("admin", true);
     
@@ -1954,7 +2225,7 @@ export default function App() {
       handleTabSwitch("profile", true); 
       window.history.replaceState({ tab: "profile" }, document.title, "/"); 
     }
-  }, [token, user, applyTheme, handleTabSwitch]);
+  }, [token, user, applyTheme, handleTabSwitch, bootReturnInfo.hadAuthToken, bootReturn, resumePendingAuthIntent]);
 
   // Footer visibility is handled directly via GPU transform in applyFooterHidden
 
@@ -2060,6 +2331,7 @@ export default function App() {
       showToast(`🚨 Playback Error: ${e.message}`, "error"); 
     }
   };
+  handleOpenVideoRef.current = handleOpenVideo;
 
   return (
     <div style={isMobileViewport ? {
@@ -2202,7 +2474,10 @@ export default function App() {
                 (activeTab === "profile" && !showAuthModal) ? (
                   <AuthForm 
                     onLoginSuccess={onLoginSuccess} 
-                    onClose={() => handleTabSwitch("home")} 
+                    onClose={() => {
+                      clearAuthReturnState();
+                      handleTabSwitch("home");
+                    }} 
                   />
                 ) : null
               )}
@@ -2273,7 +2548,7 @@ export default function App() {
               className="nhm-tactile"
               onClick={() => {
                 if (!isLoggedIn) {
-                  promptLogin("message");
+                  promptLogin("message", { intent: { type: "messages", partner: null } });
                   return;
                 }
                 window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
@@ -2647,10 +2922,13 @@ export default function App() {
                 initialMode={authModalConfig.mode}
                 initialAccountType={authModalConfig.accountType}
                 onLoginSuccess={(u, t) => {
-                  onLoginSuccess(u, t);
+                  handleCloseAuthModal();
+                  onLoginSuccess(u, t, { fromAuthModal: true });
+                }} 
+                onClose={() => {
+                  clearAuthReturnState();
                   handleCloseAuthModal();
                 }} 
-                onClose={handleCloseAuthModal} 
               />
             </Suspense>
           </div>,

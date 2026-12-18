@@ -497,11 +497,71 @@ router.post("/google", async (req, res) => {
   }
 });
 
+function parseCookieHeader(header = "") {
+  const out = {};
+  if (!header || typeof header !== "string") return out;
+  for (const part of header.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function sanitizeReturnToPath(rawCookieVal) {
+  if (!rawCookieVal || typeof rawCookieVal !== "string") return "/";
+  let decoded = rawCookieVal;
+  try {
+    decoded = decodeURIComponent(rawCookieVal);
+  } catch {
+    return "/";
+  }
+  const trimmed = decoded.trim();
+  if (!trimmed || trimmed.length > 420) return "/";
+  if (/[\r\n\t\0]/.test(trimmed)) return "/";
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return "/";
+  }
+  try {
+    const parsed = new URL(trimmed, "https://naijahomemade.com");
+    if (parsed.origin !== "https://naijahomemade.com") return "/";
+    const lowerPath = parsed.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+    if (lowerPath.startsWith("/api/") || lowerPath === "/api") return "/";
+    if (lowerPath === "/login") return "/?tab=profile";
+    parsed.searchParams.delete("auth_token");
+    parsed.searchParams.delete("auth_error");
+    const qs = parsed.searchParams.toString();
+    return `${parsed.pathname}${qs ? `?${qs}` : ""}` || "/";
+  } catch {
+    return "/";
+  }
+}
+
+function buildAuthRedirectUrl(returnToPath, paramName, paramValue) {
+  const safeBase = sanitizeReturnToPath(returnToPath);
+  const sep = safeBase.includes("?") ? "&" : "?";
+  return `${safeBase}${sep}${paramName}=${encodeURIComponent(String(paramValue))}`;
+}
+
+function clearAuthReturnCookie(req, res) {
+  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  const attrs = isHttps
+    ? "Path=/; Max-Age=0; SameSite=None; Secure"
+    : "Path=/; Max-Age=0; SameSite=Lax";
+  res.append("Set-Cookie", `nhm_return_to=; ${attrs}`);
+}
+
 // 🟢 3b. GOOGLE REDIRECT CALLBACK (ux_mode: "redirect")
 router.post("/google/callback", async (req, res) => {
+  const cookies = parseCookieHeader(req.headers.cookie || "");
+  const returnTo = sanitizeReturnToPath(cookies.nhm_return_to);
+  clearAuthReturnCookie(req, res);
+
   const credential = req.body?.credential || req.query?.credential;
   if (!credential) {
-    return res.redirect("/?auth_error=missing_credential");
+    return res.redirect(buildAuthRedirectUrl(returnTo, "auth_error", "missing_credential"));
   }
 
   try {
@@ -517,10 +577,10 @@ router.post("/google/callback", async (req, res) => {
       targetType: "auth",
       category: "google_redirect"
     });
-    return res.redirect(`/?auth_token=${token}`);
+    return res.redirect(buildAuthRedirectUrl(returnTo, "auth_token", token));
   } catch (err) {
     console.error("[GOOGLE REDIRECT AUTH ERROR]", err.message);
-    return res.redirect(`/?auth_error=${encodeURIComponent("Google Authentication Failed")}`);
+    return res.redirect(buildAuthRedirectUrl(returnTo, "auth_error", "Google Authentication Failed"));
   }
 });
 

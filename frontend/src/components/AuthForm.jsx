@@ -21,6 +21,7 @@ import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import { UsernameAvailabilityNotice } from "./AccountSecurityModals";
 import { normalizeUsernameInput } from "../utils/accountSecurity";
 import { trackEvent } from "../utils/behaviorTracker";
+import { captureAuthReturnState } from "../utils/authReturnState";
 
 const CREATOR_CATEGORIES = [
   "Model & Glamour",
@@ -189,6 +190,19 @@ export default function AuthForm({
   const usernameCheck = useUsernameAvailability(formData.username, "", isIdentityStep);
 
   const showGoogleButton = view === "welcome" || view === "login";
+
+  const syncReturnStateBeforeAuth = () => {
+    if (typeof window === "undefined") return;
+    if (typeof window.__nhmCaptureAuthReturnState === "function") {
+      window.__nhmCaptureAuthReturnState();
+    } else {
+      captureAuthReturnState();
+    }
+  };
+
+  useEffect(() => {
+    syncReturnStateBeforeAuth();
+  }, [showGoogleButton]);
 
   useEffect(() => {
     if (!showGoogleButton) return undefined;
@@ -573,6 +587,8 @@ export default function AuthForm({
                 <div
                   ref={googleSignInRef}
                   id="googleSignInDiv"
+                  onPointerDownCapture={syncReturnStateBeforeAuth}
+                  onClickCapture={syncReturnStateBeforeAuth}
                   style={{
                     width: "100%",
                     display: "flex",
@@ -925,6 +941,8 @@ export default function AuthForm({
               <div
                 ref={googleSignInRef}
                 id="googleSignInDiv"
+                onPointerDownCapture={syncReturnStateBeforeAuth}
+                onClickCapture={syncReturnStateBeforeAuth}
                 style={{
                   width: "100%",
                   display: "flex",

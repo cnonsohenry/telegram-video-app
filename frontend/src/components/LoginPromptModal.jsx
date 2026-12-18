@@ -7,6 +7,7 @@ import useModalHistory from "../hooks/useModalHistory";
 import { useMotionPresence, MOTION_DURATIONS } from "../hooks/useMotionPresence";
 import { AtelierCrest } from "./AtelierIdentity";
 import { trackEvent } from "../utils/behaviorTracker";
+import { clearAuthReturnState } from "../utils/authReturnState";
 
 export default function LoginPromptModal({ isOpen, action = "continue", onClose, onLogin }) {
   const handleSafeClose = useModalHistory(isOpen, onClose, "loginPrompt");
@@ -136,6 +137,10 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
 
   const config = getActionConfig(action);
   const Icon = config.icon;
+  const handleDismissPrompt = () => {
+    clearAuthReturnState();
+    handleSafeClose();
+  };
 
   const content = (
     <div 
@@ -147,7 +152,7 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           ? "nhmBackdropOut 185ms cubic-bezier(0.32, 0.72, 0, 1) forwards"
           : "nhmBackdropIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards"
       }} 
-      onClick={handleSafeClose}
+      onClick={handleDismissPrompt}
     >
       <div 
         style={{
@@ -193,7 +198,7 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
               target_id: action,
               dedupMs: 1000,
             });
-            handleSafeClose();
+            handleDismissPrompt();
           }}
           style={closeBtnStyle}
           aria-label="Close"
@@ -286,7 +291,7 @@ export default function LoginPromptModal({ isOpen, action = "continue", onClose,
           <button 
             type="button" 
             className="nhm-tactile"
-            onClick={handleSafeClose}
+            onClick={handleDismissPrompt}
             style={secondaryBtnStyle}
             onMouseEnter={(e) => e.currentTarget.style.color = "#f4f4f5"}
             onMouseLeave={(e) => e.currentTarget.style.color = "#71717a"}

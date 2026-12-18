@@ -246,9 +246,10 @@ export function StoryProvider({ children }) {
   // Open story handler with auth check - always fetches fresh authenticated story sequence
   const openStory = useCallback(
     async (username, fallbackCreator = null) => {
+      const cleanUname = String(username || "").replace(/^@/, "").trim();
       const token = localStorage.getItem("token");
       if (!token) {
-        promptLogin("view story");
+        promptLogin("view story", cleanUname ? { intent: { type: "story", username: cleanUname } } : null);
         return;
       }
 
@@ -260,7 +261,6 @@ export function StoryProvider({ children }) {
         return;
       }
 
-      const cleanUname = String(username || "").replace(/^@/, "").trim();
       if (!cleanUname) return;
 
       const cached = storiesMap[cleanUname.toLowerCase()];

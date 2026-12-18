@@ -286,7 +286,7 @@ export default function DesktopLeftSidebar({
             type="button"
             onClick={() => {
               if (!isLoggedIn) {
-                promptLogin("message");
+                promptLogin("message", { intent: { type: "messages", partner: null } });
                 return;
               }
               window.dispatchEvent(new CustomEvent("openMessages", { detail: null }));
@@ -334,7 +334,7 @@ export default function DesktopLeftSidebar({
             type="button"
             onClick={() => {
               if (!isLoggedIn) {
-                promptLogin("continue");
+                promptLogin("continue", { intent: { type: "notifications" } });
                 return;
               }
               window.dispatchEvent(new CustomEvent("openNotifications"));
@@ -382,7 +382,7 @@ export default function DesktopLeftSidebar({
             type="button"
             onClick={() => {
               if (!isLoggedIn) {
-                promptLogin("continue");
+                promptLogin("continue", { intent: { type: "starStore" } });
                 return;
               }
               openStarStoreModal();

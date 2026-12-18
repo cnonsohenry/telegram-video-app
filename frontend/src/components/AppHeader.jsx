@@ -339,7 +339,7 @@ export default function AppHeader({
       type="button"
       onClick={() => {
         if (!isLoggedIn) {
-          promptLogin("continue");
+          promptLogin("continue", { intent: { type: "notifications" } });
           return;
         }
         window.dispatchEvent(new CustomEvent("openNotifications"));

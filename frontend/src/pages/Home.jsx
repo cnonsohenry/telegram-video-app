@@ -26,6 +26,12 @@ import {
 import { trackEvent } from "../utils/behaviorTracker";
 import { warmGalleryThumbnails } from "../utils/galleryPrefetch";
 import { useSwipeTabs, useSwipeBack } from "../hooks/useSwipeGestures";
+import {
+  getBootAuthReturnState,
+  consumeBootScrollRestore,
+  updateLiveNavState,
+  registerTabScrollGetter
+} from "../utils/authReturnState";
 
 const MAX_CACHE_SIZE = 4;
 const TREND_TIMEFRAMES = ["all_time", "monthly", "weekly"];
@@ -44,22 +50,52 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
   // Track whether the user explicitly chose or deep-linked ?cat= so random landing never rewrites / into /?cat=
   const hasExplicitCategoryRef = useRef(
     typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).has("cat")
+      (new URLSearchParams(window.location.search).has("cat") ||
+        Boolean(getBootAuthReturnState()?.homeCategory))
   );
 
-  // 🟢 Initialize category tab from explicit ?cat= param or randomly across Home tabs
-  const [activeTab, setActiveTab] = useState(() =>
-    getInitialHomeCategoryIndex(APP_CONFIG.categories)
-  ); 
-  const [trendsTimeframe, setTrendsTimeframe] = useState(() => TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)]);
+  // 🟢 Initialize category tab from explicit ?cat= param, post-login return state, or randomly across Home tabs
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      if (typeof window !== "undefined") {
+        const catParam = new URLSearchParams(window.location.search).get("cat");
+        if (catParam) {
+          const idx = APP_CONFIG.categories.findIndex((c) => c.toLowerCase() === catParam.toLowerCase());
+          if (idx !== -1) return idx;
+        }
+      }
+      const bootCat = getBootAuthReturnState()?.homeCategory;
+      if (bootCat) {
+        const idx = APP_CONFIG.categories.findIndex((c) => c.toLowerCase() === String(bootCat).toLowerCase());
+        if (idx !== -1) return idx;
+      }
+    } catch (_) {}
+    return getInitialHomeCategoryIndex(APP_CONFIG.categories);
+  }); 
+  const [trendsTimeframe, setTrendsTimeframe] = useState(() => {
+    const bootTf = getBootAuthReturnState()?.homeTrendsTimeframe;
+    if (bootTf && TREND_TIMEFRAMES.includes(bootTf)) return bootTf;
+    return TREND_TIMEFRAMES[Math.floor(Math.random() * TREND_TIMEFRAMES.length)];
+  });
 
   // 🟢 Personalized default ("for_you") for core categories; reselecting tab cycles modes
-  const [categoryFeedModes, setCategoryFeedModes] = useState(() => ({
-    knacks: "for_you",
-    baddies: "for_you",
-    hotties: "for_you",
-    amateurs: "for_you"
-  }));
+  const [categoryFeedModes, setCategoryFeedModes] = useState(() => {
+    const defaults = {
+      knacks: "for_you",
+      baddies: "for_you",
+      hotties: "for_you",
+      amateurs: "for_you"
+    };
+    const bootState = getBootAuthReturnState();
+    if (
+      bootState?.homeCategory &&
+      defaults[bootState.homeCategory] !== undefined &&
+      CATEGORY_FEED_MODES.includes(bootState.homeFeedMode)
+    ) {
+      defaults[bootState.homeCategory] = bootState.homeFeedMode;
+    }
+    return defaults;
+  });
 
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [unlockedVideos, setUnlockedVideos] = useState(new Set());
@@ -415,6 +451,19 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
     return window.scrollY || document.documentElement.scrollTop || 0;
   }, [isDesktop]);
 
+  // Keep passive live nav state synced so auth return capture always knows exact category & scroll
+  useEffect(() => {
+    updateLiveNavState({
+      homeCategory: currentCategory,
+      homeTrendsTimeframe: trendsTimeframe,
+      homeFeedMode: categoryFeedModes[currentCategory] || "for_you"
+    });
+  }, [currentCategory, trendsTimeframe, categoryFeedModes]);
+
+  useEffect(() => {
+    return registerTabScrollGetter("home", () => getScrollY());
+  }, [getScrollY]);
+
   const setScrollY = useCallback((y, smooth = false) => {
     if (isDesktop && scrollContainerRef.current) {
       if (smooth) scrollContainerRef.current.scrollTo({ top: y, behavior: "smooth" });
@@ -423,6 +472,43 @@ export default function Home({ user, isActive = true, isAnyModalOpen = false, on
       window.scrollTo({ top: y, behavior: smooth ? "smooth" : "auto" });
     }
   }, [isDesktop]);
+
+  // Restore scroll position once after Google OAuth redirect return into Home
+  const pendingPostLoginScrollRef = useRef(null);
+  useEffect(() => {
+    if (pendingPostLoginScrollRef.current === null) {
+      pendingPostLoginScrollRef.current = consumeBootScrollRestore("home");
+    }
+    const targetY = pendingPostLoginScrollRef.current;
+    if (!targetY || !isActive || isAnyModalOpen || rawVideosToDisplay.length === 0) return;
+
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      pendingPostLoginScrollRef.current = 0;
+    };
+    window.addEventListener("wheel", cancel, { passive: true, once: true });
+    window.addEventListener("touchstart", cancel, { passive: true, once: true });
+
+    const apply = () => {
+      if (cancelled || isBackgroundScrollLocked()) return;
+      setScrollY(targetY, false);
+    };
+    const r1 = requestAnimationFrame(apply);
+    const t1 = setTimeout(apply, 140);
+    const t2 = setTimeout(() => {
+      apply();
+      pendingPostLoginScrollRef.current = 0;
+    }, 360);
+
+    return () => {
+      cancelAnimationFrame(r1);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener("wheel", cancel);
+      window.removeEventListener("touchstart", cancel);
+    };
+  }, [isActive, isAnyModalOpen, rawVideosToDisplay.length, setScrollY]);
 
   const scrollToTop = useCallback(() => {
     setScrollY(0, true);
