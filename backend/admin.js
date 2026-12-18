@@ -4937,8 +4937,6 @@ const requireAdminOrEngineKey = (req, res, next) => {
   return authenticateToken(req, res, () => isAdmin(req, res, next));
 };
 
-const OFFICIAL_CANONICAL_CREATORS = new Set(["naijaxxx", "naijahomemade"]);
-
 router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res) => {
   try {
     const minTotalVideos = Math.max(1, Math.min(500, parseInt(req.query.min_total_videos, 10) || 15));
@@ -4965,7 +4963,6 @@ router.get("/public-channels/eligible", requireAdminOrEngineKey, async (req, res
        WHERE is_managed = TRUE
          AND COALESCE(is_banned, FALSE) = FALSE
          AND COALESCE(is_userbot, FALSE) = FALSE
-         AND LOWER(username) NOT IN ('naijaxxx', 'naijahomemade')
          ${channelFilterSql}
        ORDER BY id ASC`
     );
@@ -5206,7 +5203,6 @@ router.post("/public-channels/register", requireAdminOrEngineKey, async (req, re
       channel_username,
       channel_url,
       sync_social_link = true,
-      allow_official = false,
     } = req.body || {};
 
     if (!creator_id && !username) {
@@ -5240,9 +5236,6 @@ router.post("/public-channels/register", requireAdminOrEngineKey, async (req, re
     }
 
     const target = lookupRes.rows[0];
-    if (!allow_official && OFFICIAL_CANONICAL_CREATORS.has(String(target.username || "").toLowerCase())) {
-      return res.status(403).json({ error: "Canonical official accounts are excluded by default" });
-    }
     if (String(target.source_channel || "").trim() === cleanChannelId) {
       return res.status(409).json({ error: "Security guard: public channel_id cannot match private source_channel" });
     }
