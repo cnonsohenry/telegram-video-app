@@ -69,15 +69,13 @@ export async function fetchCachedCryptoLimits() {
     const results = await Promise.allSettled(
       TRACKED_CRYPTO_COINS.map(async (coin) => {
         const resp = await axios.get(
-          `https://api.nowpayments.io/v1/min-amount?currency_from=usd&currency_to=${encodeURIComponent(coin)}&fiat_equivalent=usd`,
+          `https://api.nowpayments.io/v1/min-amount?currency_from=${encodeURIComponent(coin)}&fiat_equivalent=usd`,
           { headers: { "x-api-key": apiKey }, timeout: 5500 }
         );
         const fiatMin = Number(resp.data?.fiat_equivalent || 0);
-        const rawMin = Number(resp.data?.min_amount || 0);
-        // When currency_from=usd, NOWPayments returns min_amount already denominated in USD
-        const usdVal = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : fiatMin;
-        if (Number.isFinite(usdVal) && usdVal > 0 && usdVal < 500) {
-          return { coin, min_usd: Number(usdVal.toFixed(2)), ceil_usd: Math.ceil(usdVal) };
+        if (Number.isFinite(fiatMin) && fiatMin > 0 && fiatMin < 500) {
+          // Small 0.35 USD buffer covers live coin/USD drift during invoice creation
+          return { coin, min_usd: Number(fiatMin.toFixed(2)), ceil_usd: Math.max(1, Math.ceil(fiatMin + 0.35)) };
         }
         return { coin, ...fallbackCoins[coin] };
       })

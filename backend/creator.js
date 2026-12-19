@@ -444,7 +444,7 @@ const formatThumbnailUrl = (v, apiBaseUrl) => {
   return `${apiBaseUrl}/api/thumbnail?chat_id=${encodeURIComponent(v.chat_id)}&message_id=${encodeURIComponent(v.message_id)}`;
 };
 
-const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUsername, creatorAvatarUrl, creatorSubPrice, creatorIsVerified = false, apiBaseUrl, isGroupOverride = null, groupCountOverride = null }) => {
+const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUsername, creatorAvatarUrl, creatorSubPrice, creatorIsVerified = false, creatorIsManaged = false, apiBaseUrl, isGroupOverride = null, groupCountOverride = null }) => {
   const isRepost = Boolean(v.is_repost_entry);
   let displayName = creatorDisplayName || v.uploader_name || creatorUsername;
   let handle = creatorUsername;
@@ -493,7 +493,7 @@ const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUs
     avatar_url: avatarUrl,
     subscription_price: subPrice,
     is_verified: isVerified,
-    is_managed: Boolean(meta?.creatorIsManaged || v.is_managed),
+    is_managed: Boolean(creatorIsManaged || v.is_managed),
     is_premium: isPremiumVideo,
     category: v.category,
     caption: v.caption,
