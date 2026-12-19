@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { 
   ArrowLeft, Heart, Lock, Grid3X3, Repeat2,
   MapPin, Globe, Sparkles, Send, Play, Loader2,
-  Film, Link2, Check, ChevronDown, Plus, UserPlus, X, Gift, MoreHorizontal, Settings
+  Film, Link2, Check, ChevronDown, ChevronRight, Plus, UserPlus, X, Gift, MoreHorizontal, Settings
 } from "lucide-react";
 import { FaTelegram, FaWhatsapp, FaXTwitter } from "react-icons/fa6";
 import { AtelierShareGlyph } from "./AtelierIdentity";
@@ -1395,7 +1395,10 @@ export default function CreatorProfileModal({
   const isMonetizedCreator = Boolean(creatorData?.is_creator) || price > 0;
   const hasUniversalAccess = currentUser?.role === "admin" || isOfficialFreeBrand;
   const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
+  const isManagedCreator = Boolean(creatorData?.is_managed);
   const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || !isMonetizedCreator));
+  const showMessageInActionRow = Boolean(creatorData && !isOwner && (canContactUser || isManagedCreator));
+  const showBioSubscriptionButton = Boolean(isManagedCreator && !isOwner && price > 0);
 
   const creatorTabs = isMonetizedCreator && !isOfficialFreeBrand
     ? ["posts", "reposts", "reels", "premium"]
@@ -1499,7 +1502,47 @@ export default function CreatorProfileModal({
       cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [isDesktop, loading, creatorData?.id, creatorData?.creator_bio, isOwner, price, canContactUser, isFollowing, isSubscribed]);
+  }, [isDesktop, loading, creatorData?.id, creatorData?.creator_bio, isOwner, price, canContactUser, isManagedCreator, isFollowing, isSubscribed]);
+
+  const renderBioSubscriptionButton = (isCompactMobile = false) => {
+    if (!showBioSubscriptionButton) return null;
+    return (
+      <div style={{ marginTop: isCompactMobile ? "8px" : "10px", display: "flex", alignItems: "center" }}>
+        <button
+          type="button"
+          onClick={handleSubscribeToggle}
+          disabled={isSubscribing}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            height: isCompactMobile ? "32px" : "34px",
+            padding: isCompactMobile ? "0 11px" : "0 13px",
+            borderRadius: "8px",
+            backgroundColor: isSubscribed ? "rgba(16, 185, 129, 0.1)" : "#18181b",
+            border: isSubscribed
+              ? "1px solid rgba(52, 211, 153, 0.28)"
+              : "1px solid rgba(244, 63, 94, 0.26)",
+            color: isSubscribed ? "#d1fae5" : "#f4f4f5",
+            fontSize: "12.5px",
+            fontWeight: "600",
+            letterSpacing: "-0.01em",
+            cursor: isSubscribing ? "default" : "pointer",
+            opacity: isSubscribing ? 0.65 : 1,
+            transition: "background-color 0.18s ease, border-color 0.18s ease, opacity 0.15s ease"
+          }}
+        >
+          {isSubscribed ? (
+            <Check size={13} strokeWidth={2.4} color="#34d399" />
+          ) : (
+            <StarMark size={13} color="#f43f5e" />
+          )}
+          <span>{isSubscribed ? "Subscribed" : "Subscription"}</span>
+          <ChevronRight size={13} strokeWidth={2.1} color={isSubscribed ? "#6ee7b7" : "#a1a1aa"} style={{ marginLeft: "-1px" }} />
+        </button>
+      </div>
+    );
+  };
 
   const handleOpenMessage = () => {
     const token = localStorage.getItem("token");
@@ -1785,7 +1828,7 @@ export default function CreatorProfileModal({
                     </button>
                   )}
 
-                  {!isOwner && (canContactUser ? (
+                  {!isOwner && (showMessageInActionRow ? (
                     <button
                       ref={secondActionBtnRef}
                       type="button"
@@ -1899,6 +1942,9 @@ export default function CreatorProfileModal({
                     </div>
                   );
                 })()}
+
+                {/* TikTok-style sleek Subscription CTA below bio links for managed creators */}
+                {renderBioSubscriptionButton(true)}
               </div>
             ) : (
               /* DESKTOP HEADER */
@@ -2025,7 +2071,7 @@ export default function CreatorProfileModal({
                     </button>
                   )}
 
-                  {!isOwner && (canContactUser ? (
+                  {!isOwner && (showMessageInActionRow ? (
                     <button
                       ref={secondActionBtnRef}
                       type="button"
@@ -2138,6 +2184,9 @@ export default function CreatorProfileModal({
                     </div>
                   );
                 })()}
+
+                {/* TikTok-style sleek Subscription CTA below bio links for managed creators */}
+                {renderBioSubscriptionButton(false)}
               </div>
             )}
 
