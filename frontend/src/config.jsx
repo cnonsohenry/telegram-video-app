@@ -61,21 +61,21 @@ export const APP_CONFIG = {
   },
 
   subscriptionPackages: [
-    { id: '1_month', label: '1 Month', stars: 1900, price: 1900, priceText: '1,900 Stars', priceUsd: 19, textUsd: '$19' },
-    { id: '2_months', label: '2 Months', stars: 2500, price: 2500, priceText: '2,500 Stars', priceUsd: 25, textUsd: '$25' },
-    { id: '1_year', label: '1 Year', stars: 9500, price: 9500, priceText: '9,500 Stars', priceUsd: 95, textUsd: '$95' },
-    { id: 'life_time', label: 'LifeTime', stars: 25000, price: 25000, priceText: '25,000 Stars', priceUsd: 250, textUsd: '$250' }
+    { id: '1_month', label: '1 Month', stars: 1200, price: 1200, priceText: '1,200 Stars', priceUsd: 12, priceNgn: 14000, textUsd: '$12' },
+    { id: '2_months', label: '2 Months', stars: 2000, price: 2000, priceText: '2,000 Stars', priceUsd: 20, priceNgn: 24000, textUsd: '$20' },
+    { id: '1_year', label: '1 Year', stars: 7500, price: 7500, priceText: '7,500 Stars', priceUsd: 75, priceNgn: 90000, textUsd: '$75' },
+    { id: 'life_time', label: 'LifeTime', stars: 18000, price: 18000, priceText: '18,000 Stars', priceUsd: 180, priceNgn: 215000, textUsd: '$180' }
   ],
 
-  // 🟢 Crypto Payment Options (Sleek dark aesthetics blending with modal)
+  // 🟢 Crypto Payment Options (Ordered lowest minimum & lowest network fee FIRST!)
   cryptoOptions: [
-    { id: 'usdttrc20', label: 'USDT (TRC-20)', badge: 'TRC20', bg: '#202024', text: '#f4f4f5', span: 1 },
-    { id: 'usdtbsc', label: 'USDT (BSC)', badge: 'BEP20', bg: '#202024', text: '#f4f4f5', span: 1 },
-    { id: 'btc', label: 'Bitcoin (BTC)', badge: 'BTC', bg: '#202024', text: '#f4f4f5', span: 1 },
-    { id: 'eth', label: 'Ethereum (ETH)', badge: 'ETH', bg: '#202024', text: '#f4f4f5', span: 1 },
+    { id: 'usdtbsc', label: 'USDT (BEP-20)', badge: 'LOW FEE', bg: '#202024', text: '#f4f4f5', span: 1 },
+    { id: 'ton', label: 'Toncoin (TON)', badge: 'FAST', bg: '#202024', text: '#f4f4f5', span: 1 },
     { id: 'ltc', label: 'Litecoin (LTC)', badge: 'LTC', bg: '#202024', text: '#f4f4f5', span: 1 },
     { id: 'bnbbsc', label: 'BNB (BSC)', badge: 'BSC', bg: '#202024', text: '#f4f4f5', span: 1 },
-    { id: 'ton', label: 'Toncoin (TON)', badge: 'TON', bg: '#202024', text: '#f4f4f5', span: 2 } // spans 2 columns at the bottom
+    { id: 'btc', label: 'Bitcoin (BTC)', badge: 'BTC', bg: '#202024', text: '#f4f4f5', span: 1 },
+    { id: 'eth', label: 'Ethereum (ETH)', badge: 'ETH', bg: '#202024', text: '#f4f4f5', span: 1 },
+    { id: 'usdttrc20', label: 'USDT (TRC-20)', badge: 'TRC20', bg: '#202024', text: '#f4f4f5', span: 2 }
   ],
 
   // Admin Upload Destinations & IDs

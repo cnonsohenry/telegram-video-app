@@ -5,6 +5,8 @@ import {
   findStarBundleByAmountOrId,
   creditUserStars,
   isCreatorMonetizationEligible,
+  sanitizeAutoFulfill,
+  applyAutoFulfillAfterTopup,
   STARS_PER_USD,
   MIN_STAR_DEPOSIT,
   MIN_STAR_DEPOSIT_USD,
@@ -12,7 +14,8 @@ import {
 import { createNotification } from "../notifications.js";
 import { recordServerBehaviorEvent } from "../behaviorAnalytics.js";
 
-const VALID_CRYPTO_AMOUNTS_USD = [19, 25, 95, 250];
+const VALID_CRYPTO_AMOUNTS_USD = [12, 19, 20, 25, 75, 95, 180, 250];
+const TRACKED_CRYPTO_COINS = ["usdtbsc", "ton", "ltc", "bnbbsc", "btc", "eth", "usdttrc20"];
 
 let cachedCryptoLimits = null;
 let cachedCryptoLimitsAt = 0;
@@ -34,33 +37,74 @@ function sortObjectKeys(value) {
 }
 
 /**
- * Fetches and caches NOWPayments minimum USD invoice threshold (60s TTL).
+ * Fetches and caches live NOWPayments per-coin minimum USD invoice thresholds (5m TTL).
+ * Prevents users picking low-cost starter packs ($3–$10) from hitting AMOUNT_MINIMAL_ERROR on USDT-TRC20.
  */
 export async function fetchCachedCryptoLimits() {
   const now = Date.now();
-  if (cachedCryptoLimits && now - cachedCryptoLimitsAt < 60000) {
+  if (cachedCryptoLimits && now - cachedCryptoLimitsAt < 300000) {
     return cachedCryptoLimits;
   }
   const apiKey = (process.env.NOWPAYMENTS_API_KEY || "").trim();
-  const fallback = { min_usd: 18, ceil_usd: 18, reference_currency: "usdttrc20", source: "fallback" };
+  const fallbackCoins = {
+    usdtbsc: { min_usd: 5, ceil_usd: 5 },
+    ton: { min_usd: 4, ceil_usd: 4 },
+    ltc: { min_usd: 5, ceil_usd: 5 },
+    bnbbsc: { min_usd: 5, ceil_usd: 5 },
+    btc: { min_usd: 10, ceil_usd: 10 },
+    eth: { min_usd: 12, ceil_usd: 12 },
+    usdttrc20: { min_usd: 18, ceil_usd: 18 },
+  };
+  const fallback = {
+    min_usd: 18,
+    ceil_usd: 18,
+    min_any_usd: 4,
+    reference_currency: "usdttrc20",
+    coins: fallbackCoins,
+    source: "fallback",
+  };
   if (!apiKey) return fallback;
 
   try {
-    const resp = await axios.get("https://api.nowpayments.io/v1/min-amount?currency_from=usd&currency_to=usdttrc20", {
-      headers: { "x-api-key": apiKey },
-      timeout: 5000,
-    });
-    const rawMin = Number(resp.data?.min_amount || 0);
-    if (Number.isFinite(rawMin) && rawMin > 0) {
-      cachedCryptoLimits = {
-        min_usd: Number(rawMin.toFixed(2)),
-        ceil_usd: Math.ceil(rawMin),
-        reference_currency: "usdttrc20",
-        source: "nowpayments_live",
-      };
-      cachedCryptoLimitsAt = now;
-      return cachedCryptoLimits;
+    const results = await Promise.allSettled(
+      TRACKED_CRYPTO_COINS.map(async (coin) => {
+        const resp = await axios.get(
+          `https://api.nowpayments.io/v1/min-amount?currency_from=usd&currency_to=${encodeURIComponent(coin)}&fiat_equivalent=usd`,
+          { headers: { "x-api-key": apiKey }, timeout: 5500 }
+        );
+        const fiatMin = Number(resp.data?.fiat_equivalent || 0);
+        const rawMin = Number(resp.data?.min_amount || 0);
+        // When currency_from=usd, NOWPayments returns min_amount already denominated in USD
+        const usdVal = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : fiatMin;
+        if (Number.isFinite(usdVal) && usdVal > 0 && usdVal < 500) {
+          return { coin, min_usd: Number(usdVal.toFixed(2)), ceil_usd: Math.ceil(usdVal) };
+        }
+        return { coin, ...fallbackCoins[coin] };
+      })
+    );
+
+    const coins = { ...fallbackCoins };
+    let liveCount = 0;
+    for (const r of results) {
+      if (r.status === "fulfilled" && r.value?.coin) {
+        coins[r.value.coin] = { min_usd: r.value.min_usd, ceil_usd: r.value.ceil_usd };
+        liveCount += 1;
+      }
     }
+    const allMins = Object.values(coins).map((c) => Number(c.ceil_usd || 999));
+    const minAnyUsd = Math.min(...allMins);
+    const trc = coins.usdttrc20 || fallbackCoins.usdttrc20;
+
+    cachedCryptoLimits = {
+      min_usd: trc.min_usd,
+      ceil_usd: trc.ceil_usd,
+      min_any_usd: Number.isFinite(minAnyUsd) ? minAnyUsd : 5,
+      reference_currency: "usdttrc20",
+      coins,
+      source: liveCount > 0 ? "nowpayments_live" : "fallback",
+    };
+    cachedCryptoLimitsAt = now;
+    return cachedCryptoLimits;
   } catch (err) {
     console.warn("[CRYPTO LIMITS WARN]", err.response?.status || err.message);
   }
@@ -88,6 +132,7 @@ export const createCryptoPayment = async (req, res, pool) => {
       message,
       bundle_id,
       stars_amount,
+      auto_fulfill,
     } = req.body;
 
     if (!app_user_id) {
@@ -209,6 +254,7 @@ export const createCryptoPayment = async (req, res, pool) => {
       return res.status(500).json({ success: false, error: "Server configuration error" });
     }
 
+    const cleanAutoFulfill = sanitizeAutoFulfill(auto_fulfill);
     const metadata = {
       payment_type,
       stars: starBundle?.stars || null,
@@ -217,6 +263,7 @@ export const createCryptoPayment = async (req, res, pool) => {
       creator_display_name: targetCreator?.display_name || null,
       message: message ? String(message).trim().slice(0, 300) : "",
       duration_days: 30,
+      ...(cleanAutoFulfill ? { auto_fulfill: cleanAutoFulfill } : {}),
     };
     initialMetadata = metadata;
 
@@ -302,12 +349,22 @@ export const createCryptoPayment = async (req, res, pool) => {
     }
 
     if (npError && npError.code === "AMOUNT_MINIMAL_ERROR") {
-      const limits = await fetchCachedCryptoLimits().catch(() => ({ ceil_usd: 18 }));
+      const limits = await fetchCachedCryptoLimits().catch(() => ({ ceil_usd: 18, coins: {} }));
+      const selectedCoinKey = String(req.body?.crypto_currency || "").toLowerCase();
+      const coinMin = limits.coins?.[selectedCoinKey]?.ceil_usd || limits.ceil_usd || 18;
+      const altCoins = Object.entries(limits.coins || {})
+        .filter(([k, v]) => k !== selectedCoinKey && Number(v?.ceil_usd || 999) <= Number(req.body?.amount_usd || 10))
+        .map(([k]) => k.toUpperCase())
+        .slice(0, 2);
+      const hint = altCoins.length > 0
+        ? `Switch to ${altCoins.join(" or ")} (lower minimum) or use Telegram / Bank Transfer.`
+        : `Pick a larger pack ($${coinMin}+) or use Telegram / Bank Transfer.`;
       return res.status(400).json({
         success: false,
         code: "AMOUNT_MINIMAL_ERROR",
-        min_usd: limits.ceil_usd || 18,
-        error: `Crypto gateway minimum is currently ~$${limits.ceil_usd || 18} USD. Please pick a $20+ package or use Telegram Stars.`,
+        min_usd: coinMin,
+        coins: limits.coins || {},
+        error: `${selectedCoinKey.toUpperCase() || "This coin"} currently requires at least ~$${coinMin} USD. ${hint}`,
       });
     }
 
@@ -352,6 +409,7 @@ export const fulfillCryptoOrder = async (pool, orderId, extraMeta = null) => {
     ]);
     const txType = tx.transaction_type || "premium";
     let creditedStars = 0;
+    let autoFulfilled = null;
 
     if (txType === "star_topup") {
       const starsToCredit = Math.round(
@@ -368,8 +426,22 @@ export const fulfillCryptoOrder = async (pool, orderId, extraMeta = null) => {
           metadata: { order_id: orderId, bundle_id: tx.metadata?.bundle_id || null },
         });
         creditedStars = starsToCredit;
+        if (tx.metadata?.auto_fulfill) {
+          autoFulfilled = await applyAutoFulfillAfterTopup(client, {
+            userId: tx.app_user_id,
+            autoFulfill: tx.metadata.auto_fulfill,
+            txId: orderId,
+          });
+          if (autoFulfilled) {
+            mergedMeta.auto_fulfilled = autoFulfilled;
+            await client.query(`UPDATE transactions SET metadata = $1::jsonb WHERE id = $2`, [
+              JSON.stringify(mergedMeta),
+              orderId,
+            ]);
+          }
+        }
       }
-      console.log(`✅ User ${tx.app_user_id} topped up +${starsToCredit} ⭐ via Crypto ($${tx.expected_amount})!`);
+      console.log(`✅ User ${tx.app_user_id} topped up +${starsToCredit} ⭐ via Crypto ($${tx.expected_amount})! autoFulfill=${Boolean(autoFulfilled?.fulfilled)}`);
     } else if (txType === "creator_sub" && tx.creator_id) {
       const starsPaid = Math.round(Number(tx.expected_amount || 0) * STARS_PER_USD);
       await client.query(
@@ -463,8 +535,12 @@ export const fulfillCryptoOrder = async (pool, orderId, extraMeta = null) => {
       createNotification(pool, {
         userId: tx.app_user_id,
         type: "star_topup",
-        title: `+${creditedStars.toLocaleString()} Stars added ⭐`,
-        body: "Your crypto payment settled and Stars were credited to your wallet.",
+        title: autoFulfilled?.fulfilled
+          ? `Unlocked: ${autoFulfilled.label} ✅`
+          : `+${creditedStars.toLocaleString()} Stars added ⭐`,
+        body: autoFulfilled?.fulfilled
+          ? "Your crypto payment settled and your VIP access is active immediately."
+          : "Your crypto payment settled and Stars were credited to your wallet.",
         entityId: String(orderId),
       }).catch(() => {});
     }
@@ -628,6 +704,7 @@ export async function reconcilePendingCryptoTransactions(pool, { lookbackDays = 
             metadata = COALESCE(metadata, '{}'::jsonb) || '{"error":"orphan_no_payment_id"}'::jsonb
         WHERE status IN ('PENDING', 'WAITING')
           AND expected_amount < 1000
+          AND COALESCE(sender_name, '') != 'TELEGRAM_STARS'
           AND (metadata->>'payment_id') IS NULL
           AND created_at < NOW() - INTERVAL '1 hour'
       `);
@@ -752,6 +829,10 @@ export const checkCryptoTransaction = async (req, res, pool) => {
       try {
         const synced = await syncSingleCryptoTransaction(pool, tx.rows[0]);
         if (synced?.db_status) currentStatus = synced.db_status;
+        if (currentStatus === "APPROVED") {
+          const fresh = await pool.query(`SELECT metadata FROM transactions WHERE id = $1`, [order_id]);
+          if (fresh.rows[0]?.metadata) currentMeta = fresh.rows[0].metadata;
+        }
       } catch {
         // Silently continue if NOWPayments API fails temporarily
       }
@@ -763,6 +844,7 @@ export const checkCryptoTransaction = async (req, res, pool) => {
       transaction_type: tx.rows[0].transaction_type,
       creator_id: tx.rows[0].creator_id,
       metadata: currentMeta,
+      auto_fulfilled: currentMeta?.auto_fulfilled || null,
     });
   } catch (error) {
     console.error("Status Check Error:", error.message);

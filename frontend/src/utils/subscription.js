@@ -188,8 +188,8 @@ export const isUserSubscribedToCreator = (user, video) => {
     if (isSubscribed) return true;
   }
 
-  // Fallback for migrated VIP users viewing @naijaxxx videos
-  if (effectiveUser.is_premium && isOfficialPaidVip) {
+  // Platform All-Access VIP unlocks @naijaxxx AND all managed platform creators
+  if (effectiveUser.is_premium && (isOfficialPaidVip || Boolean(video.is_managed) || Boolean(video.uploader_is_managed))) {
     return true;
   }
 

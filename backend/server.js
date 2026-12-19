@@ -41,7 +41,8 @@ import creatorRoutes, { setStoriesCacheInvalidator } from "./creator.js";
 import messageRoutes from "./messages.js";
 import { createNotificationsRouter, createNotification, notifyFollowersOfNewDrop } from "./notifications.js";
 import { createUserbotsRouter } from "./userbots.js";
-import { ensureStarsSchemaAndMigration, createStarsRouter, STARS_PER_USD } from "./stars.js";
+import { ensureStarsSchemaAndMigration, createStarsRouter, STARS_PER_USD, TELEGRAM_XTR_PER_USD } from "./stars.js";
+import { getBankTransferSettings, ensurePaymentSettingsTable } from "./paymentSettings.js";
 import {
   ensurePersonalizationSchema,
   createPersonalizationRouter,
@@ -72,6 +73,7 @@ import {
   cryptoWebhook,
   checkCryptoTransaction,
   getCryptoLimits,
+  fetchCachedCryptoLimits,
   reconcilePendingCryptoTransactions,
 } from "./controllers/crypto.js";
 import { z } from "zod"; 
@@ -740,6 +742,40 @@ app.use("/api/userbots", createUserbotsRouter());
 app.use("/api/stars", createStarsRouter({ resolveVideoPlaybackUrl }));
 app.use("/api", createBehaviorPublicRouter());
 app.use("/api/admin/behavior", createBehaviorAdminRouter({ authenticateToken, isAdmin }));
+
+app.get("/api/payments/methods", async (req, res) => {
+  try {
+    const [bank, cryptoLimits] = await Promise.all([
+      getBankTransferSettings(pool).catch(() => ({ enabled: false })),
+      fetchCachedCryptoLimits().catch(() => ({ ceil_usd: 18, min_any_usd: 4, coins: {} })),
+    ]);
+    return res.json({
+      success: true,
+      bank_transfer: {
+        enabled: Boolean(bank?.enabled && bank?.account_number),
+        bank_name: bank?.bank_name || "",
+        account_number: bank?.account_number || "",
+        account_name: bank?.account_name || "",
+        ngn_per_usd: Number(bank?.ngn_per_usd || 1200),
+        instructions: bank?.instructions || "",
+      },
+      telegram_stars: {
+        enabled: Boolean(process.env.BOT_TOKEN),
+        xtr_per_usd: TELEGRAM_XTR_PER_USD,
+      },
+      crypto: {
+        enabled: Boolean(process.env.NOWPAYMENTS_API_KEY),
+        min_usd: cryptoLimits.min_usd,
+        ceil_usd: cryptoLimits.ceil_usd,
+        min_any_usd: cryptoLimits.min_any_usd || 4,
+        coins: cryptoLimits.coins || {},
+      },
+    });
+  } catch (err) {
+    console.error("[PAYMENT METHODS ERROR]", err.message);
+    return res.status(500).json({ success: false, error: "Failed to load payment methods" });
+  }
+});
 
 app.post("/api/verify-payment", authenticateToken, requireEmailVerified, (req, res) => verifyPayment(req, res, pool));
 app.get("/api/crypto/limits", (req, res) => getCryptoLimits(req, res));
@@ -1590,19 +1626,28 @@ app.get("/api/video", async (req, res) => {
     if (video.category === "premium") {
       let isAuthorized = isAdmin; // Admins have universal platform playback access
 
-      // 1. Resolve video's creator details (if uploader_id is present)
+      // 1. Resolve video's creator details (indexed split numeric lookup, no ::text cast on bigint)
       let videoCreator = null;
       if (video.uploader_id) {
         const uploaderStr = String(video.uploader_id).trim();
-        const creatorRes = await pool.query(
-          `SELECT id, username, telegram_user_id, role, is_creator, subscription_price 
-           FROM app_users 
-           WHERE id::text = $1 
-              OR (telegram_user_id IS NOT NULL AND telegram_user_id::text = $1)
-              OR (username IS NOT NULL AND LOWER(username) = LOWER($1))
-           LIMIT 1`,
-          [uploaderStr]
-        );
+        const isNumUp = /^-?\d+$/.test(uploaderStr);
+        const creatorRes = isNumUp
+          ? await pool.query(
+              `SELECT id, username, telegram_user_id, role, is_creator,
+                      COALESCE(is_managed, FALSE) AS is_managed, subscription_price
+               FROM app_users
+               WHERE id::bigint = $1::bigint OR telegram_user_id = $1::bigint
+               LIMIT 1`,
+              [uploaderStr]
+            )
+          : await pool.query(
+              `SELECT id, username, telegram_user_id, role, is_creator,
+                      COALESCE(is_managed, FALSE) AS is_managed, subscription_price
+               FROM app_users
+               WHERE LOWER(username) = LOWER($1)
+               LIMIT 1`,
+              [uploaderStr]
+            );
         if (creatorRes.rows.length > 0) {
           videoCreator = creatorRes.rows[0];
         }
@@ -1640,8 +1685,8 @@ app.get("/api/video", async (req, res) => {
         }
       }
 
-      // 4. Platform VIP Check (Official NaijaHomemade VIP series)
-      if (!isAuthorized && currentUser?.is_premium && isOfficialSeries) {
+      // 4. Platform All-Access VIP Check (Unlocks Official @naijaxxx + ALL managed creators)
+      if (!isAuthorized && currentUser?.is_premium && (isOfficialSeries || Boolean(videoCreator?.is_managed))) {
         isAuthorized = true;
       }
 
@@ -2328,6 +2373,7 @@ const mapVideoToResponse = (v, apiBaseUrl) => {
     is_premium: isPremium,
     is_community: Boolean(v.is_community),
     is_verified: v.is_verified !== undefined ? Boolean(v.is_verified) : true,
+    is_managed: Boolean(v.is_managed || v.uploader_is_managed),
     subscription_price: Number(v.subscription_price || 0),
     uploader_id: v.uploader_id,
     uploader_name: uploaderName,
@@ -2388,7 +2434,7 @@ const attachAlbumSiblingsToVideos = async (mappedVideos, apiBaseUrl) => {
          COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
          COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
          COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
-         COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+         COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
        FROM videos v
        LEFT JOIN users u ON v.uploader_id = u.user_id
        LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
@@ -2505,7 +2551,7 @@ async function getFastSuggestions(isCommunity, category, communityCondition) {
         COALESCE(au_id.display_name, au_tg.display_name, au_id.username, au_tg.username, u.username, 'Member') AS uploader_name,
         COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
-        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+        COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
       FROM RecentSafe r
       JOIN videos v ON v.id = r.id
       LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -2675,7 +2721,7 @@ app.get("/api/videos", async (req, res) => {
           COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
           COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
           COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
-          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+          COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
         FROM PagedFollowed p
         JOIN videos v ON v.id = p.id
         LEFT JOIN app_users ra ON ra.id = p.repost_actor_id
@@ -2797,7 +2843,7 @@ app.get("/api/videos", async (req, res) => {
           COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
           COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
           COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
-          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+          COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
         FROM PagedIds p
         JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -2856,7 +2902,7 @@ app.get("/api/videos", async (req, res) => {
           COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
           COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
           COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
-          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+          COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
         FROM PagedVideos p
         JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -2905,7 +2951,7 @@ app.get("/api/videos", async (req, res) => {
             COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
             COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
             COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
-            COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+            COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
           FROM PagedVideos p
           JOIN videos v ON v.id = p.id
           LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -2935,7 +2981,7 @@ app.get("/api/videos", async (req, res) => {
             COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
             COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
             COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
-            COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+            COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
           FROM PagedVideos p
           JOIN videos v ON v.id = p.id
           LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -3078,7 +3124,7 @@ app.get("/api/community/videos", async (req, res) => {
         COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
         COALESCE(au_id.is_verified, au_tg.is_verified, true) as is_verified,
-        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+        COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM PagedCommunity p
       JOIN videos v ON v.id = p.id
       LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -3153,7 +3199,7 @@ app.get("/api/group", async (req, res) => {
         COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
         COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
-        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+        COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM videos v 
       LEFT JOIN users u ON v.uploader_id = u.user_id 
       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
@@ -3389,7 +3435,7 @@ app.get("/api/search", async (req, res) => {
           COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
           COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
           COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
-          COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+          COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
         FROM PagedSearch p
         JOIN videos v ON v.id = p.id
         LEFT JOIN users u ON v.uploader_id = u.user_id 
@@ -3462,7 +3508,7 @@ app.get("/api/video/details", async (req, res) => {
              COALESCE(au_id.username, au_tg.username, u.username, 'creator') as uploader_handle,
              COALESCE(au_id.avatar_url, au_tg.avatar_url, '') as avatar_url,
              COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) as is_verified,
-             COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
+             COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) as subscription_price
       FROM videos v 
       LEFT JOIN users u ON v.uploader_id = u.user_id 
       LEFT JOIN app_users au_id ON au_id.id::bigint = v.uploader_id
@@ -3605,7 +3651,7 @@ app.get("/api/interactions/saved", authenticateToken, async (req, res) => {
         COALESCE(au.display_name, au.username, u.username, 'Member') as uploader_name,
         COALESCE(au.username, u.username, 'creator') as uploader_handle,
         COALESCE(au.avatar_url, '') as avatar_url,
-        COALESCE(au.subscription_price, 0) as subscription_price
+        COALESCE(au.is_managed, FALSE) AS is_managed, COALESCE(au.subscription_price, 0) as subscription_price
       FROM saves s
       JOIN videos v ON s.message_id = v.message_id
       LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -3668,7 +3714,7 @@ app.get("/api/interactions/reposts", authenticateToken, async (req, res) => {
         COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
         COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
-        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+        COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
       FROM reposts r
       JOIN videos v ON r.message_id = v.message_id
       LEFT JOIN users u ON v.uploader_id = u.user_id

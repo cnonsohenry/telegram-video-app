@@ -11,7 +11,8 @@ import {
   formatStars,
   starsToUsd,
   getPremiumVideoUnlockStars,
-  recommendBundleForShortfall
+  recommendBundleForShortfall,
+  openPaywallModal
 } from "../utils/stars";
 import {
   getVideoCreatorHandle,
@@ -86,11 +87,6 @@ export default function PremiumUnlockModal({
       onClose?.();
       return;
     }
-    if (user && !user.email_verified && user.role !== "admin") {
-      promptEmailVerification({ reason: "subscribe", email: user.email || "" });
-      onClose?.();
-      return;
-    }
 
     let cancelled = false;
     setLoadingWallet(true);
@@ -158,6 +154,10 @@ export default function PremiumUnlockModal({
   const isAlbum = Boolean(video.is_group && Number(video.group_count || 1) > 1);
 
   const handleUnlockVideo = async () => {
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "subscribe", email: user.email || "" });
+      return;
+    }
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "ppv",
@@ -256,9 +256,27 @@ export default function PremiumUnlockModal({
         onClose={() => setShowTopup(false)}
         shortfall={shortfall}
         recommendedBundleId={rec.id}
-        onSuccess={(newBal) => {
+        autoFulfill={{
+          type: "ppv",
+          message_id: String(video.message_id || video.id),
+          label: `VIP ${isAlbum ? "Album" : "Video"} Unlock`
+        }}
+        onSuccess={(newBal, autoFulfilled) => {
           setBalance(Number(newBal || 0));
           setShowTopup(false);
+          if (autoFulfilled?.fulfilled) {
+            markVideoUnlockedLocally({
+              message_id: autoFulfilled.message_id || video.message_id,
+              media_group_id: autoFulfilled.media_group_id || video.media_group_id,
+              stars_balance: Number(newBal || 0)
+            });
+            window.dispatchEvent(new CustomEvent("refreshUser"));
+            unlockedRef.current = true;
+            onClose?.();
+            if (onUnlocked) {
+              onUnlocked({ ...video, is_unlocked: true, has_access: true });
+            }
+          }
         }}
         zIndex={zIndex + 20}
       />
@@ -457,7 +475,7 @@ export default function PremiumUnlockModal({
               </>
             ) : (
               <>
-                <span>Add {formatStars(shortfall)} Stars to Watch</span>
+                <span>Get Starter Pack ($3) &amp; Unlock Now</span>
                 <ArrowRight size={15} />
               </>
             )}
@@ -472,14 +490,33 @@ export default function PremiumUnlockModal({
             >
               <Crown size={14} color="#e5c16c" />
               <span>
-                Unlock all @{creatorHandle} drops · {formatStars(creatorSubPrice)} ⭐/mo
+                All @{creatorHandle} drops · {formatStars(creatorSubPrice)} ⭐/mo ({starsToUsd(creatorSubPrice)})
               </span>
             </button>
           )}
 
+          <button
+            type="button"
+            className="nhm-tactile"
+            onClick={() => {
+              handleSafeClose();
+              setTimeout(() => openPaywallModal(), 80);
+            }}
+            style={{
+              ...secondarySubscribeBtnStyle,
+              marginTop: "8px",
+              background: "rgba(229, 193, 108, 0.09)",
+              borderColor: "rgba(229, 193, 108, 0.25)",
+              color: "#fef3c7"
+            }}
+          >
+            <Crown size={14} color="#e5c16c" />
+            <span>All-Access VIP · Unlock ALL 180+ Creators ($12/mo)</span>
+          </button>
+
           <div style={securityFooterStyle}>
             <ShieldCheck size={13} color="#71717a" />
-            <span>100 Stars = $1 · Unlocked videos remain accessible in your account</span>
+            <span>Starter Pack ($3 / ₦3,500) unlocks 3–6 full VIP videos · Bank, Telegram or Crypto</span>
           </div>
         </div>
       </div>

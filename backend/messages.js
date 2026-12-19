@@ -96,7 +96,7 @@ async function evaluateMessagingPermission(senderUserId, targetUser) {
   const targetUnameLower = String(targetUser.username || "").toLowerCase();
   const isOfficial = String(targetUser.id) === "458" || OFFICIAL_HANDLES.has(targetUnameLower);
 
-  if (sender.role === "admin" || (sender.is_premium && isOfficial)) {
+  if (sender.role === "admin" || (sender.is_premium && (isOfficial || Boolean(targetUser.is_managed)))) {
     isSubscribed = true;
   } else {
     const subCheck = await pool.query(

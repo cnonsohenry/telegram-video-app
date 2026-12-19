@@ -1339,6 +1339,10 @@ export default function App() {
       });
     };
 
+    const handleOpenPaywallEvent = () => {
+      handleSetShowPaywall(true);
+    };
+
     window.__nhmSpaTabHandlerActive = true;
     window.addEventListener("navigateToTab", handleNavigateTabEvent);
     window.addEventListener("openCreatorProfile", handleOpenCreatorEvent);
@@ -1353,6 +1357,7 @@ export default function App() {
     window.addEventListener("openNotifications", handleOpenNotificationsEvent);
     window.addEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
     window.addEventListener("openStarStore", handleOpenStarStoreEvent);
+    window.addEventListener("openPaywall", handleOpenPaywallEvent);
     window.addEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
     window.addEventListener("openSharedVideo", handleOpenSharedVideoEvent);
     window.addEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
@@ -1373,6 +1378,7 @@ export default function App() {
       window.removeEventListener("openNotifications", handleOpenNotificationsEvent);
       window.removeEventListener("openInterestOnboarding", handleOpenOnboardingEvent);
       window.removeEventListener("openStarStore", handleOpenStarStoreEvent);
+      window.removeEventListener("openPaywall", handleOpenPaywallEvent);
       window.removeEventListener("openPremiumUnlock", handleOpenPremiumUnlockEvent);
       window.removeEventListener("openFeedbackSheet", handleOpenFeedbackSheet);
       window.removeEventListener("creatorUsernameUpdated", handleCreatorUsernameUpdated);

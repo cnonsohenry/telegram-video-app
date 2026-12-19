@@ -8,16 +8,17 @@ import { sanitizeAiCaption, isAiRefusal } from "./sanitizer.js";
 import { recordServerBehaviorEvent } from "./behaviorAnalytics.js";
 
 export const STARS_PER_USD = 100; // 100 Stars = $1 USD ($0.01 per Star)
-export const MIN_STAR_DEPOSIT = 1000;
+export const TELEGRAM_XTR_PER_USD = 55; // Fair Telegram Stars rate (~$1 USD ≈ 55 XTR on Apple/Google/Fragment)
+export const MIN_STAR_DEPOSIT = 300; // $3 / ₦3,500 Starter Pack (eliminates $10-$20 entry barrier)
 export const MIN_STAR_DEPOSIT_USD = MIN_STAR_DEPOSIT / STARS_PER_USD;
 export const MIN_CREATOR_SUB_STARS = 500;   // $5 minimum non-zero monthly VIP rate
 export const MAX_CREATOR_SUB_STARS = 10000; // $100 maximum monthly VIP rate
 export const STANDARD_CREATOR_TIERS = [
-  { id: "entry", label: "Entry", stars: 500, price_usd: 5, ppv_stars: 2 },
-  { id: "starter", label: "Starter", stars: 1000, price_usd: 10, ppv_stars: 2 },
-  { id: "standard", label: "Standard", stars: 1500, price_usd: 15, ppv_stars: 3 },
-  { id: "vip", label: "VIP", stars: 2500, price_usd: 25, ppv_stars: 4 },
-  { id: "elite", label: "Elite", stars: 3500, price_usd: 35, ppv_stars: 5 },
+  { id: "entry", label: "Entry", stars: 500, price_usd: 5, ppv_stars: 50 },
+  { id: "starter", label: "Starter", stars: 700, price_usd: 7, ppv_stars: 75 },
+  { id: "standard", label: "Standard", stars: 1000, price_usd: 10, ppv_stars: 75 },
+  { id: "vip", label: "VIP", stars: 1500, price_usd: 15, ppv_stars: 100 },
+  { id: "elite", label: "Elite", stars: 2500, price_usd: 25, ppv_stars: 150 },
 ];
 
 /**
@@ -61,17 +62,19 @@ export function validateCreatorSubscriptionPrice(rawPrice) {
 }
 
 export const STAR_BUNDLES = [
-  { id: "stars_1000", stars: 1000, price_usd: 10, price_ngn: 15000, label: "1,000 Stars", tag: "Starter", bonus_stars: 0 },
-  { id: "stars_2000", stars: 2000, price_usd: 20, price_ngn: 30000, label: "2,000 Stars", tag: "Popular", bonus_stars: 0 },
-  { id: "stars_5000", stars: 5000, price_usd: 50, price_ngn: 75000, label: "5,000 Stars", tag: "VIP Pack", bonus_stars: 0 },
-  { id: "stars_10000", stars: 10000, price_usd: 100, price_ngn: 150000, label: "10,000 Stars", tag: "Whale", bonus_stars: 0 }
+  { id: "stars_300", stars: 300, price_usd: 3, price_ngn: 3500, label: "300 Stars", tag: "Starter", bonus_stars: 0 },
+  { id: "stars_500", stars: 500, price_usd: 5, price_ngn: 6000, label: "500 Stars", tag: "Quick Pack", bonus_stars: 0 },
+  { id: "stars_1000", stars: 1000, price_usd: 10, price_ngn: 12000, label: "1,000 Stars", tag: "Popular", bonus_stars: 0 },
+  { id: "stars_2000", stars: 2000, price_usd: 20, price_ngn: 24000, label: "2,000 Stars", tag: "VIP Pack", bonus_stars: 0 },
+  { id: "stars_5000", stars: 5000, price_usd: 50, price_ngn: 60000, label: "5,000 Stars", tag: "Pro", bonus_stars: 0 },
+  { id: "stars_10000", stars: 10000, price_usd: 100, price_ngn: 120000, label: "10,000 Stars", tag: "Whale", bonus_stars: 0 }
 ];
 
 export const VIP_STAR_PACKAGES = [
-  { id: "1_month", label: "1 Month", duration_days: 30, stars: 1900, price_usd: 19 },
-  { id: "2_months", label: "2 Months", duration_days: 60, stars: 2500, price_usd: 25 },
-  { id: "1_year", label: "1 Year", duration_days: 365, stars: 9500, price_usd: 95 },
-  { id: "life_time", label: "LifeTime", duration_days: 3650, stars: 25000, price_usd: 250 }
+  { id: "1_month", label: "1 Month", duration_days: 30, stars: 1200, price_usd: 12, price_ngn: 14000 },
+  { id: "2_months", label: "2 Months", duration_days: 60, stars: 2000, price_usd: 20, price_ngn: 24000 },
+  { id: "1_year", label: "1 Year", duration_days: 365, stars: 7500, price_usd: 75, price_ngn: 90000 },
+  { id: "life_time", label: "LifeTime", duration_days: 3650, stars: 18000, price_usd: 180, price_ngn: 215000 }
 ];
 
 export const GIFT_CATALOG = [
@@ -86,8 +89,8 @@ export const GIFT_CATALOG = [
 ];
 
 /**
- * Computes single-video Star unlock cost (2, 3, 4, or 5 Stars) from a creator's
- * monthly VIP package price (normalized to 100 Stars = $1).
+ * Computes single-video Star unlock cost (50, 75, 100, or 150 Stars = $0.50–$1.50)
+ * aligned with the 300-Star ($3) Starter Pack so a first top-up unlocks 3–6 full VIP videos.
  */
 export function getPremiumVideoUnlockStars(videoOrPrice) {
   const raw =
@@ -95,12 +98,34 @@ export function getPremiumVideoUnlockStars(videoOrPrice) {
       ? videoOrPrice.subscription_price
       : videoOrPrice;
   const price = Number(raw || 0);
-  if (!Number.isFinite(price) || price <= 0) return 3;
+  if (!Number.isFinite(price) || price <= 0) return 75;
   const starsPrice = price <= 100 ? price * STARS_PER_USD : price;
-  if (starsPrice <= 1000) return 2; // <= $10 / mo
-  if (starsPrice <= 2000) return 3; // $10.01 - $20 / mo
-  if (starsPrice <= 3000) return 4; // $20.01 - $30 / mo
-  return 5; // > $30 / mo
+  if (starsPrice <= 500) return 50;  // <= $5 / mo -> $0.50/clip
+  if (starsPrice <= 1000) return 75; // $5.01 - $10 / mo -> $0.75/clip
+  if (starsPrice <= 1500) return 100; // $10.01 - $15 / mo -> $1.00/clip
+  return 150; // > $15 / mo -> $1.50/clip
+}
+
+export function sanitizeAutoFulfill(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const type = String(raw.type || "").trim().toLowerCase();
+  if (type === "platform_vip") {
+    const pkgId = String(raw.package_id || "").trim();
+    const pkg = VIP_STAR_PACKAGES.find((p) => p.id === pkgId);
+    if (!pkg) return null;
+    return { type: "platform_vip", package_id: pkg.id, label: `All-Access VIP (${pkg.label})` };
+  }
+  if (type === "creator_sub") {
+    const uname = String(raw.creator_username || "").replace(/^@/, "").trim().slice(0, 64);
+    if (!uname) return null;
+    return { type: "creator_sub", creator_username: uname, label: `@${uname} VIP` };
+  }
+  if (type === "ppv") {
+    const mid = String(raw.message_id || "").trim().slice(0, 120);
+    if (!mid) return null;
+    return { type: "ppv", message_id: mid, label: "VIP Video Unlock" };
+  }
+  return null;
 }
 
 export function findStarBundleByAmountOrId({ bundle_id, stars_amount, amount_usd }) {
@@ -116,6 +141,7 @@ export function findStarBundleByAmountOrId({ bundle_id, stars_amount, amount_usd
       id: `custom_${s}`,
       stars: s,
       price_usd: Math.round((s / STARS_PER_USD) * 100) / 100,
+      price_ngn: Math.round((s / STARS_PER_USD) * 1200),
       label: `${s.toLocaleString()} Stars`,
       tag: "Custom",
       bonus_stars: 0
@@ -129,6 +155,7 @@ export function findStarBundleByAmountOrId({ bundle_id, stars_amount, amount_usd
       id: `usd_${usd}`,
       stars,
       price_usd: usd,
+      price_ngn: Math.round(usd * 1200),
       label: `${stars.toLocaleString()} Stars`,
       tag: null,
       bonus_stars: 0
@@ -379,6 +406,179 @@ export async function spendStarsAtomic(
   );
 
   return { balance_after: newBalance };
+}
+
+/**
+ * 1-Step Auto-Unlock Fulfillment:
+ * Runs atomically inside the SAME DB transaction right after a top-up credits Stars.
+ * If the user checked out directly from All-Access VIP, a Creator Subscribe modal, or a PPV
+ * locked video, this immediately unlocks that item so they never have to return and buy twice.
+ * If balance is somehow short or item is already unlocked, leaves credited Stars safely in wallet.
+ */
+export async function applyAutoFulfillAfterTopup(client, { userId, autoFulfill, txId = null }) {
+  const intent = sanitizeAutoFulfill(autoFulfill);
+  if (!intent || !userId) return null;
+
+  try {
+    if (intent.type === "platform_vip") {
+      const pkg = VIP_STAR_PACKAGES.find((p) => p.id === intent.package_id);
+      if (!pkg) return null;
+      const spendRes = await spendStarsAtomic(client, {
+        userId,
+        stars: pkg.stars,
+        txType: "platform_vip",
+        title: `All-Access VIP Pass (${pkg.label})`,
+        referenceId: txId ? `auto_${txId}` : pkg.id,
+        metadata: { package_id: pkg.id, duration_days: pkg.duration_days, auto_fulfilled_from_tx: txId }
+      });
+      await client.query(`UPDATE app_users SET is_premium = TRUE WHERE id = $1`, [userId]);
+      const mainCreator = await client.query(
+        "SELECT id FROM app_users WHERE id = 458 OR LOWER(username) = 'naijaxxx' LIMIT 1"
+      );
+      if (mainCreator.rows.length > 0) {
+        await client.query(
+          `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
+           VALUES ($1, $2, $3, $4, 'active', NOW() + ($5 || ' days')::INTERVAL)
+           ON CONFLICT (subscriber_id, creator_id) DO UPDATE
+           SET status = 'active',
+               amount_paid = $3,
+               stars_paid = $4,
+               expires_at = GREATEST(COALESCE(creator_subscriptions.expires_at, NOW()), NOW()) + ($5 || ' days')::INTERVAL`,
+          [userId, mainCreator.rows[0].id, pkg.price_usd, pkg.stars, String(pkg.duration_days)]
+        );
+      }
+      return {
+        fulfilled: true,
+        type: "platform_vip",
+        package_id: pkg.id,
+        label: `All-Access VIP (${pkg.label})`,
+        stars_spent: pkg.stars,
+        balance_after: spendRes.balance_after
+      };
+    }
+
+    if (intent.type === "creator_sub") {
+      const target = await resolveCreatorTarget(client, intent.creator_username);
+      if (!target || target.is_banned || Number(target.id) === Number(userId)) return null;
+      const starPrice = Math.max(0, Math.round(Number(target.subscription_price || 0)));
+      if (starPrice > 0 && !isCreatorMonetizationEligible(target)) return null;
+      const usdValue = Number((starPrice / STARS_PER_USD).toFixed(2));
+      let balAfter = null;
+      if (starPrice > 0) {
+        const spendRes = await spendStarsAtomic(client, {
+          userId,
+          stars: starPrice,
+          txType: "creator_sub",
+          title: `VIP Subscription to @${target.username}`,
+          counterpartyId: target.id,
+          referenceId: txId ? `auto_${txId}` : target.username,
+          metadata: { creator_id: target.id, creator_username: target.username, duration_days: 30, auto_fulfilled_from_tx: txId }
+        });
+        balAfter = spendRes.balance_after;
+        const fanRow = await client.query("SELECT username FROM app_users WHERE id = $1 LIMIT 1", [userId]);
+        const fanHandle = fanRow.rows[0]?.username || "member";
+        await creditUserStars(client, {
+          userId: target.id,
+          stars: starPrice,
+          txType: "sub_earned",
+          title: `VIP Subscriber @${fanHandle}`,
+          counterpartyId: userId,
+          usdEquivalent: usdValue,
+          countAsEarned: true,
+          metadata: { subscriber_id: userId, subscriber_username: fanHandle, auto_fulfilled_from_tx: txId }
+        }).catch(() => {});
+      }
+      await client.query(
+        `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
+         VALUES ($1, $2, $3, $4, 'active', NOW() + INTERVAL '30 days')
+         ON CONFLICT (subscriber_id, creator_id) DO UPDATE
+         SET status = 'active',
+             amount_paid = $3,
+             stars_paid = $4,
+             expires_at = GREATEST(COALESCE(creator_subscriptions.expires_at, NOW()), NOW()) + INTERVAL '30 days'`,
+        [userId, target.id, usdValue, starPrice]
+      );
+      await client.query(
+        `INSERT INTO creator_follows (follower_id, creator_id) VALUES ($1, $2) ON CONFLICT (follower_id, creator_id) DO NOTHING`,
+        [userId, target.id]
+      ).catch(() => {});
+      return {
+        fulfilled: true,
+        type: "creator_sub",
+        creator_username: target.username,
+        label: `@${target.username} VIP`,
+        stars_spent: starPrice,
+        balance_after: balAfter
+      };
+    }
+
+    if (intent.type === "ppv") {
+      const vidRes = await client.query(
+        `SELECT id, message_id, media_group_id, uploader_id, category FROM videos WHERE message_id = $1 LIMIT 1`,
+        [intent.message_id]
+      );
+      if (vidRes.rows.length === 0) return null;
+      const video = vidRes.rows[0];
+      const validGroupId = video.media_group_id && video.media_group_id !== "none" ? String(video.media_group_id).trim() : null;
+      let videoCreator = null;
+      if (video.uploader_id) {
+        const upStr = String(video.uploader_id).trim();
+        if (/^-?\d+$/.test(upStr)) {
+          const cRes = await client.query(
+            `SELECT id, username, COALESCE(subscription_price, 0)::numeric AS subscription_price
+             FROM app_users WHERE id::bigint = $1::bigint OR telegram_user_id = $1::bigint LIMIT 1`,
+            [upStr]
+          );
+          videoCreator = cRes.rows[0] || null;
+        }
+      }
+      const unlockCost = getPremiumVideoUnlockStars(Number(videoCreator?.subscription_price || 1000));
+      const spendRes = await spendStarsAtomic(client, {
+        userId,
+        stars: unlockCost,
+        txType: "video_unlock",
+        title: `Unlocked VIP clip (${videoCreator?.username ? `@${videoCreator.username}` : "VIP"})`,
+        counterpartyId: videoCreator?.id || null,
+        referenceId: video.message_id,
+        metadata: { message_id: video.message_id, media_group_id: validGroupId, auto_fulfilled_from_tx: txId }
+      });
+      if (videoCreator?.id && Number(videoCreator.id) !== Number(userId)) {
+        await creditUserStars(client, {
+          userId: videoCreator.id,
+          stars: unlockCost,
+          txType: "video_unlock_earned",
+          title: `VIP clip unlocked`,
+          counterpartyId: userId,
+          referenceId: video.message_id,
+          usdEquivalent: Number((unlockCost / STARS_PER_USD).toFixed(2)),
+          countAsEarned: true,
+          metadata: { message_id: video.message_id, buyer_id: userId }
+        }).catch(() => {});
+      }
+      await client.query(
+        `INSERT INTO premium_video_unlocks (user_id, message_id, media_group_id, creator_id, stars_paid)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, message_id) DO NOTHING`,
+        [userId, video.message_id, validGroupId, videoCreator?.id || null, unlockCost]
+      );
+      return {
+        fulfilled: true,
+        type: "ppv",
+        message_id: video.message_id,
+        media_group_id: validGroupId,
+        label: "VIP Video Unlocked",
+        stars_spent: unlockCost,
+        balance_after: spendRes.balance_after
+      };
+    }
+  } catch (err) {
+    if (err.code === "INSUFFICIENT_STARS") {
+      console.warn(`[AUTO-FULFILL] Balance short for user ${userId} (${intent.type}) — leaving credited Stars in wallet.`);
+      return { fulfilled: false, reason: "insufficient_stars", type: intent.type };
+    }
+    console.warn(`[AUTO-FULFILL WARN] User ${userId} (${intent.type}):`, err.message);
+  }
+  return null;
 }
 
 async function resolveCreatorTarget(db, identifier) {
@@ -975,7 +1175,7 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
         String(video.category || "").toLowerCase().trim() !== "premium" ||
         isAdmin ||
         (!isOfficialSeries && creatorFee <= 0) ||
-        Boolean(currentUser.is_premium && isOfficialSeries);
+        Boolean(currentUser.is_premium && (isOfficialSeries || Boolean(videoCreator?.is_managed)));
 
       if (!alreadyHasAccess && video.uploader_id) {
         const uploaderStr = String(video.uploader_id).trim();
@@ -1178,7 +1378,46 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
     }
   });
 
-  // Create Native Telegram Stars (XTR) Invoice Link for Mini App Users
+  // Poll order status (used by Telegram Stars web deep-link & Bank Transfer polling)
+  router.get("/order-status/:order_id", authenticateToken, async (req, res) => {
+    const orderId = parseInt(req.params.order_id, 10);
+    if (!Number.isFinite(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: "Invalid order ID" });
+    }
+    try {
+      const [txRes, userRes] = await Promise.all([
+        pool.query(
+          `SELECT id, status, expected_amount, transaction_type, metadata, created_at
+           FROM transactions WHERE id = $1 AND app_user_id = $2 LIMIT 1`,
+          [orderId, req.user.id]
+        ),
+        pool.query(
+          `SELECT COALESCE(stars_balance, 0)::int AS stars_balance, COALESCE(is_premium, FALSE) AS is_premium
+           FROM app_users WHERE id = $1 LIMIT 1`,
+          [req.user.id]
+        ),
+      ]);
+      if (txRes.rows.length === 0) {
+        return res.status(404).json({ error: "Order not found" });
+      }
+      const tx = txRes.rows[0];
+      const u = userRes.rows[0] || { stars_balance: 0, is_premium: false };
+      return res.json({
+        success: true,
+        order_id: tx.id,
+        status: tx.status,
+        stars_credited: Number(tx.metadata?.stars || 0),
+        stars_balance: Number(u.stars_balance || 0),
+        is_premium: Boolean(u.is_premium),
+        auto_fulfilled: tx.metadata?.auto_fulfilled || null,
+      });
+    } catch (err) {
+      console.error("[ORDER STATUS ERROR]", err);
+      return res.status(500).json({ error: "Failed to check order status" });
+    }
+  });
+
+  // Create Native Telegram Stars (XTR) Invoice Link (works for BOTH Mini App AND Web Browser users!)
   router.post("/telegram/create-invoice", authenticateToken, requireEmailVerified, async (req, res) => {
     const BOT_TOKEN = process.env.BOT_TOKEN;
     if (!BOT_TOKEN) {
@@ -1191,6 +1430,9 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
       });
     }
 
+    const autoFulfill = sanitizeAutoFulfill(req.body?.auto_fulfill);
+    const xtrAmount = Math.max(10, Math.round(Number(bundle.price_usd || 0) * TELEGRAM_XTR_PER_USD));
+
     try {
       const txRes = await pool.query(
         `INSERT INTO transactions (app_user_id, sender_name, expected_amount, status, transaction_type, metadata)
@@ -1199,7 +1441,13 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
         [
           req.user.id,
           bundle.price_usd,
-          JSON.stringify({ bundle_id: bundle.id, stars: bundle.stars, gateway: "telegram_xtr" })
+          JSON.stringify({
+            bundle_id: bundle.id,
+            stars: bundle.stars,
+            xtr_amount: xtrAmount,
+            gateway: "telegram_xtr",
+            ...(autoFulfill ? { auto_fulfill: autoFulfill } : {})
+          })
         ]
       );
       const orderId = txRes.rows[0].id;
@@ -1208,12 +1456,16 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
       const tgRes = await axios.post(
         `https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`,
         {
-          title: `${bundle.stars.toLocaleString()} App Stars ⭐`,
-          description: `Add ${bundle.stars.toLocaleString()} Stars to your NaijaHomemade wallet for Subscriptions & Creator Gifts.`,
+          title: autoFulfill?.label
+            ? `${autoFulfill.label} (${bundle.stars.toLocaleString()} Stars)`
+            : `${bundle.stars.toLocaleString()} App Stars ⭐`,
+          description: autoFulfill?.label
+            ? `Instant unlock: ${autoFulfill.label} on NaijaHomemade (any leftover Stars stay in your wallet).`
+            : `Add ${bundle.stars.toLocaleString()} Stars to your NaijaHomemade wallet for VIP Access, Subscriptions & Gifts.`,
           payload,
           provider_token: "",
           currency: "XTR",
-          prices: [{ label: `${bundle.stars} Stars`, amount: bundle.stars }]
+          prices: [{ label: `${bundle.stars.toLocaleString()} App Stars ($${bundle.price_usd})`, amount: xtrAmount }]
         },
         { timeout: 10000 }
       );
@@ -1230,7 +1482,7 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
         targetId: bundle.id,
         category: "telegram_xtr",
         valueNum: bundle.price_usd,
-        metadata: { stars: bundle.stars, order_id: orderId }
+        metadata: { stars: bundle.stars, xtr_amount: xtrAmount, order_id: orderId, has_auto_fulfill: Boolean(autoFulfill) }
       });
 
       return res.json({
@@ -1238,7 +1490,8 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
         order_id: orderId,
         invoice_link: tgRes.data.result,
         invoice_url: tgRes.data.result,
-        stars: bundle.stars
+        stars: bundle.stars,
+        xtr_amount: xtrAmount
       });
     } catch (err) {
       console.error("[TG STARS INVOICE ERROR]", err.response?.data || err.message);
@@ -1296,9 +1549,10 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
               [orderId]
             );
             const tx = txRes.rows[0];
+            let autoFulfilled = null;
+            let starsToCredit = 0;
             if (tx && tx.status !== "APPROVED") {
-              const starsToCredit = Number(parsed.stars || tx.metadata?.stars || sp.total_amount || 0);
-              await client.query("UPDATE transactions SET status = 'APPROVED' WHERE id = $1", [orderId]);
+              starsToCredit = Number(parsed.stars || tx.metadata?.stars || sp.total_amount || 0);
               if (starsToCredit > 0) {
                 await creditUserStars(client, {
                   userId: tx.app_user_id,
@@ -1309,9 +1563,48 @@ export function createStarsRouter({ resolveVideoPlaybackUrl } = {}) {
                   usdEquivalent: tx.expected_amount,
                   metadata: { order_id: orderId, charge_id: sp.telegram_payment_charge_id }
                 });
+                if (tx.metadata?.auto_fulfill) {
+                  autoFulfilled = await applyAutoFulfillAfterTopup(client, {
+                    userId: tx.app_user_id,
+                    autoFulfill: tx.metadata.auto_fulfill,
+                    txId: orderId
+                  });
+                }
               }
+              const mergedMeta = {
+                ...(tx.metadata || {}),
+                charge_id: sp.telegram_payment_charge_id || null,
+                ...(autoFulfilled ? { auto_fulfilled: autoFulfilled } : {})
+              };
+              await client.query(
+                "UPDATE transactions SET status = 'APPROVED', metadata = $1::jsonb WHERE id = $2",
+                [JSON.stringify(mergedMeta), orderId]
+              );
             }
             await client.query("COMMIT");
+            if (tx && starsToCredit > 0) {
+              invalidateForYouCacheForViewer({ userId: tx.app_user_id });
+              recordServerBehaviorEvent(pool, {
+                userId: tx.app_user_id,
+                eventType: "checkout_complete",
+                targetType: autoFulfilled?.fulfilled ? autoFulfilled.type : "star_topup",
+                targetId: String(orderId),
+                category: "telegram_xtr",
+                valueNum: Number(tx.expected_amount || 0),
+                metadata: { order_id: orderId, stars_credited: starsToCredit, auto_fulfilled: autoFulfilled }
+              });
+              createNotification(pool, {
+                userId: tx.app_user_id,
+                type: "star_topup",
+                title: autoFulfilled?.fulfilled
+                  ? `Unlocked: ${autoFulfilled.label} ✅`
+                  : `+${starsToCredit.toLocaleString()} Stars added ⭐`,
+                body: autoFulfilled?.fulfilled
+                  ? "Your Telegram payment settled and your VIP access is live now."
+                  : "Your Telegram Stars payment settled and Stars were credited to your wallet.",
+                entityId: String(orderId)
+              }).catch(() => {});
+            }
           } catch (e) {
             await client.query("ROLLBACK").catch(() => {});
             console.error("[TG STARS FULFILL ERROR]", e.message);

@@ -697,7 +697,7 @@ export async function getPersonalizedForYouVideos(
         COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
         COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
         COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
-        COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+        COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
       FROM CandidatePool c
       JOIN videos v ON v.id = c.id
       LEFT JOIN users u ON v.uploader_id = u.user_id
@@ -1175,7 +1175,7 @@ export function createPersonalizationRouter({ pool, jwtSecret, mapVideoToRespons
                 COALESCE(au_id.username, au_tg.username, u.username, 'creator') AS uploader_handle,
                 COALESCE(au_id.avatar_url, au_tg.avatar_url, '') AS avatar_url,
                 COALESCE(au_id.is_verified, au_tg.is_verified, TRUE) AS is_verified,
-                COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
+                COALESCE(au_id.is_managed, au_tg.is_managed, FALSE) AS is_managed, COALESCE(au_id.subscription_price, au_tg.subscription_price, 0) AS subscription_price
          FROM LatestHistory lh
          JOIN videos v ON v.message_id = lh.message_id
          LEFT JOIN users u ON v.uploader_id = u.user_id

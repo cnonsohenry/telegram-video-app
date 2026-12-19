@@ -7,7 +7,7 @@ import {
 import StarStoreModal from "./StarStoreModal";
 import { StarMark, StarAmount } from "./StarEmblems";
 import { APP_CONFIG } from "../config";
-import { VIP_STAR_PACKAGES, formatStars, starsToUsd, recommendBundleForShortfall } from "../utils/stars";
+import { VIP_STAR_PACKAGES, formatStars, starsToUsd, buildExactPackForStars } from "../utils/stars";
 import { showToast, promptLogin, promptEmailVerification } from "../utils/toast";
 import { syncVipAdFreeState } from "../utils/adManager";
 import useModalHistory from "../hooks/useModalHistory";
@@ -74,11 +74,6 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
       handleSafeClose();
       return;
     }
-    if (!user.email_verified && user.role !== "admin") {
-      promptEmailVerification({ reason: "payment", email: user.email || "" });
-      handleSafeClose();
-      return;
-    }
 
     fetch(`${APP_CONFIG.apiUrl}/api/stars/wallet`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -102,6 +97,10 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
 
   const handleActivateVip = async () => {
     if (!selectedPkg) return;
+    if (user && !user.email_verified && user.role !== "admin") {
+      promptEmailVerification({ reason: "payment", email: user.email || "" });
+      return;
+    }
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "vip",
@@ -153,16 +152,26 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
   };
 
   if (showTopup) {
-    const rec = recommendBundleForShortfall(shortfall || selectedPkg.stars);
+    const exact = buildExactPackForStars(shortfall || selectedPkg.stars);
     return (
       <StarStoreModal
         user={user}
         onClose={() => setShowTopup(false)}
         shortfall={shortfall}
-        recommendedBundleId={rec.id}
-        onSuccess={(newBal) => {
+        exactPack={exact}
+        autoFulfill={{
+          type: "platform_vip",
+          package_id: selectedPkg.id,
+          label: `All-Access VIP (${selectedPkg.label})`
+        }}
+        onSuccess={(newBal, autoFulfilled) => {
           setBalance(Number(newBal || 0));
           setShowTopup(false);
+          if (autoFulfilled?.fulfilled) {
+            setActivatedPkg(selectedPkg);
+            syncVipAdFreeState({ ...(user || {}), is_premium: true });
+            window.dispatchEvent(new CustomEvent("refreshUser"));
+          }
         }}
         zIndex={zIndex + 20}
       />
@@ -205,10 +214,10 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
                 <CheckCircle2 size={32} color="#10b981" strokeWidth={2.1} />
               </div>
               <h2 style={{ margin: "0 0 8px", fontSize: "21px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.02em" }}>
-                Platform VIP Activated
+                All-Access VIP Activated
               </h2>
               <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa", lineHeight: 1.55 }}>
-                Your <strong style={{ color: "#f4f4f5" }}>{activatedPkg.label}</strong> pass and full @naijaxxx vault access are now active.
+                Your <strong style={{ color: "#f4f4f5" }}>{activatedPkg.label}</strong> pass is live — all 180+ VIP creators, full-length videos, ad-free playback, and HD downloads are unlocked.
               </p>
               <button type="button" onClick={handleSafeClose} style={primaryActionBtnStyle}>
                 Start Watching
@@ -221,13 +230,13 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
                 <div style={{ position: "relative", zIndex: 1 }}>
                   <div style={heroBadgeStyle}>
                     <Sparkles size={11} color="#e5c16c" />
-                    <span>VIP PASS</span>
+                    <span>ALL-ACCESS VIP PASS</span>
                   </div>
                   <h2 style={{ margin: "8px 0 6px", fontSize: "21px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.02em" }}>
-                    Full Platform Access
+                    Unlock All 180+ VIP Creators
                   </h2>
                   <p style={{ margin: 0, fontSize: "13px", color: "#a1a1aa", lineHeight: 1.5 }}>
-                    Redeem Stars for unrestricted VIP library access, high-speed downloads, and ad-free viewing.
+                    One pass unlocks every managed VIP creator, 6,600+ full-length drops, HD downloads, and ad-free viewing.
                   </p>
 
                   <div style={heroPerksGridStyle}>
@@ -267,7 +276,7 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
                         </span>
                       </div>
                       <div style={{ fontSize: "11.5px", color: "#71717a" }}>
-                        ~${pkg.price_usd} · {pkg.desc}
+                        ${pkg.price_usd} · {pkg.desc}
                       </div>
                     </button>
                   );
@@ -309,7 +318,7 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
                   </>
                 ) : (
                   <>
-                    <span>Add {formatStars(shortfall)} Stars to Unlock</span>
+                    <span>Continue to Payment · ${selectedPkg.price_usd}</span>
                     <ArrowRight size={15} />
                   </>
                 )}
@@ -317,7 +326,7 @@ export default function PaywallModal({ onClose, user, zIndex = 1000070, isActive
 
               <div style={securityFooterStyle}>
                 <ShieldCheck size={13} color="#71717a" />
-                <span>Top up via Telegram Stars or Crypto inside Stars Balance</span>
+                <span>1-Step unlock via Bank Transfer, Telegram Card/Apple Pay, or Crypto</span>
               </div>
             </>
           )}

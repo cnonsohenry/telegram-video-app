@@ -2,10 +2,18 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft, CheckCircle2, Copy, Loader2, ShieldCheck,
-  ExternalLink, History, AlertTriangle, Wallet, Bitcoin, ChevronRight
+  ExternalLink, History, AlertTriangle, Wallet, Bitcoin, ChevronRight,
+  Building2, CreditCard, Sparkles, RefreshCw
 } from "lucide-react";
 import { APP_CONFIG } from "../config";
-import { STAR_BUNDLES, MIN_STAR_DEPOSIT, formatStars, starsToUsd, recommendBundleForShortfall } from "../utils/stars";
+import {
+  STAR_BUNDLES,
+  MIN_STAR_DEPOSIT,
+  TELEGRAM_XTR_PER_USD,
+  formatStars,
+  starsToUsd,
+  recommendBundleForShortfall
+} from "../utils/stars";
 import { StarMark, StarAmount } from "./StarEmblems";
 import { tg } from "../utils/telegram";
 import { showToast, promptLogin, promptEmailVerification } from "../utils/toast";
@@ -21,6 +29,8 @@ export default function StarStoreModal({
   onSuccess,
   shortfall = 0,
   recommendedBundleId = null,
+  exactPack = null,
+  autoFulfill = null,
   initialTab = "buy",
   zIndex = 1000090,
   isActive = true,
@@ -45,6 +55,7 @@ export default function StarStoreModal({
   const [loadingWallet, setLoadingWallet] = useState(true);
 
   const recommended =
+    exactPack ||
     (recommendedBundleId && STAR_BUNDLES.find((b) => b.id === recommendedBundleId)) ||
     (shortfall > 0 ? recommendBundleForShortfall(shortfall) : null);
 
@@ -52,16 +63,34 @@ export default function StarStoreModal({
   const [paymentMode, setPaymentMode] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [tgInvoiceLoading, setTgInvoiceLoading] = useState(false);
+  const [tgWebOrder, setTgWebOrder] = useState(null);
   const [cryptoDetails, setCryptoDetails] = useState(null);
   const [copiedField, setCopiedField] = useState(null);
   const [pollingStatus, setPollingStatus] = useState("listening");
   const [countdown, setCountdown] = useState(1200);
   const [creditedAmount, setCreditedAmount] = useState(0);
+  const [autoFulfilledResult, setAutoFulfilledResult] = useState(null);
   const [error, setError] = useState("");
   const [cryptoMinUsd, setCryptoMinUsd] = useState(null);
+  const [coinLimits, setCoinLimits] = useState({});
+  const [tgStarsEnabled, setTgStarsEnabled] = useState(true);
+  const [xtrPerUsd, setXtrPerUsd] = useState(TELEGRAM_XTR_PER_USD);
+  const [bankConfig, setBankConfig] = useState(() => {
+    const cfg = APP_CONFIG.bankDetails || {};
+    return {
+      enabled: Boolean(cfg.accountNumber),
+      bank_name: cfg.bankName || "",
+      account_number: cfg.accountNumber || "",
+      account_name: cfg.accountName || "",
+      ngn_per_usd: 1200,
+      instructions: "Transfer the exact Naira amount and enter the sender name on your bank account for verification."
+    };
+  });
 
   const [senderName, setSenderName] = useState("");
   const [verifyingBank, setVerifyingBank] = useState(false);
+  const [pendingBankOrderId, setPendingBankOrderId] = useState(null);
+  const [bankPendingMsg, setBankPendingMsg] = useState("");
 
   const completedTopupRef = useRef(false);
   const latestBundleRef = useRef(selectedBundle);
@@ -128,22 +157,51 @@ export default function StarStoreModal({
       onClose();
       return;
     }
+    fetchWallet();
+    fetch(`${APP_CONFIG.apiUrl}/api/payments/methods`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d?.success) return;
+        if (d.bank_transfer) {
+          setBankConfig((prev) => ({
+            enabled: Boolean(d.bank_transfer.enabled && d.bank_transfer.account_number),
+            bank_name: d.bank_transfer.bank_name || prev.bank_name,
+            account_number: d.bank_transfer.account_number || prev.account_number,
+            account_name: d.bank_transfer.account_name || prev.account_name,
+            ngn_per_usd: Number(d.bank_transfer.ngn_per_usd || 1200),
+            instructions: d.bank_transfer.instructions || prev.instructions
+          }));
+        }
+        if (d.telegram_stars) {
+          setTgStarsEnabled(Boolean(d.telegram_stars.enabled));
+          if (d.telegram_stars.xtr_per_usd) setXtrPerUsd(Number(d.telegram_stars.xtr_per_usd));
+        }
+        if (d.crypto) {
+          if (d.crypto.ceil_usd) setCryptoMinUsd(Number(d.crypto.ceil_usd));
+          if (d.crypto.coins && typeof d.crypto.coins === "object") setCoinLimits(d.crypto.coins);
+        }
+      })
+      .catch(() => {
+        fetch(`${APP_CONFIG.apiUrl}/api/crypto/limits`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.ceil_usd) setCryptoMinUsd(Number(d.ceil_usd));
+            if (d?.coins && typeof d.coins === "object") setCoinLimits(d.coins);
+          })
+          .catch(() => {});
+      });
+  }, [fetchWallet, onClose]);
+
+  const ensureEmailVerifiedForPayment = useCallback(() => {
     try {
       const u = user || JSON.parse(localStorage.getItem("user") || "null");
       if (u && !u.email_verified && u.role !== "admin") {
         promptEmailVerification({ reason: "payment", email: u.email || "" });
-        onClose();
-        return;
+        return false;
       }
     } catch (_) {}
-    fetchWallet();
-    fetch(`${APP_CONFIG.apiUrl}/api/crypto/limits`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d?.ceil_usd) setCryptoMinUsd(Number(d.ceil_usd));
-      })
-      .catch(() => {});
-  }, [fetchWallet, onClose, user]);
+    return true;
+  }, [user]);
 
   useEffect(() => {
     if (!cryptoDetails || countdown <= 0 || pollingStatus === "success") return;
@@ -152,14 +210,19 @@ export default function StarStoreModal({
   }, [cryptoDetails, countdown, pollingStatus]);
 
   const completeTopupSuccess = useCallback(
-    async (addedStars = 0) => {
+    async (addedStars = 0, autoFulfilled = null) => {
       const latest = await fetchWallet();
       const updatedBal = latest ? Number(latest.stars_balance || 0) : starsBalance + addedStars;
       setCreditedAmount(addedStars || Number(selectedBundle?.stars || 0));
+      setAutoFulfilledResult(autoFulfilled || null);
       setPollingStatus("success");
       window.dispatchEvent(new CustomEvent("refreshUser"));
-      showToast(`Added ${formatStars(addedStars || selectedBundle?.stars || 0)} Stars to your wallet.`, "success");
-      if (onSuccess) onSuccess(updatedBal);
+      if (autoFulfilled?.fulfilled) {
+        showToast(`${autoFulfilled.label} unlocked!`, "success");
+      } else {
+        showToast(`Added ${formatStars(addedStars || selectedBundle?.stars || 0)} Stars to your wallet.`, "success");
+      }
+      if (onSuccess) onSuccess(updatedBal, autoFulfilled || null);
     },
     [fetchWallet, onSuccess, selectedBundle, starsBalance]
   );
@@ -173,7 +236,7 @@ export default function StarStoreModal({
         if (data.success) {
           const st = String(data.status || "").toUpperCase();
           if (st === "APPROVED" || st === "FINISHED" || st === "CONFIRMED") {
-            await completeTopupSuccess(Number(selectedBundle?.stars || 0));
+            await completeTopupSuccess(Number(selectedBundle?.stars || 0), data.auto_fulfilled || null);
           } else if (st === "WAITING" || st === "CONFIRMING" || st === "SENDING") {
             setPollingStatus("confirming");
           }
@@ -185,14 +248,39 @@ export default function StarStoreModal({
     return () => clearInterval(id);
   }, [cryptoDetails, pollingStatus, completeTopupSuccess, selectedBundle]);
 
+  // Poll live order status for Telegram Stars web invoice OR pending Bank Transfer
+  useEffect(() => {
+    const activeOrderId = tgWebOrder?.order_id || pendingBankOrderId;
+    if (!activeOrderId || pollingStatus === "success") return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const pollOrder = async () => {
+      try {
+        const res = await fetch(`${APP_CONFIG.apiUrl}/api/stars/order-status/${activeOrderId}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          const st = String(data.status || "").toUpperCase();
+          if (st === "APPROVED") {
+            await completeTopupSuccess(Number(data.stars_credited || selectedBundle?.stars || 0), data.auto_fulfilled || null);
+          }
+        }
+      } catch (_) {}
+    };
+    const id = setInterval(pollOrder, tgWebOrder ? 3000 : 6000);
+    return () => clearInterval(id);
+  }, [tgWebOrder, pendingBankOrderId, pollingStatus, completeTopupSuccess, selectedBundle]);
+
   const handleTelegramStarsPay = async () => {
-    if (!selectedBundle || !tg?.openInvoice) return;
+    if (!selectedBundle) return;
+    if (!ensureEmailVerifiedForPayment()) return;
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "star_pack",
       target_id: selectedBundle.id,
       value_num: selectedBundle.price_usd,
-      metadata: { payment_method: "telegram_stars", stars: selectedBundle.stars },
+      metadata: { payment_method: "telegram_stars", stars: selectedBundle.stars, is_mini_app: Boolean(tg?.openInvoice) },
     });
     setTgInvoiceLoading(true);
     setError("");
@@ -206,37 +294,66 @@ export default function StarStoreModal({
         },
         body: JSON.stringify({
           bundle_id: selectedBundle.id,
-          stars_amount: selectedBundle.stars
+          stars_amount: selectedBundle.stars,
+          amount_usd: selectedBundle.price_usd,
+          ...(autoFulfill ? { auto_fulfill: autoFulfill } : {})
         })
       });
       const data = await res.json();
       const invoiceUrl = data.invoice_url || data.invoice_link;
+      if (res.status === 403 && data.requires_email_verification) {
+        promptEmailVerification({ reason: "payment", email: data.email || user?.email || "" });
+        return;
+      }
       if (!res.ok || !invoiceUrl) {
         throw new Error(data.error || "Could not create Telegram Stars invoice");
       }
-      const prevBal = starsBalance;
-      tg.openInvoice(invoiceUrl, async (status) => {
-        if (status === "paid") {
-          setPollingStatus("confirming");
-          for (let i = 0; i < 10; i++) {
-            await new Promise((r) => setTimeout(r, 1200));
-            const latest = await fetchWallet();
-            if (latest && Number(latest.stars_balance || 0) > prevBal) {
-              await completeTopupSuccess(selectedBundle.stars);
-              return;
+
+      if (tg?.openInvoice) {
+        const prevBal = starsBalance;
+        tg.openInvoice(invoiceUrl, async (status) => {
+          if (status === "paid") {
+            setPollingStatus("confirming");
+            for (let i = 0; i < 10; i++) {
+              await new Promise((r) => setTimeout(r, 1200));
+              if (data.order_id) {
+                const stRes = await fetch(`${APP_CONFIG.apiUrl}/api/stars/order-status/${data.order_id}`, {
+                  headers: { Authorization: `Bearer ${token}` }
+                }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+                if (stRes?.status === "APPROVED") {
+                  await completeTopupSuccess(selectedBundle.stars, stRes.auto_fulfilled || null);
+                  return;
+                }
+              }
+              const latest = await fetchWallet();
+              if (latest && Number(latest.stars_balance || 0) > prevBal) {
+                await completeTopupSuccess(selectedBundle.stars);
+                return;
+              }
             }
+            await completeTopupSuccess(selectedBundle.stars);
+          } else if (status === "failed") {
+            trackEvent("checkout_error", {
+              event_category: "monetization",
+              target_type: "star_pack",
+              target_id: selectedBundle.id,
+              metadata: { payment_method: "telegram_stars", status },
+            });
+            setError("Telegram Stars checkout failed. Please try again.");
           }
-          await completeTopupSuccess(selectedBundle.stars);
-        } else if (status === "failed") {
-          trackEvent("checkout_error", {
-            event_category: "monetization",
-            target_type: "star_pack",
-            target_id: selectedBundle.id,
-            metadata: { payment_method: "telegram_stars", status },
-          });
-          setError("Telegram Stars checkout failed. Please try again.");
-        }
-      });
+        });
+      } else {
+        // Regular Web / Mobile Browser: open Telegram invoice directly & poll order settlement live!
+        setTgWebOrder({
+          order_id: data.order_id,
+          invoice_url: invoiceUrl,
+          xtr_amount: Number(data.xtr_amount || Math.round(selectedBundle.price_usd * xtrPerUsd)),
+          stars: selectedBundle.stars
+        });
+        try {
+          window.open(invoiceUrl, "_blank", "noopener,noreferrer");
+        } catch (_) {}
+      }
     } catch (err) {
       trackEvent("checkout_error", {
         event_category: "monetization",
@@ -252,6 +369,19 @@ export default function StarStoreModal({
 
   const handleSelectCoin = async (coinId) => {
     if (!selectedBundle) return;
+    if (!ensureEmailVerifiedForPayment()) return;
+    const coinMin = Number(coinLimits?.[coinId]?.ceil_usd || 0);
+    if (coinMin > 0 && Number(selectedBundle.price_usd) < coinMin) {
+      const lowerAlt = APP_CONFIG.cryptoOptions.find(
+        (c) => c.id !== coinId && Number(coinLimits?.[c.id]?.ceil_usd || 999) <= Number(selectedBundle.price_usd)
+      );
+      setError(
+        lowerAlt
+          ? `${String(coinId).toUpperCase()} requires ~$${coinMin}+ USD. Pick ${lowerAlt.label} instead (lower minimum & fee), or use Telegram / Bank Transfer.`
+          : `${String(coinId).toUpperCase()} requires ~$${coinMin}+ USD. Pick a larger bundle or use Telegram / Bank Transfer.`
+      );
+      return;
+    }
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "star_pack",
@@ -276,10 +406,15 @@ export default function StarStoreModal({
           bundle_id: selectedBundle.id,
           stars_amount: selectedBundle.stars,
           amount_usd: selectedBundle.price_usd,
-          crypto_currency: coinId
+          crypto_currency: coinId,
+          ...(autoFulfill ? { auto_fulfill: autoFulfill } : {})
         })
       });
       const data = await res.json();
+      if (res.status === 403 && data.requires_email_verification) {
+        promptEmailVerification({ reason: "payment", email: data.email || user?.email || "" });
+        return;
+      }
       if (res.ok && data.success) {
         setCryptoDetails(data);
       } else {
@@ -304,18 +439,30 @@ export default function StarStoreModal({
     }
   };
 
+  const getBundleNgnAmount = useCallback(
+    (bundle) => {
+      if (!bundle) return 0;
+      if (bundle.price_ngn) return Math.round(Number(bundle.price_ngn));
+      return Math.round(Number(bundle.price_usd || 0) * Number(bankConfig.ngn_per_usd || 1200));
+    },
+    [bankConfig.ngn_per_usd]
+  );
+
   const handleBankVerify = async (e) => {
     e.preventDefault();
     if (!selectedBundle || !senderName.trim()) return;
+    if (!ensureEmailVerifiedForPayment()) return;
+    const ngnAmount = getBundleNgnAmount(selectedBundle);
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "star_pack",
       target_id: selectedBundle.id,
       value_num: selectedBundle.price_usd,
-      metadata: { payment_method: "bank_transfer", stars: selectedBundle.stars },
+      metadata: { payment_method: "bank_transfer", stars: selectedBundle.stars, ngn_amount: ngnAmount },
     });
     setVerifyingBank(true);
     setError("");
+    setBankPendingMsg("");
     try {
       const token = localStorage.getItem("token");
       const res = await fetch(`${APP_CONFIG.apiUrl}/api/verify-payment`, {
@@ -326,17 +473,23 @@ export default function StarStoreModal({
         },
         body: JSON.stringify({
           sender_name: senderName.trim(),
-          amount: selectedBundle.price_ngn,
+          amount: ngnAmount,
           payment_type: "star_topup",
           bundle_id: selectedBundle.id,
-          stars_amount: selectedBundle.stars
+          stars_amount: selectedBundle.stars,
+          ...(autoFulfill ? { auto_fulfill: autoFulfill } : {})
         })
       });
       const data = await res.json();
+      if (res.status === 403 && data.requires_email_verification) {
+        promptEmailVerification({ reason: "payment", email: data.email || user?.email || "" });
+        return;
+      }
       if (data.success) {
-        await completeTopupSuccess(selectedBundle.stars);
+        await completeTopupSuccess(selectedBundle.stars, data.auto_fulfilled || null);
       } else {
-        setError(data.message || "Transfer not matched yet. Retry shortly after sending.");
+        if (data.order_id) setPendingBankOrderId(data.order_id);
+        setBankPendingMsg(data.message || "Transfer logged! Waiting for your bank alert — we'll auto-unlock once confirmed.");
       }
     } catch (_) {
       setError("Could not reach transfer verification service.");
@@ -354,6 +507,7 @@ export default function StarStoreModal({
 
   const handleBack = () => {
     if (pollingStatus === "success") return handleSafeClose();
+    if (tgWebOrder) return setTgWebOrder(null);
     if (cryptoDetails) return setCryptoDetails(null);
     if (paymentMode) return setPaymentMode(null);
     if (selectedBundle) return setSelectedBundle(null);
@@ -361,7 +515,7 @@ export default function StarStoreModal({
   };
 
   const panelRef = useRef(null);
-  const willCloseOnBack = Boolean(pollingStatus === "success" || (!cryptoDetails && !paymentMode && !selectedBundle));
+  const willCloseOnBack = Boolean(pollingStatus === "success" || (!tgWebOrder && !cryptoDetails && !paymentMode && !selectedBundle));
   useSwipeBack({
     ref: panelRef,
     enabled: !isDesktop && Boolean(isActive) && !isExiting,
@@ -376,8 +530,8 @@ export default function StarStoreModal({
   const qrData = cryptoDetails
     ? getQrData(cryptoDetails.pay_currency, cryptoDetails.pay_address, cryptoDetails.pay_amount)
     : "";
-  const hasBankConfigured = Boolean(APP_CONFIG.bankDetails?.accountNumber);
-  const canTelegramStars = Boolean(tg?.openInvoice);
+  const hasBankConfigured = Boolean(bankConfig.enabled && bankConfig.account_number);
+  const canTelegramStars = Boolean(tgStarsEnabled || tg?.openInvoice);
 
   return createPortal(
     <div
@@ -432,11 +586,32 @@ export default function StarStoreModal({
             </div>
           </div>
 
-          {shortfall > 0 && pollingStatus !== "success" && (
+          {autoFulfill?.label && pollingStatus !== "success" && (
+            <div style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "10px 13px",
+              borderRadius: "12px",
+              background: "rgba(16, 185, 129, 0.08)",
+              border: "1px solid rgba(52, 211, 153, 0.24)",
+              fontSize: "12.5px",
+              color: "#d1fae5",
+              lineHeight: 1.45,
+              marginBottom: "12px"
+            }}>
+              <Sparkles size={15} color="#34d399" style={{ flexShrink: 0 }} />
+              <span>
+                <strong>1-Step Checkout:</strong> Auto-unlocks <strong>{autoFulfill.label}</strong> immediately on confirmation. Any extra Stars stay in your wallet.
+              </span>
+            </div>
+          )}
+
+          {shortfall > 0 && !autoFulfill?.label && pollingStatus !== "success" && (
             <div style={shortfallBannerStyle}>
               <AlertTriangle size={15} color="#d1d5db" style={{ flexShrink: 0 }} />
               <span>
-                Add <strong style={{ color: "#f4f4f5" }}>{formatStars(shortfall)} Stars</strong> to complete your transaction · Minimum deposit is {formatStars(MIN_STAR_DEPOSIT)} Stars ({starsToUsd(MIN_STAR_DEPOSIT)}).
+                Add <strong style={{ color: "#f4f4f5" }}>{formatStars(shortfall)} Stars</strong> to complete your transaction · Starter pack from {formatStars(MIN_STAR_DEPOSIT)} Stars ({starsToUsd(MIN_STAR_DEPOSIT)}).
               </span>
             </div>
           )}
@@ -470,16 +645,20 @@ export default function StarStoreModal({
                 <CheckCircle2 size={32} color="#10b981" strokeWidth={2.1} />
               </div>
               <h3 style={{ margin: "0 0 6px", fontSize: "19px", fontWeight: "800", color: "#f4f4f5", letterSpacing: "-0.02em" }}>
-                +{formatStars(creditedAmount)} Stars Credited
+                {autoFulfilledResult?.fulfilled
+                  ? `${autoFulfilledResult.label} Unlocked!`
+                  : `+${formatStars(creditedAmount)} Stars Credited`}
               </h3>
               <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa", lineHeight: 1.55 }}>
-                Updated balance:{" "}
+                {autoFulfilledResult?.fulfilled
+                  ? `Payment confirmed and activated automatically. Remaining wallet balance: `
+                  : `Updated balance: `}
                 <strong style={{ color: "#f4f4f5", fontVariantNumeric: "tabular-nums" }}>
                   {formatStars(starsBalance)} Stars
                 </strong>
               </p>
               <button type="button" onClick={handleSafeClose} style={primaryActionBtnStyle}>
-                Done
+                {autoFulfilledResult?.fulfilled ? "Start Watching" : "Done"}
               </button>
             </div>
           ) : activeTab === "history" && !selectedBundle ? (
@@ -596,6 +775,49 @@ export default function StarStoreModal({
                 </div>
               </div>
             </div>
+          ) : tgWebOrder ? (
+            <div style={surfaceCardStyle}>
+              <div style={invoiceHeaderStyle}>
+                <div>
+                  <div style={microLabelStyle}>TELEGRAM CARD / APPLE PAY / GOOGLE PAY</div>
+                  <div style={{ fontSize: "16px", fontWeight: "800", color: "#f4f4f5", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <StarAmount amount={tgWebOrder.stars} size={15} />
+                    <span style={{ color: "#71717a", fontWeight: "500" }}>·</span>
+                    <span>{formatStars(tgWebOrder.xtr_amount)} TG Stars (~${selectedBundle?.price_usd})</span>
+                  </div>
+                </div>
+              </div>
+
+              <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "#a1a1aa", lineHeight: 1.55 }}>
+                Complete payment in Telegram using <strong style={{ color: "#e4e4e7" }}>Card, Apple Pay, or Google Pay</strong>. This screen updates and unlocks automatically the second payment completes.
+              </p>
+
+              <a
+                href={tgWebOrder.invoice_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ ...primaryActionBtnStyle, textDecoration: "none", marginBottom: "10px" }}
+              >
+                <ExternalLink size={15} />
+                <span>Open Payment in Telegram</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => copyToClipboard(tgWebOrder.invoice_url, "tg_inv")}
+                style={{ ...secondaryOutlineBtnStyle, width: "100%", marginBottom: "14px" }}
+              >
+                <Copy size={13} />
+                <span>{copiedField === "tg_inv" ? "Invoice Link Copied" : "Copy Telegram Payment Link"}</span>
+              </button>
+
+              <div style={radarStyle}>
+                <span style={radarDotStyle} />
+                <div style={{ fontSize: "12px", fontWeight: "600", color: "#d4d4d8" }}>
+                  Listening for Telegram payment confirmation...
+                </div>
+              </div>
+            </div>
           ) : selectedBundle ? (
             <div style={surfaceCardStyle}>
               <div style={selectedSummaryRowStyle}>
@@ -605,125 +827,173 @@ export default function StarStoreModal({
                     <StarAmount amount={selectedBundle.stars} size={17} suffix=" Stars" />
                   </div>
                 </div>
-                <div style={{ fontSize: "18px", fontWeight: "800", color: "#f4f4f5", fontVariantNumeric: "tabular-nums" }}>
-                  ${selectedBundle.price_usd}
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontSize: "18px", fontWeight: "800", color: "#f4f4f5", fontVariantNumeric: "tabular-nums" }}>
+                    ${selectedBundle.price_usd}
+                  </div>
+                  {hasBankConfigured && (
+                    <div style={{ fontSize: "11.5px", color: "#a1a1aa", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                      ₦{getBundleNgnAmount(selectedBundle).toLocaleString()}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {canTelegramStars && (
-                <button
-                  type="button"
-                  onClick={handleTelegramStarsPay}
-                  disabled={tgInvoiceLoading}
-                  style={primaryActionBtnStyle}
-                >
-                  {tgInvoiceLoading ? (
-                    <Loader2 size={16} className="spin" />
-                  ) : (
-                    <StarMark size={16} tone="mono" />
-                  )}
-                  <span>Pay Instant via Telegram Stars</span>
-                </button>
-              )}
-
-              <div style={{ ...subSectionHeadingStyle, marginTop: canTelegramStars ? "16px" : "2px" }}>
-                <Bitcoin size={14} color="#a1a1aa" />
-                <span>Crypto Settlement</span>
-              </div>
-
-              {cryptoMinUsd && selectedBundle.price_usd < cryptoMinUsd && (
-                <div
-                  style={{
-                    marginBottom: "12px",
-                    padding: "11px 13px",
-                    borderRadius: "12px",
-                    background: "rgba(251, 191, 36, 0.08)",
-                    border: "1px solid rgba(251, 191, 36, 0.25)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "8px",
-                    fontSize: "12px",
-                    color: "#fde68a",
-                    lineHeight: 1.45,
-                  }}
-                >
-                  <span>
-                    Crypto network minimum is currently ~<strong>${cryptoMinUsd} USD</strong>.{" "}
-                    {canTelegramStars
-                      ? "Use Telegram Stars above or switch to the 2,000 Stars ($20) bundle."
-                      : "Switch to the 2,000 Stars ($20) bundle to pay with crypto."}
-                  </span>
-                  {STAR_BUNDLES[1] && (
+              {/* RAIL 1: Nigerian Bank Transfer (Highest conversion for local users when configured in Admin) */}
+              {hasBankConfigured && (
+                <div style={{ marginBottom: "14px" }}>
+                  <div style={{ ...subSectionHeadingStyle, marginTop: "2px" }}>
+                    <Building2 size={14} color="#34d399" />
+                    <span>Bank Transfer (Nigeria · ₦{getBundleNgnAmount(selectedBundle).toLocaleString()})</span>
+                  </div>
+                  {paymentMode !== "bank" ? (
                     <button
                       type="button"
                       onClick={() => {
                         setError("");
-                        setSelectedBundle(STAR_BUNDLES[1]);
+                        setBankPendingMsg("");
+                        setPaymentMode("bank");
                       }}
                       style={{
-                        alignSelf: "flex-start",
-                        padding: "5px 12px",
-                        borderRadius: "9999px",
-                        border: "1px solid rgba(251, 191, 36, 0.4)",
-                        background: "rgba(251, 191, 36, 0.14)",
-                        color: "#fef3c7",
-                        fontSize: "11.5px",
-                        fontWeight: "700",
-                        cursor: "pointer",
+                        ...primaryActionBtnStyle,
+                        backgroundColor: "#e4e4e7",
+                        color: "#09090b"
                       }}
                     >
-                      Switch to 2,000 Stars ($20)
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div style={coinGridStyle}>
-                {APP_CONFIG.cryptoOptions.map((coin) => (
-                  <button
-                    key={coin.id}
-                    type="button"
-                    disabled={generating}
-                    onClick={() => handleSelectCoin(coin.id)}
-                    style={{
-                      ...coinBtnStyle,
-                      gridColumn: coin.span === 2 ? "span 2" : "span 1"
-                    }}
-                  >
-                    <span style={{ fontSize: "12.5px", fontWeight: "600", color: "#f4f4f5" }}>{coin.label}</span>
-                    <span style={coinBadgeStyle}>{coin.badge}</span>
-                  </button>
-                ))}
-              </div>
-
-              {hasBankConfigured && (
-                <div style={{ marginTop: "14px" }}>
-                  {paymentMode !== "bank" ? (
-                    <button type="button" onClick={() => setPaymentMode("bank")} style={secondaryOutlineBtnStyle}>
-                      Bank Transfer (₦{selectedBundle.price_ngn.toLocaleString()})
+                      <Building2 size={15} />
+                      <span>Pay ₦{getBundleNgnAmount(selectedBundle).toLocaleString()} via Bank Transfer</span>
                     </button>
                   ) : (
                     <form onSubmit={handleBankVerify} style={bankFormStyle}>
-                      <div style={{ fontSize: "12px", color: "#d4d4d8", lineHeight: 1.5 }}>
-                        Transfer <strong>₦{selectedBundle.price_ngn.toLocaleString()}</strong> to{" "}
-                        <strong>{APP_CONFIG.bankDetails.bankName}</strong> ·{" "}
-                        <strong>{APP_CONFIG.bankDetails.accountNumber}</strong> ({APP_CONFIG.bankDetails.accountName})
+                      <div style={detailBoxStyle}>
+                        <div style={detailRowStyle}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={detailLabelStyle}>BANK &amp; ACCOUNT NUMBER</div>
+                            <div style={{ fontSize: "15px", fontWeight: "800", color: "#f4f4f5", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                              {bankConfig.account_number}
+                            </div>
+                            <div style={{ fontSize: "12px", color: "#a1a1aa", marginTop: "2px" }}>
+                              {bankConfig.bank_name} · {bankConfig.account_name}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(bankConfig.account_number, "bank_acct")}
+                            style={copyBtnStyle}
+                          >
+                            <Copy size={13} /> {copiedField === "bank_acct" ? "Copied" : "Copy"}
+                          </button>
+                        </div>
+                        <div style={{ ...detailRowStyle, paddingTop: "10px", marginTop: "10px" }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={detailLabelStyle}>EXACT NAIRA AMOUNT</div>
+                            <div style={{ fontSize: "15px", fontWeight: "800", color: "#34d399", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                              ₦{getBundleNgnAmount(selectedBundle).toLocaleString()}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(String(getBundleNgnAmount(selectedBundle)), "bank_amt")}
+                            style={copyBtnStyle}
+                          >
+                            <Copy size={13} /> {copiedField === "bank_amt" ? "Copied" : "Copy"}
+                          </button>
+                        </div>
                       </div>
                       <input
                         type="text"
-                        placeholder="Sender Name on Transfer"
+                        placeholder="Sender Name on your bank account (e.g. Chinedu Okafor)"
                         value={senderName}
                         onChange={(e) => setSenderName(e.target.value)}
                         style={bankInputStyle}
                         required
                       />
+                      {bankPendingMsg && (
+                        <div style={{
+                          padding: "10px 12px",
+                          borderRadius: "10px",
+                          background: "rgba(251, 191, 36, 0.08)",
+                          border: "1px solid rgba(251, 191, 36, 0.25)",
+                          fontSize: "12px",
+                          color: "#fde68a",
+                          lineHeight: 1.45,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px"
+                        }}>
+                          <RefreshCw size={13} className="spin" style={{ flexShrink: 0 }} />
+                          <span>{bankPendingMsg}</span>
+                        </div>
+                      )}
                       <button type="submit" disabled={verifyingBank} style={primaryActionBtnStyle}>
-                        {verifyingBank ? "Verifying..." : "Verify Bank Transfer"}
+                        {verifyingBank ? (
+                          <Loader2 size={15} className="spin" />
+                        ) : (
+                          <CheckCircle2 size={15} />
+                        )}
+                        <span>{verifyingBank ? "Checking Bank Alert..." : (pendingBankOrderId ? "Re-Check Transfer Now" : "I've Sent the Transfer — Verify")}</span>
                       </button>
                     </form>
                   )}
                 </div>
               )}
+
+              {/* RAIL 2: Card / Apple Pay / Google Pay via Telegram Stars (Enabled for ALL Web & Mini App users!) */}
+              {canTelegramStars && (
+                <div style={{ marginBottom: "14px" }}>
+                  <div style={{ ...subSectionHeadingStyle, marginTop: hasBankConfigured ? "6px" : "2px" }}>
+                    <CreditCard size={14} color="#78b2e0" />
+                    <span>Card / Apple Pay / Google Pay (via Telegram)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTelegramStarsPay}
+                    disabled={tgInvoiceLoading}
+                    style={hasBankConfigured ? secondaryOutlineBtnStyle : primaryActionBtnStyle}
+                  >
+                    {tgInvoiceLoading ? (
+                      <Loader2 size={16} className="spin" />
+                    ) : (
+                      <StarMark size={15} tone={hasBankConfigured ? "gold" : "mono"} />
+                    )}
+                    <span>
+                      Pay via Telegram ({formatStars(Math.max(10, Math.round(selectedBundle.price_usd * xtrPerUsd)))} TG Stars)
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* RAIL 3: Crypto Settlement (Low-min BSC / TON / LTC first, live per-coin minimums) */}
+              <div style={{ ...subSectionHeadingStyle, marginTop: (canTelegramStars || hasBankConfigured) ? "10px" : "2px" }}>
+                <Bitcoin size={14} color="#a1a1aa" />
+                <span>Crypto Settlement (Instant On-Chain)</span>
+              </div>
+
+              <div style={coinGridStyle}>
+                {APP_CONFIG.cryptoOptions.map((coin) => {
+                  const coinMin = Number(coinLimits?.[coin.id]?.ceil_usd || (coin.id === "usdttrc20" ? (cryptoMinUsd || 18) : 0));
+                  const belowCoinMin = coinMin > 0 && Number(selectedBundle.price_usd) < coinMin;
+                  return (
+                    <button
+                      key={coin.id}
+                      type="button"
+                      disabled={generating}
+                      onClick={() => handleSelectCoin(coin.id)}
+                      style={{
+                        ...coinBtnStyle,
+                        gridColumn: coin.span === 2 ? "span 2" : "span 1",
+                        opacity: belowCoinMin ? 0.5 : 1,
+                      }}
+                      title={belowCoinMin ? `Minimum ~$${coinMin} USD on ${coin.label}` : `Pay with ${coin.label}`}
+                    >
+                      <span style={{ fontSize: "12.5px", fontWeight: "600", color: "#f4f4f5" }}>{coin.label}</span>
+                      <span style={coinBadgeStyle}>
+                        {belowCoinMin ? `Min $${coinMin}+` : coin.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
               {generating && (
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", marginTop: "14px", fontSize: "12px", color: "#a1a1aa" }}>
@@ -736,11 +1006,18 @@ export default function StarStoreModal({
               {STAR_BUNDLES.map((b) => {
                 const isRec = recommended?.id === b.id;
                 const tagText = isRec ? "Recommended" : b.tag;
+                const ngnDisplay = getBundleNgnAmount(b);
                 return (
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => setSelectedBundle(b)}
+                    onClick={() => {
+                      setError("");
+                      setBankPendingMsg("");
+                      setPendingBankOrderId(null);
+                      setPaymentMode(null);
+                      setSelectedBundle(b);
+                    }}
                     style={{
                       ...bundleRowCardStyle,
                       ...(isRec ? bundleRecStyle : {})
@@ -762,7 +1039,7 @@ export default function StarStoreModal({
                           )}
                         </div>
                         <div style={{ fontSize: "12px", color: "#71717a", marginTop: "2px" }}>
-                          Instant credit to wallet
+                          {hasBankConfigured ? `₦${ngnDisplay.toLocaleString()} · Bank, Telegram or Crypto` : "Telegram Card/Apple Pay or Crypto"}
                         </div>
                       </div>
                     </div>

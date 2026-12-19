@@ -2,13 +2,13 @@ import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   CheckCircle2, ShieldCheck, Loader2, ArrowLeft,
-  MessageCircle, Video, Plus, ArrowRight, Ban
+  MessageCircle, Video, Plus, ArrowRight, Ban, Crown
 } from "lucide-react";
 import TwitterVerifiedBadge from "./TwitterVerifiedBadge";
 import StarStoreModal from "./StarStoreModal";
 import { StarMark, StarAmount } from "./StarEmblems";
 import { APP_CONFIG } from "../config";
-import { formatStars, starsToUsd, recommendBundleForShortfall } from "../utils/stars";
+import { formatStars, starsToUsd, buildExactPackForStars, openPaywallModal } from "../utils/stars";
 import { promptLogin, promptEmailVerification, showToast } from "../utils/toast";
 import useModalHistory from "../hooks/useModalHistory";
 import useSmoothWheelScroll from "../hooks/useSmoothWheelScroll";
@@ -82,14 +82,6 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
       onClose();
       return;
     }
-    try {
-      const u = JSON.parse(localStorage.getItem("user") || "null");
-      if (u && !u.email_verified && u.role !== "admin") {
-        promptEmailVerification({ reason: "subscribe", email: u.email || "" });
-        onClose();
-        return;
-      }
-    } catch (_) {}
 
     fetch(`${APP_CONFIG.apiUrl}/api/stars/wallet`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -105,6 +97,13 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
   }, [onClose]);
 
   const handleConfirmSubscribe = async () => {
+    try {
+      const u = JSON.parse(localStorage.getItem("user") || "null");
+      if (u && !u.email_verified && u.role !== "admin") {
+        promptEmailVerification({ reason: "subscribe", email: u.email || "" });
+        return;
+      }
+    } catch (_) {}
     trackEvent("checkout_start", {
       event_category: "monetization",
       target_type: "creator_sub",
@@ -156,15 +155,25 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
   };
 
   if (showTopup) {
-    const rec = recommendBundleForShortfall(shortfall || starPrice);
+    const exact = buildExactPackForStars(shortfall || starPrice);
     return (
       <StarStoreModal
         onClose={() => setShowTopup(false)}
         shortfall={shortfall}
-        recommendedBundleId={rec.id}
-        onSuccess={(newBal) => {
+        exactPack={exact}
+        autoFulfill={{
+          type: "creator_sub",
+          creator_username: creator?.username,
+          label: `@${creator?.username} VIP`
+        }}
+        onSuccess={(newBal, autoFulfilled) => {
           setBalance(Number(newBal || 0));
           setShowTopup(false);
+          if (autoFulfilled?.fulfilled) {
+            setUnlocked(true);
+            window.dispatchEvent(new CustomEvent("refreshUser"));
+            if (onSubscribeSuccess) onSubscribeSuccess();
+          }
         }}
         zIndex={zIndex + 10}
       />
@@ -281,15 +290,47 @@ export default function CreatorSubscribeModal({ creator, onClose, onSubscribeSuc
                   </>
                 ) : (
                   <>
-                    <span>Add {formatStars(shortfall)} Stars to Unlock</span>
+                    <span>Continue to Payment · {starsToUsd(shortfall)}</span>
                     <ArrowRight size={15} />
                   </>
                 )}
               </button>
 
+              {Boolean(creator?.is_managed || cleanHandle === "naijaxxx") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSafeClose();
+                    setTimeout(() => openPaywallModal(), 80);
+                  }}
+                  style={{
+                    width: "100%",
+                    marginTop: "10px",
+                    padding: "12px 14px",
+                    borderRadius: "12px",
+                    background: "rgba(229, 193, 108, 0.08)",
+                    border: "1px solid rgba(229, 193, 108, 0.24)",
+                    color: "#f4f4f5",
+                    fontSize: "12.5px",
+                    fontWeight: "600",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    cursor: "pointer"
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", textAlign: "left" }}>
+                    <Crown size={14} color="#e5c16c" style={{ flexShrink: 0 }} />
+                    <span>Or unlock <strong>ALL 180+ VIP Creators</strong> + Ad-Free ($12/mo)</span>
+                  </span>
+                  <ArrowRight size={14} color="#e5c16c" style={{ flexShrink: 0 }} />
+                </button>
+              )}
+
               <div style={footerNoteStyle}>
                 <ShieldCheck size={13} color="#71717a" />
-                <span>30-day access · One-time charge, no auto-renewal</span>
+                <span>1-Step unlock · Bank Transfer, Telegram Card/Apple Pay, or Crypto</span>
               </div>
             </>
           )}

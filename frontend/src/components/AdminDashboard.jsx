@@ -213,6 +213,17 @@ export default function AdminDashboard({ user, onLogout }) {
   const [userTierFilter, setUserTierFilter] = useState("all");
   const [userRoleFilter, setUserRoleFilter] = useState("all");
   const [userAccountTypeFilter, setUserAccountTypeFilter] = useState("all");
+  const [bankSettings, setBankSettings] = useState({
+    enabled: false,
+    bank_name: "",
+    account_number: "",
+    account_name: "",
+    ngn_per_usd: 1200,
+    instructions: ""
+  });
+  const [bankSettingsOpen, setBankSettingsOpen] = useState(false);
+  const [savingBankSettings, setSavingBankSettings] = useState(false);
+  const [approvingTxId, setApprovingTxId] = useState(null);
   const [userbotsData, setUserbotsData] = useState({ userbots: [], stats: null, recent_activity: [] });
   const [userbotsLoading, setUserbotsLoading] = useState(false);
   const [creatorsList, setCreatorsList] = useState([]);
@@ -359,7 +370,16 @@ export default function AdminDashboard({ user, onLogout }) {
       } else if (activeTab === "transactions") {
         const currParam = txCurrencyFilter !== "all" ? `&currency=${txCurrencyFilter}` : "";
         const statParam = txStatusFilter !== "all" ? `&status=${txStatusFilter}` : "";
-        const res = await fetch(`${baseUrl}/api/admin/transactions?page=${currentPage}&limit=${ITEMS_PER_PAGE}${currParam}${statParam}`, { headers });
+        const [res, payCfgRes] = await Promise.all([
+          fetch(`${baseUrl}/api/admin/transactions?page=${currentPage}&limit=${ITEMS_PER_PAGE}${currParam}${statParam}`, { headers }),
+          fetch(`${baseUrl}/api/admin/payment-settings`, { headers }).catch(() => null),
+        ]);
+        if (payCfgRes && payCfgRes.ok) {
+          const payCfg = await payCfgRes.json();
+          if (payCfg?.bank_transfer) {
+            setBankSettings((prev) => ({ ...prev, ...payCfg.bank_transfer }));
+          }
+        }
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -4066,6 +4086,121 @@ export default function AdminDashboard({ user, onLogout }) {
                     />
                   </div>
 
+                  {/* Live Bank Transfer & Payment Rails Settings Card */}
+                  <div style={{
+                    marginBottom: "14px",
+                    padding: "12px 14px",
+                    borderRadius: "10px",
+                    background: CF.surface,
+                    border: `1px solid ${bankSettings.enabled && bankSettings.account_number ? "rgba(52, 211, 153, 0.28)" : CF.border}`,
+                  }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13px", fontWeight: "700", color: CF.text }}>
+                          Payment Rails &amp; NGN Bank Transfer
+                        </span>
+                        <CfStatusPill
+                          tone={bankSettings.enabled && bankSettings.account_number ? "success" : "warning"}
+                          label={bankSettings.enabled && bankSettings.account_number ? `Bank Active (${bankSettings.bank_name || "NGN"})` : "Bank Disabled"}
+                        />
+                        <CfStatusPill tone="success" label="Telegram Card/Apple Pay Live" />
+                        <CfStatusPill tone="success" label="Crypto Live (BSC/TON/LTC/TRC20)" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBankSettingsOpen((o) => !o)}
+                        style={cfStyles.btnSecondary}
+                      >
+                        <span>{bankSettingsOpen ? "Hide Bank Settings" : (bankSettings.account_number ? "Edit Bank Account" : "Configure Bank Transfer")}</span>
+                      </button>
+                    </div>
+
+                    {bankSettingsOpen && (
+                      <div style={{ marginTop: "12px", paddingTop: "12px", borderTop: `1px solid ${CF.border}`, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
+                        <div>
+                          <div style={{ fontSize: "11px", color: CF.textMuted, marginBottom: "4px", fontFamily: CF.mono }}>BANK NAME (e.g. OPay, Moniepoint, GTBank)</div>
+                          <input
+                            type="text"
+                            value={bankSettings.bank_name || ""}
+                            onChange={(e) => setBankSettings((s) => ({ ...s, bank_name: e.target.value }))}
+                            placeholder="OPay / Moniepoint / GTBank"
+                            style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", background: CF.bg, border: `1px solid ${CF.border}`, color: CF.text, fontSize: "12.5px", boxSizing: "border-box" }}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: "11px", color: CF.textMuted, marginBottom: "4px", fontFamily: CF.mono }}>ACCOUNT NUMBER</div>
+                          <input
+                            type="text"
+                            value={bankSettings.account_number || ""}
+                            onChange={(e) => setBankSettings((s) => ({ ...s, account_number: e.target.value }))}
+                            placeholder="10-digit account number"
+                            style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", background: CF.bg, border: `1px solid ${CF.border}`, color: CF.text, fontSize: "12.5px", fontFamily: CF.mono, boxSizing: "border-box" }}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: "11px", color: CF.textMuted, marginBottom: "4px", fontFamily: CF.mono }}>ACCOUNT NAME</div>
+                          <input
+                            type="text"
+                            value={bankSettings.account_name || ""}
+                            onChange={(e) => setBankSettings((s) => ({ ...s, account_name: e.target.value }))}
+                            placeholder="Account holder name"
+                            style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", background: CF.bg, border: `1px solid ${CF.border}`, color: CF.text, fontSize: "12.5px", boxSizing: "border-box" }}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: "11px", color: CF.textMuted, marginBottom: "4px", fontFamily: CF.mono }}>NGN PER $1 USD</div>
+                          <input
+                            type="number"
+                            value={bankSettings.ngn_per_usd || 1200}
+                            onChange={(e) => setBankSettings((s) => ({ ...s, ngn_per_usd: Number(e.target.value || 1200) }))}
+                            style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", background: CF.bg, border: `1px solid ${CF.border}`, color: CF.text, fontSize: "12.5px", fontFamily: CF.mono, boxSizing: "border-box" }}
+                          />
+                        </div>
+                        <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: CF.text, cursor: "pointer" }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(bankSettings.enabled)}
+                              onChange={(e) => setBankSettings((s) => ({ ...s, enabled: e.target.checked }))}
+                            />
+                            <span>Enable Bank Transfer rail live inside Checkout / Star Store</span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={savingBankSettings}
+                            onClick={async () => {
+                              setSavingBankSettings(true);
+                              try {
+                                const token = localStorage.getItem("token");
+                                const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/payment-settings`, {
+                                  method: "PUT",
+                                  headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                                  body: JSON.stringify(bankSettings)
+                                });
+                                const data = await res.json();
+                                if (!res.ok || !data.success) throw new Error(data.error || "Failed to save bank settings");
+                                setBankSettings(data.bank_transfer);
+                                showToast(
+                                  data.bank_transfer.enabled
+                                    ? "Bank Transfer rail is now LIVE in checkout!"
+                                    : "Payment settings saved (Bank Transfer disabled).",
+                                  "success"
+                                );
+                              } catch (err) {
+                                showToast(err.message || "Could not save bank settings", "error");
+                              } finally {
+                                setSavingBankSettings(false);
+                              }
+                            }}
+                            style={{ ...cfStyles.btnPrimary, opacity: savingBankSettings ? 0.65 : 1 }}
+                          >
+                            {savingBankSettings ? "Saving..." : "Save Bank Settings"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Currency & Status Filter */}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
@@ -4164,11 +4299,20 @@ export default function AdminDashboard({ user, onLogout }) {
                         <tbody>
                           {(txData.transactions || []).map(tx => {
                             const isNgn = Number(tx.amount) >= 1000;
+                            const isTgStars = String(tx.sender_name || "").toUpperCase() === "TELEGRAM_STARS";
                             const st = String(tx.status || "PENDING").toUpperCase();
-                            const canVerifyCrypto = !isNgn && (st === "PENDING" || st === "WAITING");
+                            const canVerifyCrypto = !isNgn && !isTgStars && (st === "PENDING" || st === "WAITING");
+                            const canApproveBank = isNgn && (st === "PENDING" || st === "WAITING");
                             return (
                               <tr key={tx.id} style={trStyle}>
-                                <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>{tx.username || tx.email || "Unknown User"}</td>
+                                <td style={{ ...tdStyle, fontWeight: "600", fontFamily: CF.mono, fontSize: "12px" }}>
+                                  <div>{tx.username || tx.email || "Unknown User"}</div>
+                                  {isNgn && tx.sender_name && (
+                                    <div style={{ fontSize: "11px", color: CF.textMuted, fontWeight: "400", marginTop: "2px" }}>
+                                      Sender: {tx.sender_name}
+                                    </div>
+                                  )}
+                                </td>
                                 <td style={{ ...tdStyle, fontWeight: "600", minWidth: "140px", fontFamily: CF.mono }}>
                                   {isNgn ? `₦${Number(tx.amount).toLocaleString()}` : `$${Number(tx.amount).toFixed(2)}`}
                                   {tx.crypto_currency && (
@@ -4179,7 +4323,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                 </td>
                                 <td style={tdStyle}>
                                   <span style={{ ...cfBadgeStyle("neutral"), fontFamily: CF.mono }}>
-                                    {isNgn ? "BANK TRANSFER" : `${(tx.crypto_currency || 'CRYPTO').toUpperCase()}`}
+                                    {isNgn ? "BANK TRANSFER" : isTgStars ? "TELEGRAM STARS" : `${(tx.crypto_currency || 'CRYPTO').toUpperCase()}`}
                                   </span>
                                   {tx.transaction_type && (
                                     <div style={{ fontSize: "10.5px", color: CF.textMuted, marginTop: "3px", fontFamily: CF.mono }}>
@@ -4199,7 +4343,65 @@ export default function AdminDashboard({ user, onLogout }) {
                                   {new Date(tx.created_at).toLocaleString()}
                                 </td>
                                 <td style={tdStyle}>
-                                  {canVerifyCrypto ? (
+                                  {canApproveBank ? (
+                                    <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap" }}>
+                                      <button
+                                        type="button"
+                                        disabled={approvingTxId === tx.id}
+                                        onClick={async () => {
+                                          setApprovingTxId(tx.id);
+                                          try {
+                                            const token = localStorage.getItem("token");
+                                            const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/transactions/${tx.id}/approve`, {
+                                              method: "POST",
+                                              headers: { Authorization: `Bearer ${token}` },
+                                            });
+                                            const data = await res.json();
+                                            if (!res.ok || !data.success) throw new Error(data.error || "Approval failed");
+                                            showToast(
+                                              data.auto_fulfilled?.fulfilled
+                                                ? `Approved TX #${tx.id} & auto-unlocked ${data.auto_fulfilled.label}!`
+                                                : `Approved TX #${tx.id} (+${data.stars_credited || 0} Stars credited)!`,
+                                              "success"
+                                            );
+                                            await fetchData();
+                                          } catch (err) {
+                                            showToast(err.message || "Approval failed", "error");
+                                          } finally {
+                                            setApprovingTxId(null);
+                                          }
+                                        }}
+                                        style={{ ...cfStyles.btnPrimary, padding: "4px 10px", fontSize: "11px" }}
+                                      >
+                                        {approvingTxId === tx.id ? "..." : "Approve"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={approvingTxId === tx.id}
+                                        onClick={async () => {
+                                          setApprovingTxId(tx.id);
+                                          try {
+                                            const token = localStorage.getItem("token");
+                                            const res = await fetch(`${APP_CONFIG.apiUrl}/api/admin/transactions/${tx.id}/reject`, {
+                                              method: "POST",
+                                              headers: { Authorization: `Bearer ${token}` },
+                                            });
+                                            const data = await res.json();
+                                            if (!res.ok || !data.success) throw new Error(data.error || "Reject failed");
+                                            showToast(`Marked TX #${tx.id} as Failed.`, "info");
+                                            await fetchData();
+                                          } catch (err) {
+                                            showToast(err.message || "Reject failed", "error");
+                                          } finally {
+                                            setApprovingTxId(null);
+                                          }
+                                        }}
+                                        style={{ ...cfStyles.btnSecondary, padding: "4px 8px", fontSize: "11px" }}
+                                      >
+                                        Reject
+                                      </button>
+                                    </div>
+                                  ) : canVerifyCrypto ? (
                                     <button
                                       type="button"
                                       disabled={verifyingTxId === tx.id}

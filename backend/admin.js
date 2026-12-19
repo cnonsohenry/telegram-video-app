@@ -12,7 +12,8 @@ import { purgeAvatarCache } from "./avatarCache.js";
 import { getAdminDownloadsData } from "./downloadTracker.js";
 import { getBehaviorExportRows } from "./behaviorAnalytics.js";
 import { fetchEngagementAnalytics, fetchEngagementExportRows, ENGAGEMENT_SPECS } from "./adminEngagement.js";
-import { STARS_PER_USD } from "./stars.js";
+import { STARS_PER_USD, creditUserStars, applyAutoFulfillAfterTopup } from "./stars.js";
+import { getBankTransferSettings, saveBankTransferSettings } from "./paymentSettings.js";
 import axios from "axios";
 import {
   buildDelimitedExport,
@@ -1019,6 +1020,171 @@ router.post("/transactions/:id/verify", authenticateToken, isAdmin, async (req, 
   } catch (err) {
     console.error("[ADMIN TX VERIFY ERROR]", err);
     return res.status(500).json({ error: err.message || "Failed to verify transaction" });
+  }
+});
+
+// 🟢 4d. ADMIN PAYMENT SETTINGS (LIVE BANK TRANSFER CONFIG — NO REDEPLOY REQUIRED)
+router.get("/payment-settings", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const bank = await getBankTransferSettings(pool, { bypassCache: true });
+    return res.json({
+      success: true,
+      bank_transfer: bank,
+      telegram_stars_enabled: Boolean(process.env.BOT_TOKEN),
+      crypto_enabled: Boolean(process.env.NOWPAYMENTS_API_KEY),
+    });
+  } catch (err) {
+    console.error("[ADMIN PAYMENT SETTINGS GET ERROR]", err);
+    return res.status(500).json({ error: "Failed to load payment settings" });
+  }
+});
+
+router.put("/payment-settings", authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const updated = await saveBankTransferSettings(pool, req.body || {});
+    return res.json({ success: true, bank_transfer: updated });
+  } catch (err) {
+    console.error("[ADMIN PAYMENT SETTINGS SAVE ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to save payment settings" });
+  }
+});
+
+// 🟢 4e. ADMIN 1-CLICK APPROVE / REJECT FOR PENDING BANK TRANSFERS (WITH AUTO-UNLOCK)
+router.post("/transactions/:id/approve", authenticateToken, isAdmin, async (req, res) => {
+  const txId = parseInt(req.params.id, 10);
+  if (!Number.isFinite(txId) || txId <= 0) {
+    return res.status(400).json({ error: "Invalid transaction ID" });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const txRes = await client.query(
+      `SELECT id, app_user_id, sender_name, expected_amount, status, transaction_type, creator_id, metadata
+       FROM transactions WHERE id = $1 FOR UPDATE`,
+      [txId]
+    );
+    if (txRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Transaction not found" });
+    }
+    const tx = txRes.rows[0];
+    if (tx.status === "APPROVED") {
+      await client.query("COMMIT");
+      return res.json({ success: true, already_approved: true, transaction_id: txId });
+    }
+
+    const meta = tx.metadata && typeof tx.metadata === "object" ? { ...tx.metadata } : {};
+    const txType = tx.transaction_type || "star_topup";
+    let starsCredited = 0;
+    let newBalance = null;
+    let autoFulfilled = null;
+
+    if (txType === "star_topup") {
+      const bankCfg = await getBankTransferSettings(pool).catch(() => ({ ngn_per_usd: 1200 }));
+      const ngnRate = Math.max(500, Number(bankCfg?.ngn_per_usd || 1200));
+      const amt = Number(tx.expected_amount || 0);
+      starsCredited = Math.round(
+        Number(meta.stars || (amt >= 1000 ? Math.round((amt / ngnRate) * STARS_PER_USD) : Math.round(amt * STARS_PER_USD)))
+      );
+      if (starsCredited > 0) {
+        const credit = await creditUserStars(client, {
+          userId: tx.app_user_id,
+          stars: starsCredited,
+          txType: "topup_bank",
+          title: `Purchased ${starsCredited.toLocaleString()} Stars (Bank Transfer)`,
+          referenceId: String(txId),
+          usdEquivalent: Number((starsCredited / STARS_PER_USD).toFixed(2)),
+          metadata: { ngn_amount: amt, approved_by_admin: req.user.id, bundle_id: meta.bundle_id || null }
+        });
+        newBalance = credit.balance_after;
+        if (meta.auto_fulfill) {
+          autoFulfilled = await applyAutoFulfillAfterTopup(client, {
+            userId: tx.app_user_id,
+            autoFulfill: meta.auto_fulfill,
+            txId
+          });
+          if (autoFulfilled?.balance_after != null) newBalance = autoFulfilled.balance_after;
+        }
+      }
+    } else {
+      await client.query(`UPDATE app_users SET is_premium = TRUE WHERE id = $1`, [tx.app_user_id]);
+      const mainCreator = await client.query(
+        "SELECT id FROM app_users WHERE id = 458 OR LOWER(username) = 'naijaxxx' LIMIT 1"
+      );
+      if (mainCreator.rows.length > 0) {
+        await client.query(
+          `INSERT INTO creator_subscriptions (subscriber_id, creator_id, amount_paid, stars_paid, status, expires_at)
+           VALUES ($1, $2, $3, 0, 'active', NOW() + INTERVAL '30 days')
+           ON CONFLICT (subscriber_id, creator_id) DO UPDATE
+           SET status = 'active', amount_paid = $3, expires_at = GREATEST(COALESCE(creator_subscriptions.expires_at, NOW()), NOW()) + INTERVAL '30 days'`,
+          [tx.app_user_id, mainCreator.rows[0].id, Number(tx.expected_amount || 0)]
+        );
+      }
+    }
+
+    meta.approved_by_admin_id = req.user.id;
+    meta.approved_at = new Date().toISOString();
+    if (autoFulfilled) meta.auto_fulfilled = autoFulfilled;
+
+    await client.query(
+      `UPDATE transactions SET status = 'APPROVED', metadata = $1::jsonb WHERE id = $2`,
+      [JSON.stringify(meta), txId]
+    );
+    await client.query("COMMIT");
+
+    createNotification(pool, {
+      userId: tx.app_user_id,
+      type: "star_topup",
+      title: autoFulfilled?.fulfilled
+        ? `Unlocked: ${autoFulfilled.label} ✅`
+        : starsCredited > 0
+          ? `+${starsCredited.toLocaleString()} Stars added ⭐`
+          : "VIP Access Activated ✅",
+      body: autoFulfilled?.fulfilled
+        ? `Your bank transfer was confirmed and ${autoFulfilled.label} is now active.`
+        : starsCredited > 0
+          ? `Your bank transfer was confirmed. Balance: ${(newBalance || 0).toLocaleString()} ⭐.`
+          : "Your bank transfer was confirmed and VIP access is now active.",
+      entityId: String(txId)
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      transaction_id: txId,
+      stars_credited: starsCredited,
+      stars_balance: newBalance,
+      auto_fulfilled: autoFulfilled
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[ADMIN TX APPROVE ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to approve transaction" });
+  } finally {
+    client.release();
+  }
+});
+
+router.post("/transactions/:id/reject", authenticateToken, isAdmin, async (req, res) => {
+  const txId = parseInt(req.params.id, 10);
+  if (!Number.isFinite(txId) || txId <= 0) {
+    return res.status(400).json({ error: "Invalid transaction ID" });
+  }
+  try {
+    const r = await pool.query(
+      `UPDATE transactions
+       SET status = 'FAILED',
+           metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb
+       WHERE id = $2 AND status IN ('PENDING', 'WAITING')
+       RETURNING id`,
+      [JSON.stringify({ rejected_by_admin_id: req.user.id, rejected_at: new Date().toISOString(), error: "Rejected by admin (transfer not received)" }), txId]
+    );
+    if (r.rowCount === 0) {
+      return res.status(404).json({ error: "Pending transaction not found" });
+    }
+    return res.json({ success: true, transaction_id: txId, status: "FAILED" });
+  } catch (err) {
+    console.error("[ADMIN TX REJECT ERROR]", err);
+    return res.status(500).json({ error: err.message || "Failed to reject transaction" });
   }
 });
 

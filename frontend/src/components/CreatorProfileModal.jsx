@@ -1393,10 +1393,13 @@ export default function CreatorProfileModal({
   const isOfficialFreeBrand = cleanUname === "naijahomemade";
   const price = isOfficialFreeBrand ? 0 : Number(creatorData?.subscription_price || 0);
   const isMonetizedCreator = Boolean(creatorData?.is_creator) || price > 0;
-  const hasUniversalAccess = currentUser?.role === "admin" || isOfficialFreeBrand;
-  const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
   const isManagedCreator = Boolean(creatorData?.is_managed);
-  const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || !isMonetizedCreator));
+  const hasUniversalAccess =
+    currentUser?.role === "admin" ||
+    isOfficialFreeBrand ||
+    Boolean(currentUser?.is_premium && (cleanUname === "naijaxxx" || isManagedCreator));
+  const hasAccess = price <= 0 || isSubscribed || isOwner || hasUniversalAccess;
+  const canContactUser = Boolean(creatorData && !isOwner && (isSubscribed || hasUniversalAccess || !isMonetizedCreator));
   const showMessageInActionRow = Boolean(creatorData && !isOwner && (canContactUser || isManagedCreator));
   const showBioSubscriptionButton = Boolean(isManagedCreator && !isOwner && price > 0);
 

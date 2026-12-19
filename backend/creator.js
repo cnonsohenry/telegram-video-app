@@ -493,6 +493,7 @@ const mapCreatorVideoRow = (v, { creatorId = null, creatorDisplayName, creatorUs
     avatar_url: avatarUrl,
     subscription_price: subPrice,
     is_verified: isVerified,
+    is_managed: Boolean(meta?.creatorIsManaged || v.is_managed),
     is_premium: isPremiumVideo,
     category: v.category,
     caption: v.caption,
@@ -3408,7 +3409,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
         const displayName = tgUser.full_name || tgUser.username || username;
 
         try {
-          const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const starPrices = [500, 700, 800, 1000];
           const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
           const insertRes = await pool.query(
             `INSERT INTO app_users (
@@ -3427,7 +3428,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
           );
           creator = insertRes.rows[0];
         } catch (uErr) {
-          const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+          const starPrices = [500, 700, 800, 1000];
           const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
           creator = {
             id: tgUser.user_id,
@@ -3466,7 +3467,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
           const safeUname = uCheck.rows.length > 0 ? `${cleanUname}_${String(rawId).slice(-4)}` : cleanUname;
 
           try {
-            const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+            const starPrices = [500, 700, 800, 1000];
           const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
             const insertRes = await pool.query(
               `INSERT INTO app_users (
@@ -3485,7 +3486,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
             );
             creator = insertRes.rows[0];
           } catch (vErr) {
-            const starPrices = [1000, 1500, 2000, 2500, 3000, 3500];
+            const starPrices = [500, 700, 800, 1000];
           const randPrice = starPrices[Math.floor(Math.random() * starPrices.length)];
             creator = {
               id: row.uploader_id || 0,
@@ -3695,7 +3696,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
         isSubscribed = true;
       } else if (req.user.role === "admin") {
         isSubscribed = true;
-      } else if (req.user.is_premium && isOfficialCreator) {
+      } else if (req.user.is_premium && (isOfficialCreator || Boolean(creator.is_managed))) {
         isSubscribed = true;
       }
     }
@@ -3717,6 +3718,7 @@ router.get("/:username", optionalAuth, async (req, res) => {
       creatorAvatarUrl,
       creatorSubPrice,
       creatorIsVerified: Boolean(creator.is_verified),
+      creatorIsManaged: Boolean(creator.is_managed),
       apiBaseUrl,
       ...(tab === "reels" ? { isGroupOverride: false, groupCountOverride: 1 } : {})
     };
